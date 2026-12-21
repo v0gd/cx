@@ -166,6 +166,7 @@ struct App {
     uint32_t project_count;
     uint32_t active_project_index;               // INVALID_INDEX while no project is open
     Tab tabs[APP_TAB_LIMIT];
+    ProjectFileIndexPool project_file_indexes;
 
     Closing closing;
     Editing editing;
