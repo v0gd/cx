@@ -95,6 +95,12 @@ void app_read_settings(App *app) {
     Arena *scratch = &app->frame_arena;
     uint64_t used_size = scratch->used_size;
     SettingsReport report = {};
+    // The atlas and its glyphs are kept when what is read asks for the font it was created for.
+    bool has_atlas = app->atlas.cell_width > 0.0f;
+    float atlas_font_size = app_font_size(app);
+    float atlas_row_height_factor = app->settings.row_height_factor;
+    String atlas_font_family = string_copy(app->settings.font_family, scratch);
+    if (app->settings.font_family.size > 0 && atlas_font_family.data == nullptr) has_atlas = false;
     arena_rewind(&app->settings_arena, 0);
     settings_set_defaults(&app->settings);
     String directory = {};
@@ -119,9 +125,12 @@ void app_read_settings(App *app) {
                                     string_literal("settings"), result);
     }
     app_read_theme(app, directory, &report);
+    bool is_atlas_kept = has_atlas && atlas_font_size == app_font_size(app) &&
+                         atlas_row_height_factor == app->settings.row_height_factor &&
+                         string_equals(atlas_font_family, app->settings.font_family);
     arena_rewind(scratch, used_size);
 
-    app_create_glyph_atlas(app);
+    if (!is_atlas_kept) app_create_glyph_atlas(app);
     if (app->atlas.is_fallback_font && app->settings.font_family.size > 0) {
         StringBuilder problem = settings_report_begin(&report);
         string_builder_append(&problem, string_literal("settings: the font family '"));
@@ -131,7 +140,15 @@ void app_read_settings(App *app) {
     }
     platform_set_window_is_dark(app->theme.is_dark);
     app_documents_apply_settings(app);
-    if (report.problem_count == 0) return;
+    app->is_draw_needed = true;
+    if (report.problem_count == 0) {
+        // What an earlier read reported is put right: its message goes, unless another took its place.
+        bool is_report_shown =
+            app->settings_message_sequence != 0 && app->settings_message_sequence == app->status_line.message_sequence;
+        if (is_report_shown) status_line_set_message(app, MessageKind::Information, {});
+        app->settings_message_sequence = 0;
+        return;
+    }
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     string_builder_append(&message, {report.text, report.text_size});
     if (report.problem_count > 1) {
@@ -140,6 +157,7 @@ void app_read_settings(App *app) {
         string_builder_append(&message, string_literal(" more)"));
     }
     status_line_end_message(app, &message);
+    app->settings_message_sequence = app->status_line.message_sequence;
 }
 
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event) {
@@ -192,7 +210,9 @@ void app_toggle_soft_wrap(App *app) {
     status_line_set_message(app, MessageKind::Information,
                             app->settings.should_wrap_lines ? string_literal("soft wrap on")
                                                             : string_literal("soft wrap off"));
+    // Rows above the caret grow or shrink: a view that showed its caret goes on showing it, and
+    // one that was scrolled away from it keeps the line at its top.
     uint32_t tab_index = app_active_tab(app);
-    if (tab_index != INVALID_INDEX) app->tabs[tab_index].should_scroll_to_caret = true;
+    if (tab_index != INVALID_INDEX) app->tabs[tab_index].should_scroll_to_caret = app->editing.is_main_caret_shown;
     app->is_draw_needed = true;
 }

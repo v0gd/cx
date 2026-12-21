@@ -99,6 +99,9 @@ struct App {
     float chosen_font_size;
     uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
     bool should_read_settings;        // the watch reported a change: the next update reads the settings again
+    // StatusLine.message_sequence of the message in which app_read_settings last reported problems;
+    // 0 when it found none. A read that finds none removes that message when it is still shown.
+    uint32_t settings_message_sequence;
     WindowState window;               // as the events delivered so far describe it
     GlyphAtlas atlas;
     DrawList draw_list;
@@ -134,6 +137,8 @@ struct App {
     uint8_t window_title[PLATFORM_TITLE_SIZE_LIMIT];
     uint32_t window_title_size;
     Rectangle title_drag_rectangles[2];   // what the platform was told last
+    float title_strip_scroll_x;           // pixels of the project buttons scrolled out at the left
+    bool should_show_active_project;      // the title strip scrolls the active project into view when it is drawn next
 
     Focus focus;
     bool is_side_panel_visible;
@@ -161,6 +166,9 @@ struct App {
     // The job that looks at the files of documents (app_documents_update_reload); INVALID_INDEX
     // when none runs.
     uint32_t check_job_index;
+    // Documents nobody uses any more that found no free job to destroy them (app_document_dispose).
+    DocumentDisposeParameters waiting_disposals[APP_WAITING_DISPOSAL_LIMIT];
+    uint32_t waiting_disposal_count;
     Project projects[APP_PROJECT_LIMIT];
     uint32_t project_order[APP_PROJECT_LIMIT];   // the projects in the order of their buttons
     uint32_t project_count;
@@ -214,7 +222,8 @@ struct App {
 //                status line, and the popups last: quick open, base picker, question. Controls
 //                react to the pointer events of this frame while they are drawn, and what they
 //                change sets is_draw_needed again for the next frame. Then platform_render.
-//   5. deferred  The commands controls asked for while they were drawn (app_defer_command).
+//   5. deferred  The commands controls asked for while they were drawn (app_defer_command), then
+//                the save panel of a closing (closing_save_untitled_document).
 //
 // Whose state is whose. A part writes only its own state and reaches everything else through the
 // functions of the owner.
@@ -270,7 +279,9 @@ void app_destroy(App *app);
 // directory (user_directory_path), applies them to everything that depends on them (glyph atlas,
 // appearance of the window, indentation of the documents) and reports in the status line the first
 // problem it found and how many there are. A file that does not exist is no problem: the defaults
-// and the built-in dark theme are used. Called at start and whenever the watch on the settings
+// and the built-in dark theme are used. The glyph atlas is created anew only when the font family,
+// the font size or the row height changed, and a read without problems removes the report of an
+// earlier read while it is still shown. Called at start and whenever the watch on the settings
 // directory reports a change; a part may call it too. On the main loop thread it reads two files
 // of at most SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
 void app_read_settings(App *app);

@@ -128,8 +128,14 @@ static void app_document_handle_other_file(App *app, uint32_t document_index, co
         return;
     }
     if (!app_document_has_unsaved_changes(entry)) {
+        if (file_identity_equals(&entry->unreadable_identity, identity) && entry->unreadable_identity.mode == identity->mode)
+            return;
         // Without a free job the document is looked at again by the next check.
-        if (!app_document_start_reload(app, document_index, false)) entry->should_check_file = true;
+        if (app_document_start_reload(app, document_index, false)) {
+            entry->unreadable_identity = *identity;
+        } else {
+            entry->should_check_file = true;
+        }
         return;
     }
     if (file_identity_equals(&entry->noticed_identity, identity)) return;
@@ -166,6 +172,8 @@ void app_document_handle_check_job(App *app, uint32_t job_index) {
 
 void app_document_handle_reload_result(App *app, uint32_t document_index, DocumentLoadResult *result) {
     AppDocument *entry = &app->documents[document_index];
+    bool is_unreadable = result->result != FileResult::Ok && result->result != FileResult::NotFound;
+    if (entry->is_reload_outdated || entry->is_reload_forced || !is_unreadable) entry->unreadable_identity = {};
     if (entry->is_reload_outdated) {
         if (result->result == FileResult::Ok) app_document_dispose(app, &result->document, &result->content);
         entry->is_reload_outdated = false;
@@ -289,6 +297,14 @@ static void app_document_replace(App *app, uint32_t document_index) {
 }
 
 void app_documents_update_reload(App *app) {
+    while (app->waiting_disposal_count > 0) {
+        uint32_t job_index = job_allocate(app, (uint8_t)JobKind::DocumentDispose);
+        if (job_index == INVALID_INDEX) break;
+        app->waiting_disposal_count -= 1;
+        app->jobs.items[job_index].document_dispose_parameters = app->waiting_disposals[app->waiting_disposal_count];
+        app->waiting_disposals[app->waiting_disposal_count] = {};
+        job_start(app, job_index, JOB_LANE_NONE);
+    }
     bool is_check_due = false;
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         AppDocument *entry = &app->documents[index];

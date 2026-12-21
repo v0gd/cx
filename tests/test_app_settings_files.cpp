@@ -59,10 +59,11 @@ static void test_settings_at_start() {
     CHECK(app.settings.tab_width == 3 && app.settings.indent_width == 2 && !app.settings.should_wrap_lines);
     CHECK(app.atlas.font_size == 15.0f && status_has_item("2 spaces"));
     save_frame("settings_problem_1x");
-    // The file is read again when it changes: the document takes the new indentation.
+    // The file is read again when it changes: the document takes the new indentation, and what
+    // was reported about the old file is taken back.
     write_settings("indent_with_spaces = false\ntheme = light\n");
     send_settings_change();
-    CHECK(run("wait") && message_is("settings line 2: unknown key 'fnot_size' (and 2 more)"));
+    CHECK(run("wait") && message_is(""));
     CHECK(status_has_item("tab characters") && !app.theme.is_dark && app.atlas.font_size == app.theme.font_size);
     CHECK(string_equals(app.theme.name, string_literal("light")));
     // The watch itself reports the change within a few seconds.

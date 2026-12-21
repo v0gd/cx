@@ -23,7 +23,8 @@ struct App;
 // While a closing waits for a save the user can go on editing; a document that is unsaved again
 // when its turn comes is asked about again. One closing runs at a time: a quit request takes the
 // place of a tab or project that is being closed, and a tab or project that is closed while
-// another closing runs takes its place unless that is a quit, which goes on.
+// another closing runs takes its place unless that is a quit, which goes on. The closing of a tab
+// ends, with nothing closed, when its tab is closed by other means while it waits.
 
 enum struct ClosingKind : uint8_t {
     None,
@@ -37,6 +38,11 @@ struct Closing {
     uint32_t tab_index;       // of ClosingKind::Tab
     uint32_t project_index;   // of ClosingKind::Project
     uint32_t project_generation;
+    // "Save" was the answer for this document, which has no file yet: its save panel is asked at
+    // the end of the frame (closing_save_untitled_document), and nothing else is asked before.
+    bool should_save_untitled_document;
+    uint32_t untitled_document_index;
+    uint32_t untitled_document_generation;
 };
 
 // Begin a closing; closing_update carries it out or asks. For the tab or project whose closing
@@ -51,3 +57,7 @@ void closing_cancel(App *app);
 void closing_handle_answer(App *app, uint32_t document_index, uint32_t button_index);
 // Once per frame. O(APP_TAB_LIMIT) while a closing runs.
 void closing_update(App *app);
+// Once per frame, when it has been drawn: starts the save that the answer "save" asked for when
+// the document has no file yet. That save begins with the save panel, which blocks until the user
+// answers, so the frame that takes the question off the screen is drawn first.
+void closing_save_untitled_document(App *app);

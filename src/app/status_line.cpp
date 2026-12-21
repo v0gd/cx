@@ -10,6 +10,7 @@ StringBuilder status_line_begin_message(App *app, MessageKind kind) {
     StatusLine *line = &app->status_line;
     line->message_size = 0;
     line->message_kind = kind;
+    line->message_sequence += 1;
     app->is_draw_needed = true;
     StringBuilder builder = {};
     builder.data = line->message;
@@ -46,6 +47,7 @@ void status_line_dismiss_problem(App *app) {
     StatusLine *line = &app->status_line;
     if (line->message_kind == MessageKind::Information || line->message_size == 0) return;
     line->message_size = 0;
+    line->message_sequence += 1;
     app->is_draw_needed = true;
 }
 

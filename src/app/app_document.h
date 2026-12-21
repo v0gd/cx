@@ -35,6 +35,8 @@ struct App;
 // app_document_end_job when it handles it: the Document is neither destroyed nor replaced before.
 
 constexpr uint32_t APP_DOCUMENT_LIMIT = 256;
+// Documents that wait for a free job to destroy them (App.waiting_disposals).
+constexpr uint32_t APP_WAITING_DISPOSAL_LIMIT = 16;
 constexpr uint32_t APP_PATH_SIZE_LIMIT = 4096;
 constexpr uint32_t APP_UNTITLED_NAME_SIZE_LIMIT = 16;
 // The bytes of a document that language and indentation are detected from.
@@ -85,6 +87,7 @@ struct AppDocument {
     LineTerminator line_terminator;
     bool is_valid_utf8;
     // The state_id of the content that is on disk; the document is unsaved while it has another.
+    // 0, which no state has, after an in-place rewrite that did not finish: the file is damaged.
     uint64_t saved_state_id;
     // The file was removed from disk: the document is unsaved whatever its state_id.
     bool is_file_missing;
@@ -93,6 +96,10 @@ struct AppDocument {
     // What a check found on disk in place of `identity` while the document had unsaved changes,
     // so that the status line says so once per change and not once per check.
     FileIdentity noticed_identity;
+    // What was on disk in place of `identity` when a reload that nobody asked for failed: the
+    // file is not read again, and the failure not reported again, until it is something else or
+    // has other permissions.
+    FileIdentity unreadable_identity;
     // An edit was refused because the document is at DOCUMENT_PIECE_LIMIT or its added store is
     // nearly full: the next save that leaves nothing unsaved is followed by a reload, which gives
     // the document a new piece list and an empty added store.
@@ -216,7 +223,11 @@ bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds);
 //     by a reload as well, and the status line says that the undo history ended.
 //   - The file is gone: the status line says so and the document counts as unsaved until it is
 //     saved, which writes the file again without a question, or the file is back.
-// A document that is being saved or loaded is looked at again when that has finished.
+//   - What is there cannot be read (a directory, a file without permission): the status line says
+//     so once for what was found, and the document stays what it is until something else is found.
+// A document that is being saved or loaded is looked at again when that has finished. A document
+// whose file lies in the directory of no project (after a save as) has no watch: it is looked at
+// when the window gets the focus and by its saves only.
 constexpr uint32_t APP_RELOAD_SELECTION_LIMIT = 64;
 
 // Every loaded document is due for a check.
@@ -227,7 +238,8 @@ void app_documents_handle_directory_change(App *app, const PlatformEvent *event)
 // documents whose reload has finished. O(APP_DOCUMENT_LIMIT); starting the check job copies the
 // paths of the documents that are due, at most APP_DOCUMENT_LIMIT * APP_PATH_SIZE_LIMIT bytes;
 // each document that is replaced costs, for each of its views (one per project at most), four line
-// lookups per selection kept. The old Document is destroyed by a job.
+// lookups per selection kept. The old Document is destroyed by a job. Documents that wait to be
+// destroyed are given the jobs that have become free.
 void app_documents_update_reload(App *app);
 // False while the document is about to be replaced or closed: the part asks again in a later frame.
 bool app_document_begin_job(App *app, uint32_t document_index);
@@ -235,7 +247,7 @@ void app_document_end_job(App *app, uint32_t document_index);
 
 // The handler of the core's job kinds (app/job.h).
 void app_document_handle_job(App *app, uint32_t job_index);
-// Destroys every entry; the jobs were taken already.
+// Destroys every entry and every document that waits to be destroyed; the jobs were taken already.
 void app_documents_destroy(App *app);
 
 // Appends the words for a FileResult that is not Ok: "permission denied", "no space left".

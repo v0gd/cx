@@ -38,6 +38,7 @@ void project_select(App *app, uint32_t project_index) {
     if (app->active_project_index == project_index) return;
     editing_end_composition(app);
     app->active_project_index = project_index;
+    app->should_show_active_project = true;
     app->projects[project_index].should_show_active_tab = true;
     app->is_draw_needed = true;
     session_request_write(app);
@@ -211,6 +212,8 @@ void tab_destroy(App *app, uint32_t tab_index) {
     session_forget_tab(app, tab_index);
     project_git_destroy_tab(app, tab_index);
     if (app->editing.unfinished_tab_index == tab_index) app->editing.unfinished_tab_index = INVALID_INDEX;
+    // A closing that waits to close this tab has nothing left to close, and the slot may be another tab soon.
+    if (app->closing.kind == ClosingKind::Tab && app->closing.tab_index == tab_index) closing_cancel(app);
     hunk_details_destroy(&tab->hunk_details);
     document_diff_destroy(&tab->diff);
     view_destroy(&tab->view);

@@ -209,6 +209,8 @@ void app_document_handle_save_job(App *app, uint32_t job_index) {
     if (file_result == FileResult::Ok || (file_result == FileResult::InPlaceRewriteIncomplete && !is_save_as)) {
         entry->identity = result->outcome.identity;
     }
+    // The file is neither the old nor the new content now: no state of the document is on disk.
+    if (file_result == FileResult::InPlaceRewriteIncomplete && !is_save_as) entry->saved_state_id = 0;
     if (file_result == FileResult::Ok) {
         entry->saved_state_id = job->document_save_parameters.snapshot.state_id;
         entry->is_reload_outdated = entry->load_job_index != INVALID_INDEX || entry->has_reloaded_document;
@@ -218,6 +220,11 @@ void app_document_handle_save_job(App *app, uint32_t job_index) {
         entry->save_path_size = 0;
     }
     if (app->is_closing || entry->is_closing) {
+        if (!app->is_closing && file_result == FileResult::InPlaceRewriteIncomplete) {
+            app_document_report_save_failure(app, document_index, result);
+            // The notice stays open although its document goes away: its answer changes nothing.
+            if (app->asked_document_index == document_index) app->asked_document_index = INVALID_INDEX;
+        }
         app_document_finish_closing(app, document_index);
         return;
     }

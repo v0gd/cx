@@ -48,6 +48,8 @@ struct StatusLine {
     uint8_t message[STATUS_MESSAGE_SIZE_LIMIT];
     uint32_t message_size;
     MessageKind message_kind;
+    // Counts the messages from 1, so that who wrote one can tell later whether it is still shown.
+    uint32_t message_sequence;
     // The items of the frame that is being drawn, from left to right.
     StatusItem items[STATUS_ITEM_LIMIT];
     uint32_t item_count;

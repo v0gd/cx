@@ -43,6 +43,8 @@ struct Editing {
     // When editing_draw drew an editor area last (app_time_nanoseconds); 0 before the first time.
     // The time since then is what a drag held outside the viewport scrolls by (app/editor_area.h).
     uint64_t editor_area_drawn_nanoseconds;
+    // The frame drawn last showed the main caret of the active tab inside its viewport.
+    bool is_main_caret_shown;
 };
 
 void editing_create(App *app);

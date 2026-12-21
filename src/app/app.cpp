@@ -179,6 +179,7 @@ static bool app_take_chosen_path(App *app, Arena *arena, String *path) {
     ScriptState *script = &app->script;
     if (!script->has_chosen_path) return false;
     script->has_chosen_path = false;
+    script->panel_drawn_frame_count = app->drawn_frame_count;
     *path = string_copy({script->chosen_path, script->chosen_path_size}, arena);
     return path->data != nullptr;
 }
@@ -622,6 +623,7 @@ void app_run_frame(App *app, const PlatformEvent *events, uint32_t event_count) 
     memcpy(commands, app->deferred_commands, sizeof(commands));
     app->deferred_command_count = 0;
     for (uint32_t index = 0; index < command_count; index += 1) command_execute(app, commands[index], false);
+    closing_save_untitled_document(app);
 }
 
 double app_wait_timeout_seconds(const App *app) {

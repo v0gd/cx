@@ -162,6 +162,8 @@ void editing_execute_view_command(App *app, ViewCommand command, bool should_ext
         view_execute_command(&target.tab->view, &target.entry->document, &target.layout, &target.options, command,
                              should_extend_selection, maximum(target.geometry.viewport_row_count, 1u));
     editing_handle_view_result(app, &target, command, result);
+    // A movement that has nowhere to go still answers the key: the caret comes into view.
+    if (result == ViewResult::NothingToDo && !is_edit) editing_show_caret(app, &target);
 }
 
 void editing_insert_text(App *app, String text) {
@@ -280,6 +282,7 @@ void editing_update(App *app) {
 void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
     Tab *tab = &app->tabs[tab_index];
     AppDocument *entry = &app->documents[tab->document_index];
+    app->editing.is_main_caret_shown = false;
     if (!entry->is_loaded) return;
     view_follow_document(&tab->view, &entry->document);
     const DiffBase *diff_base = project_git_tab_diff_base(app, tab_index);
@@ -288,7 +291,9 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
         bool is_refine_unfinished =
             diff_base != nullptr &&
             document_diff_refine(&tab->diff, &entry->document, diff_base, EDITING_REFINE_LINE_LIMIT, &app->frame_arena);
-        if (is_refine_unfinished) app_request_frame(app);
+        // The hunks drawn now are not final: the next frame is drawn too, as app_draw clears
+        // is_draw_needed before it calls this.
+        if (is_refine_unfinished) app->is_draw_needed = true;
     }
     EditingTarget target;
     if (!editing_target_for_tab(app, tab_index, rectangle, &target)) return;
@@ -309,8 +314,9 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
         editing_end_composition(app);
         status_line_dismiss_problem(app);
     }
-    if (result.needs_another_frame) app_request_frame(app);
+    if (result.needs_another_frame) app->is_draw_needed = true;
     Rectangle caret = result.main_caret_rectangle;
+    app->editing.is_main_caret_shown = caret.height > 0.0f;
     Rectangle *told = &app->editing.text_input_rectangle;
     bool is_same = caret.x == told->x && caret.y == told->y && caret.width == told->width && caret.height == told->height;
     if (!is_same && caret.height > 0.0f) {

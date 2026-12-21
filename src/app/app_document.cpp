@@ -178,6 +178,9 @@ void app_document_dispose(App *app, Document *document, FileContent *content) {
     if (job_index != INVALID_INDEX) {
         app->jobs.items[job_index].document_dispose_parameters = {*document, *content};
         job_start(app, job_index, JOB_LANE_NONE);
+    } else if (!app->is_closing && app->waiting_disposal_count < APP_WAITING_DISPOSAL_LIMIT) {
+        app->waiting_disposals[app->waiting_disposal_count] = {*document, *content};
+        app->waiting_disposal_count += 1;
     } else {
         document_destroy(document);
         file_content_destroy(content);
@@ -240,8 +243,8 @@ void app_document_handle_load_job(App *app, uint32_t job_index) {
     entry->load_job_index = INVALID_INDEX;
     entry->job_count -= 1;
     if (app->is_closing || entry->is_closing) {
+        // While the application ends the entry still has its tabs: they close it (projects_destroy).
         if (result->result == FileResult::Ok) app_document_dispose(app, &result->document, &result->content);
-        entry->is_closing = true;
         app_document_finish_closing(app, document_index);
         return;
     }
@@ -310,6 +313,7 @@ void app_document_install(App *app, uint32_t document_index, Document *document,
     entry->saved_state_id = entry->document.state_id;
     entry->is_file_missing = false;
     entry->noticed_identity = {};
+    entry->unreadable_identity = {};
 
     entry->language = app_document_detect_language(app, document_index);
     syntax_states_create(&entry->syntax_states, document_line_count(&entry->document));
@@ -332,6 +336,11 @@ void app_documents_destroy(App *app) {
         entry->is_closing = true;
         app_document_finish_closing(app, index);
     }
+    for (uint32_t index = 0; index < app->waiting_disposal_count; index += 1) {
+        document_destroy(&app->waiting_disposals[index].document);
+        file_content_destroy(&app->waiting_disposals[index].content);
+    }
+    app->waiting_disposal_count = 0;
 }
 
 ViewOptions app_document_view_options(const App *app, uint32_t document_index) {

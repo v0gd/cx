@@ -71,7 +71,7 @@ static bool closing_ask(App *app, uint32_t document_index) {
 
 void closing_update(App *app) {
     Closing *closing = &app->closing;
-    if (closing->kind == ClosingKind::None) return;
+    if (closing->kind == ClosingKind::None || closing->should_save_untitled_document) return;
     if (app->question.is_open || app->question.has_answer) return;
     bool is_affected[APP_DOCUMENT_LIMIT];
     if (!closing_find_documents(app, is_affected)) {
@@ -143,7 +143,25 @@ void closing_handle_answer(App *app, uint32_t document_index, uint32_t button_in
     if (app->closing.kind == ClosingKind::None) return;
     if (button_index == 1) {
         app->documents[document_index].is_discard_allowed = true;
+    } else if (button_index == 0 && app->documents[document_index].path_size == 0) {
+        app->closing.should_save_untitled_document = true;
+        app->closing.untitled_document_index = document_index;
+        app->closing.untitled_document_generation = app->documents[document_index].generation;
+        app->is_draw_needed = true;
     } else if (button_index != 0 || !app_document_save(app, document_index)) {
         closing_cancel(app);
     }
+}
+
+void closing_save_untitled_document(App *app) {
+    Closing *closing = &app->closing;
+    if (closing->kind == ClosingKind::None || !closing->should_save_untitled_document) return;
+    closing->should_save_untitled_document = false;
+    uint32_t document_index = closing->untitled_document_index;
+    const AppDocument *entry = &app->documents[document_index];
+    bool is_open = entry->is_used && entry->is_loaded && !entry->is_closing &&
+                   entry->generation == closing->untitled_document_generation;
+    // A document that went away while the frame was drawn needs no save: the closing goes on.
+    if (is_open && !app_document_save(app, document_index)) closing_cancel(app);
+    app_request_frame(app);
 }

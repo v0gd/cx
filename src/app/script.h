@@ -50,6 +50,9 @@ struct ScriptState {
     uint8_t chosen_path[SCRIPT_CHOSEN_PATH_SIZE_LIMIT];
     uint32_t chosen_path_size;
     bool has_chosen_path;
+    // App.drawn_frame_count when a panel last took what `choose` left: tells a test whether the
+    // frame in front of the panel was drawn.
+    uint64_t panel_drawn_frame_count;
     float pointer_x;
     float pointer_y;
 };
