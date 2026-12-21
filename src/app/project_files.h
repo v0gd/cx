@@ -14,20 +14,24 @@ struct Job;
 // the project's directory, built by jobs and kept current through a directory watch. The side
 // panel draws it as a tree and quick open searches it.
 //
-// What is listed: everything below the project directory except entries named ".git" and the
-// content of ignored directories. An ignored directory is an entry that is not listed, unless it
-// was requested (project_files_add_requested_directory). Symbolic links are entries and are never
-// followed.
+// What is listed: everything below the project directory except entries named ".git" (in any
+// case of its letters on a volume that ignores case) and the content of ignored directories. An
+// ignored directory is an entry that is not listed, unless it was requested
+// (project_files_add_requested_directory). Symbolic links are entries and are never followed.
 //
 // What is ignored: an entry is ignored by the rules (git/git_ignore.h) of the git work tree it
-// lies in, as `git status --ignored` in that work tree tells it; everything below an ignored
+// lies in, as `git check-ignore --no-index` in that work tree tells it: the git index is not
+// read, so a tracked file that matches a rule counts as ignored. Everything below an ignored
 // directory is ignored. The work tree of the project directory is found with git_work_tree_find. A
 // directory inside the project that holds its own ".git" (a nested clone, a submodule) is listed
 // like any other, and is itself judged by the rules of the work tree around it; what lies below
 // it is judged by its own rules alone. Nothing is ignored outside a work tree, in a work tree
 // whose repository cannot be opened, and when the project directory is itself ignored in its work
-// tree. Rules are read again when the watch reports their directory; a change of the user's
-// global excludes file, which lies outside every project, shows with the next build.
+// tree (ProjectFileIndex.is_repository_unreadable tells the second). Rules are read again when the
+// watch reports their directory. Rules that lie outside the project directory (the user's global
+// excludes file; the .gitignore files, info/exclude and configuration of a work tree around the
+// project) are compared at the start of every build, and a build starts whenever the window gets
+// the focus: a change of them shows then at the latest.
 //
 // State: ProjectFiles, one per project (Project.files), and the indexes (App.project_file_indexes).
 // Only this part writes them; the side panel and quick open read them through the functions below.
@@ -42,13 +46,15 @@ constexpr uint32_t PROJECT_FILE_DEPTH_LIMIT = 128;
 // A build that has run for this long reads no further directory and delivers what it has; the
 // directories it did not reach are not listed, the index is not complete, and the next build,
 // which starts at once, takes over what is there and goes on. Every build reads at least one.
+// The limit holds until a project has a complete index: from then on a build runs to its end, so
+// that a complete index is never replaced by a part of the next one.
 constexpr uint64_t PROJECT_FILE_BUILD_NANOSECONDS_LIMIT = 250000000;
 // No path of an entry, relative to the project directory, is longer: a directory whose absolute
 // path does not fit into PATH_MAX is not listed.
 constexpr uint64_t PROJECT_FILE_PATH_SIZE_LIMIT = 2048;
-// Work trees nested this deep inside one another, counting the one the project directory lies in,
-// have their own rules; one nested deeper is listed under the rules of the one around it.
-constexpr uint32_t PROJECT_FILE_WORK_TREE_DEPTH_LIMIT = 4;
+// Work trees nested inside one another on the way down to a directory, counting the one the
+// project directory lies in. Every listed directory can be one, so the limit is never reached.
+constexpr uint32_t PROJECT_FILE_WORK_TREE_DEPTH_LIMIT = PROJECT_FILE_DEPTH_LIMIT;
 constexpr uint32_t PROJECT_FILE_REQUESTED_DIRECTORY_LIMIT = 64;
 constexpr uint64_t PROJECT_FILE_REQUESTED_TEXT_SIZE_LIMIT = 16384;
 // Changed directories that wait for the next build; beyond either limit everything is listed again.
@@ -58,6 +64,10 @@ constexpr uint64_t PROJECT_FILE_CHANGED_TEXT_SIZE_LIMIT = 32768;
 // waited for the second, so that a directory that changes without pause is still listed.
 constexpr uint64_t PROJECT_FILE_QUIET_NANOSECONDS = 200000000;
 constexpr uint64_t PROJECT_FILE_WAIT_NANOSECONDS_LIMIT = 2000000000;
+// A project whose directory has no watch (Project.watch_id is INVALID_INDEX) is listed again when
+// the window gets the focus and then this often while it has it; the status line says so once,
+// when the project is added.
+constexpr uint64_t PROJECT_FILE_REFRESH_NANOSECONDS = 5000000000;
 // Indexes that exist at one time: for each project the one in use and the one being built, and
 // those that jobs of other parts still read. A build that finds none free waits.
 constexpr uint32_t PROJECT_FILE_INDEX_LIMIT = 64;
@@ -108,12 +118,15 @@ struct ProjectFileIgnoreFile {
 // Immutable once built, so the main loop thread and jobs read it at the same time without a lock.
 // A zero-filled index has no entries and is what a project has before its first build finishes.
 struct ProjectFileIndex {
-    Arena arena;               // holds exactly the three arrays below
+    Arena arena;               // holds exactly the four arrays below
     // Different for every index that was ever built in this process; 0 for the zero-filled one. An
     // entry index is meaningful only together with the generation of the index it came from.
     uint64_t generation;
     const ProjectFileEntry *entries;
     uint32_t entry_count;
+    // For the next build: the file serial number of every entry, by which it tells a directory
+    // that was moved to the name of another one; 0 for the project directory.
+    const uint64_t *file_ids;
     const uint8_t *names;
     uint64_t names_size;
     uint32_t directory_count;  // entries of kind Directory, with the project directory
@@ -128,7 +141,11 @@ struct ProjectFileIndex {
     // The project directory lies in a git work tree whose rules were applied.
     bool has_ignore_rules;
     // The rules reached a limit of git/git_ignore.h: some entry may count as not ignored that is.
+    // The build after such an index takes nothing over from it.
     bool is_ignore_truncated;
+    // The project directory lies in a git work tree whose repository cannot be opened: nothing is
+    // ignored.
+    bool is_repository_unreadable;
     // For the next build: what the rules outside the project directory were made of, and the
     // rules that begin inside it, ascending by entry_index.
     uint64_t ignore_fingerprint;
@@ -186,8 +203,9 @@ struct ProjectFileIndexRequest {
     // when it is a nested work tree. When the rules outside the project directory differ from the
     // ones `previous` was built with, or the rules that begin in a changed directory differ (its
     // .gitignore; for a work tree its info/exclude, global excludes file and configuration),
-    // everything they reach is listed again. More than PROJECT_FILE_CHANGED_DIRECTORY_LIMIT
-    // changes are a build from nothing.
+    // everything they reach is listed again. With more than PROJECT_FILE_CHANGED_DIRECTORY_LIMIT
+    // changes, and from a `previous` that is_ignore_truncated, nothing is taken over: everything
+    // is listed and `previous` is only compared with.
     const ProjectFileIndex *previous;
     const ProjectFileChange *changes;
     uint32_t change_count;
@@ -201,25 +219,28 @@ enum struct ProjectFileBuildResult : uint8_t {
     Built,
     // The build found exactly what `previous` holds: `previous` stays the index of the project
     // and keeps its generation, so that nothing that shows it starts over. Decided without a
-    // walk when `changes` name nothing that `previous` shows (git at work inside ".git", a build
-    // inside an ignored directory).
+    // walk when `changes` name nothing that `previous` lists and the rules outside the project
+    // directory are the same (a build inside an ignored directory). A change inside a ".git" lists
+    // the one directory that holds it again, because the rules of its work tree may differ.
     Unchanged,
     Cancelled,
     ScratchFull,
 };
 
-// Builds an index; for jobs. `scratch` is used for the state of the walk and the rules of the
-// work trees on the way down, 80 KB at most, and is left as it was found. The working memory of
-// the walk is reserved and released by the call: 64 bytes of address space per entry of the entry
+// Builds an index; for jobs. `scratch` is used for the state of the walk, 16 KB, and the rules of
+// the work trees on the way down, 17 KB each, and is left as it was found. The working memory of
+// the walk is reserved and released by the call: 80 bytes of address space per entry of the entry
 // limit and twice the names limit, of which only what the project needs is touched. After every
 // result but Built `index` is zero-filled. Every other trouble (a directory that cannot be read,
 // a project directory that is gone, a limit) is a state of the index.
 // Worst case: one open(), one pass of readdir() and one sort, O(n log n) name comparisons, per
 // listed directory, and git_ignore_is_ignored once per entry of a directory that is listed anew;
-// O(entry_count) without a system call for what is taken over. Cancellation is looked at before
-// every directory and every 1024 entries of one; a directory is read whole or not at all, so the
-// longest stretch without a look, and beyond PROJECT_FILE_BUILD_NANOSECONDS_LIMIT, is the sort of
-// PROJECT_FILE_DIRECTORY_ENTRY_LIMIT names and their ignore rules.
+// O(entry_count) without a system call for what is taken over. A directory that a limit keeps
+// from being listed is opened and read up to its first entry, to tell whether anything was cut.
+// Cancellation is looked at before every directory, every 1024 entries read of one and every 64
+// names its rules are applied to, so the longest stretch without a look is the sort of
+// PROJECT_FILE_DIRECTORY_ENTRY_LIMIT names. A directory is read whole or not at all, so a build
+// passes its time limit by at most the reading, the sort and the rules of one directory.
 ProjectFileBuildResult project_file_index_create(ProjectFileIndex *index, const ProjectFileIndexRequest *request,
                                                  Arena *scratch, JobControl *control);
 void project_file_index_destroy(ProjectFileIndex *index);
@@ -280,10 +301,17 @@ struct ProjectFiles {
     uint32_t requested_text_size;
     uint8_t requested_text[PROJECT_FILE_REQUESTED_TEXT_SIZE_LIMIT];
 
+    // The window had the focus when the part last looked: getting it starts a build.
+    bool was_window_focused;
+    // For a project without a watch: how often and when next it is listed again.
+    uint64_t refresh_nanoseconds;        // PROJECT_FILE_REFRESH_NANOSECONDS unless a test changes it
+    uint64_t next_refresh_nanoseconds;
+
     // What the status line was told about the index in use, so that it is said once.
     bool is_truncation_reported;
     bool is_unreadable_reported;
     bool is_ignore_truncation_reported;
+    bool is_repository_unreadable_reported;
     uint64_t build_count;      // builds that finished, for tests and measurements
 };
 
@@ -306,14 +334,15 @@ void project_files_return_index(App *app, const ProjectFileIndex *index);
 // is requested on its own). False with a message in the status line when
 // PROJECT_FILE_REQUESTED_DIRECTORY_LIMIT directories or PROJECT_FILE_REQUESTED_TEXT_SIZE_LIMIT
 // bytes of their paths are requested already, after the requests whose directories are gone from
-// the index were dropped. True when it is requested already. O(requested directories).
+// the index were dropped. True when it is requested already. O(requested directories), and one
+// project_file_index_find for each when a limit is reached.
 bool project_files_add_requested_directory(App *app, uint32_t project_index, String relative_path);
 // The user collapses it: later builds do not list it any more. O(requested directories).
 void project_files_remove_requested_directory(App *app, uint32_t project_index, String relative_path);
 bool project_files_is_directory_requested(const App *app, uint32_t project_index, String relative_path);
-// Lists everything again without the index in use, at once: for a command that refreshes, and
-// for a project without a watch (Project.watch_id is INVALID_INDEX), whose index would
-// otherwise stay as it was first built. O(1).
+// Lists everything again, at once, taking nothing over from the index in use: for a command that
+// refreshes. The index in use stays, with its generation, when the build finds exactly what it
+// holds. O(1).
 void project_files_rebuild(App *app, uint32_t project_index);
 
 // Called when the project `project_index` was added, after its Project is filled in; and before
@@ -337,7 +366,10 @@ void project_files_execute_job(Job *job);
 // when it was cancelled and while the application closes (App.is_closing: free what the result
 // owns, start nothing). The core releases the job afterwards.
 // Here: O(1). The index that is replaced is released: unmapped at once when it is small, by a job
-// of its own when it is large.
+// of its own when it is large. A build of a project that is still there which was cancelled is
+// started again at once; one that found the scratch arena full says so in the status line and is
+// started again by the next change. Either way the next build takes nothing over from the index
+// in use, because what the lost build was told is gone.
 void project_files_handle_job(App *app, uint32_t job_index);
 // For every DirectoryChange event, whatever watch it names: the part looks at event->watch_id.
 // The watch on the directory of a project is Project.watch_id, which the core owns. event->text is

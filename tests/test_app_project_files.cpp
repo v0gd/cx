@@ -315,6 +315,8 @@ static ProjectFileBuildResult build(ProjectFileIndex *index, String project_path
     request.requested_directories = requested;
     request.requested_directory_count = requested_count;
     request.limits = limits != nullptr ? *limits : project_file_limits_default();
+    // Only a test of the build time limit lets the clock end a build.
+    if (limits == nullptr) request.limits.build_nanoseconds_limit = UINT64_MAX;
     request.generation = generation;
     uint64_t used_size = scratch_arena.used_size;
     ProjectFileBuildResult result = project_file_index_create(index, &request, &scratch_arena, nullptr);
@@ -379,6 +381,17 @@ static String tree_child_path(String directory, String name, Arena *arena) {
     return directory.size > 0 ? path_join(directory, name, arena) : string_copy(name, arena);
 }
 
+// A file beside the root of the tree, written when it is asked for: what a link out of the project
+// leads to. It lies inside the directory of the test, so that nothing done through such a link leaves it.
+static const char *tree_outside_file_path(const Tree *tree, Arena *arena) {
+    StringBuilder path = string_builder_create(tree->root.size + 16, arena);
+    string_builder_append(&path, tree->root);
+    string_builder_append(&path, string_literal(".outside"));
+    String outside_path = string_builder_string(&path);
+    test_file_write(outside_path, string_literal("outside\n"));
+    return string_to_c_string(outside_path, arena);
+}
+
 // Adds one entry at a random place: a directory, a file, or a symbolic link to a file, to a
 // directory, to its own parent or to nothing. Returns the directory that changed.
 static String tree_add_entry(Tree *tree, uint64_t *seed, Arena *arena) {
@@ -400,7 +413,7 @@ static String tree_add_entry(Tree *tree, uint64_t *seed, Arena *arena) {
     } else {
         const char *target =
             (const char *)tree_path(tree, tree->directories[random_next(seed) % tree->directory_count], arena).data;
-        symlink(choice == 14 ? target : "/etc/hosts", path);
+        symlink(choice == 14 ? target : tree_outside_file_path(tree, arena), path);
     }
     return directory;
 }
@@ -733,7 +746,7 @@ static void test_nested_work_trees() {
     CHECK(build(&none, root, &index, git_changes, 2, nullptr, 0, nullptr) == ProjectFileBuildResult::Unchanged);
     project_file_index_destroy(&index);
 
-    // Work trees nested deeper than rules are kept for, in a project directory that lies in none.
+    // Work trees nested six deep, each with its own rules, in a project directory that lies in none.
     String chain = numbered_path("chain", 0, arena);
     test_git_run(arena, files.directory,
                  "mkdir -p chain0/n1/n2/n3/n4/n5/n6 && cd chain0 && touch x.o && for d in n1 n1/n2 n1/n2/n3 n1/n2/n3/n4 "
@@ -741,9 +754,12 @@ static void test_nested_work_trees() {
                  "&& printf '*.o\\n' > n1/.gitignore && printf '*.c\\n' > n1/n2/n3/n4/n5/.gitignore");
     CHECK(build(&index, chain, nullptr, nullptr, 0, nullptr, 0, nullptr) == ProjectFileBuildResult::Built);
     CHECK(index_is_valid(&index) && !index.has_ignore_rules && index.entry_count == 22);
-    String chain_trees[4] = {string_literal("n1"), string_literal("n1/n2"), string_literal("n1/n2/n3"),
-                             string_literal("n1/n2/n3/n4")};
-    CHECK(index_follows_work_trees(&index, chain, chain_trees, 4));
+    String chain_trees[6] = {
+        string_literal("n1"),          string_literal("n1/n2"),          string_literal("n1/n2/n3"),
+        string_literal("n1/n2/n3/n4"), string_literal("n1/n2/n3/n4/n5"), string_literal("n1/n2/n3/n4/n5/n6")};
+    CHECK(index_follows_work_trees(&index, chain, chain_trees, 6));
+    CHECK(index.entries[project_file_index_find(&index, string_literal("n1/n2/n3/n4/n5/x.c"))].is_ignored);
+    CHECK(!index.entries[project_file_index_find(&index, string_literal("n1/n2/n3/n4/n5/n6/x.c"))].is_ignored);
     CHECK(!index.entries[project_file_index_find(&index, string_literal("x.o"))].is_ignored);
     CHECK(index.entries[project_file_index_find(&index, string_literal("n1/x.o"))].is_ignored);
     ProjectFileChange everything = {string_literal("n1"), true};
@@ -954,8 +970,11 @@ static void test_limits() {
         for (uint32_t entry_index = 0; entry_index < cut.entry_count; entry_index += 1) {
             const ProjectFileEntry *entry = &cut.entries[entry_index];
             if (which == 2) CHECK(entry->end_index - entry_index - 1 <= 4 || entry->depth < 127);
-            if (which == 3) CHECK(entry->depth <= 2 && (entry->depth < 2 || !entry->is_listed));
-            if (which == 3 && entry->depth == 2 && entry->kind == ProjectFileKind::Directory) CHECK(entry->is_truncated);
+            if (which == 3) CHECK(entry->depth <= 2);
+            // A directory at the depth limit is listed when it is empty and says that it is cut otherwise.
+            if (which == 3 && entry->depth == 2 && entry->kind == ProjectFileKind::Directory) {
+                CHECK(entry->is_truncated != entry->is_listed && entry->end_index == entry_index + 1);
+            }
         }
         // A build that takes it over under the same limits finds the same, and under the usual ones everything.
         ProjectFileIndex again = {};
@@ -1572,6 +1591,8 @@ static void test_app_index_pool_full() {
         lent[lent_count] = project_files_lend_index(&app, project_index);
         CHECK(lent[lent_count] != nullptr);
         lent_count += 1;
+        // A build that finds what the index in use holds leaves it in use: every build finds another file.
+        CHECK(test_file_write(numbered_path("pool0/file", lent_count, arena), {}));
         project_files_rebuild(&app, project_index);
         app_run_until_idle(&app);
     }

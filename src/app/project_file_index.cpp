@@ -116,6 +116,7 @@ void project_file_index_destroy(ProjectFileIndex *index) {
 
 // One entry of a directory that was read and whose entries are being added to the index.
 struct ListedEntry {
+    uint64_t file_id;
     uint32_t name_offset;      // in IndexBuilder.listed_names
     uint32_t previous_index;   // of the same directory in the previous index; INVALID_INDEX without
     uint16_t name_size;
@@ -152,6 +153,7 @@ struct IndexBuilder {
     ProjectFileLimits limits;
 
     Array<ProjectFileEntry> entries;
+    Array<uint64_t> file_ids;
     Array<uint8_t> names;
     Array<ProjectFileIgnoreFile> ignore_files;
     uint32_t directory_count;
@@ -190,9 +192,16 @@ struct IndexBuilder {
     uint32_t context_count;
     bool has_ignore_rules;
     bool is_ignore_truncated;
+    bool is_repository_unreadable;
     uint64_t ignore_fingerprint;
+    // The volume of the project directory ignores case in names: ".GIT" is a git directory too.
+    bool is_case_insensitive;
     String root_ignore_name;   // what the project directory is entered as: its name, or empty for the work tree
 };
+
+// What project_files.h says a build takes of its scratch.
+static_assert(sizeof(IndexBuilder) <= 16 * 1024);
+static_assert(sizeof(IgnoreContext) <= 17 * 1024);
 
 static uint64_t fingerprint_mix(uint64_t fingerprint, uint64_t value) {
     return hash_uint64(fingerprint ^ hash_uint64(value + 0x9E3779B97F4A7C15ull));
@@ -219,6 +228,14 @@ static uint64_t fingerprint_from_path(String path, bool should_follow_link, Aren
     }
     arena_rewind(scratch, used_size);
     return fingerprint;
+}
+
+// Never 0, and none that fingerprint_from_status makes: a work tree whose repository cannot be opened.
+constexpr uint64_t UNREADABLE_REPOSITORY_FINGERPRINT = 2;
+
+static bool builder_is_git_name(const IndexBuilder *builder, String name) {
+    String git_name = string_literal(".git");
+    return builder->is_case_insensitive ? string_equals_ignoring_ascii_case(name, git_name) : string_equals(name, git_name);
 }
 
 static IgnoreContext *builder_context(const IndexBuilder *builder) {
@@ -287,7 +304,12 @@ static void builder_begin_ignore(IndexBuilder *builder) {
     bool is_inside_work_tree = git_work_tree_find(project_path, scratch, &work_tree_path) == GitResult::Ok;
     arena_rewind(scratch, used_size);
     uint64_t fingerprint = 0;
-    if (!is_inside_work_tree || !builder_push_context(builder, project_path, false, &fingerprint)) return;
+    if (!is_inside_work_tree) return;
+    if (!builder_push_context(builder, project_path, false, &fingerprint)) {
+        builder->is_repository_unreadable = builder->stop_result == ProjectFileBuildResult::Built;
+        if (builder->is_repository_unreadable) builder->ignore_fingerprint = UNREADABLE_REPOSITORY_FINGERPRINT;
+        return;
+    }
     const GitRepository *repository = &builder_context(builder)->repository;
     GitIgnore *ignore = &builder_context(builder)->ignore;
     String below = path_relative_to(repository->work_tree_path, project_path);
@@ -370,7 +392,7 @@ static void builder_note_change(IndexBuilder *builder, const ProjectFileChange *
         String name = string_slice(change->directory, offset, end_offset);
         const ProjectFileEntry *entry = &previous->entries[entry_index];
         if (!entry->is_listed && entry->is_ignored) return;
-        if (string_equals(name, string_literal(".git"))) {
+        if (builder_is_git_name(builder, name)) {
             // Whatever happened inside a git directory can at most change the rules of its work tree.
             sorted_insert(&builder->named_attention, entry_index);
             return;
@@ -461,9 +483,10 @@ enum struct ListResult : uint8_t {
     Cancelled,
 };
 
-// Reads the directory behind `descriptor`, which it closes, onto the stack of listed entries.
-// `has_git_entry` tells that it holds a ".git", which is never listed.
-static ListResult builder_read_directory(IndexBuilder *builder, int32_t descriptor, bool *is_truncated,
+// Reads the directory behind `descriptor`, which it closes, onto the stack of listed entries;
+// with `keeps_nothing` it only finds out whether there is an entry to keep. `has_git_entry` tells
+// that it holds a ".git", which is never listed.
+static ListResult builder_read_directory(IndexBuilder *builder, int32_t descriptor, bool keeps_nothing, bool *is_truncated,
                                          bool *has_git_entry) {
     *is_truncated = false;
     *has_git_entry = false;
@@ -489,12 +512,10 @@ static ListResult builder_read_directory(IndexBuilder *builder, int32_t descript
             break;
         }
         String name = {(const uint8_t *)entry->d_name, entry->d_namlen};
-        if (string_equals(name, string_literal(".git"))) *has_git_entry = true;
-        if (string_equals(name, string_literal(".")) || string_equals(name, string_literal("..")) ||
-            string_equals(name, string_literal(".git"))) {
-            continue;
-        }
-        if (builder->listed.count - listed_first == builder->limits.directory_entry_limit ||
+        bool is_git_name = builder_is_git_name(builder, name);
+        *has_git_entry = *has_git_entry || is_git_name;
+        if (is_git_name || string_equals(name, string_literal(".")) || string_equals(name, string_literal(".."))) continue;
+        if (keeps_nothing || builder->listed.count - listed_first == builder->limits.directory_entry_limit ||
             builder_entry_room(builder) == 0 || builder_names_room(builder) < name.size) {
             *is_truncated = true;
             break;
@@ -512,6 +533,7 @@ static ListResult builder_read_directory(IndexBuilder *builder, int32_t descript
         memcpy(name_bytes, name.data, name.size);
         listed->name_offset = (uint32_t)(builder->listed_names.count - name.size);
         listed->name_size = (uint16_t)name.size;
+        listed->file_id = entry->d_ino;
         listed->previous_index = INVALID_INDEX;
         listed->kind = type == DT_DIR ? ProjectFileKind::Directory
                                       : (type == DT_LNK ? ProjectFileKind::SymbolicLink : ProjectFileKind::File);
@@ -537,11 +559,13 @@ static String builder_entry_name(const IndexBuilder *builder, uint32_t entry_ind
 
 // Room for the entry was kept by whoever calls.
 static uint32_t builder_append_entry(IndexBuilder *builder, uint32_t parent_index, String name, ProjectFileKind kind,
-                                     bool is_ignored) {
+                                     uint64_t file_id, bool is_ignored) {
     uint32_t entry_index = (uint32_t)builder->entries.count;
     ProjectFileEntry *entry = array_append(&builder->entries);
+    uint64_t *entry_file_id = array_append(&builder->file_ids);
     uint8_t *name_bytes = array_append(&builder->names, name.size);
-    ASSERT(entry != nullptr && name_bytes != nullptr);
+    ASSERT(entry != nullptr && entry_file_id != nullptr && name_bytes != nullptr);
+    *entry_file_id = file_id;
     memcpy(name_bytes, name.data, name.size);
     entry->name_offset = (uint32_t)(builder->names.count - name.size);
     entry->name_size = (uint16_t)name.size;
@@ -610,9 +634,11 @@ static bool builder_copy_subtree(IndexBuilder *builder, uint32_t entry_index, ui
     uint32_t index_shift = entry_index - previous_index;
     uint32_t names_shift = (uint32_t)builder->names.count - names_first;
     ProjectFileEntry *entries = array_append(&builder->entries, count);
+    uint64_t *file_ids = array_append(&builder->file_ids, count);
     uint8_t *names = array_append(&builder->names, names_size);
-    ASSERT(entries != nullptr && names != nullptr);
+    ASSERT(entries != nullptr && file_ids != nullptr && names != nullptr);
     memcpy((void *)entries, (const void *)(previous->entries + first), count * sizeof(ProjectFileEntry));
+    memcpy(file_ids, previous->file_ids + first, count * sizeof(uint64_t));
     memcpy(names, previous->names + names_first, names_size);
     for (uint32_t index = 0; index < count; index += 1) {
         entries[index].name_offset += names_shift;
@@ -624,7 +650,9 @@ static bool builder_copy_subtree(IndexBuilder *builder, uint32_t entry_index, ui
 }
 
 // Marks the directories of `listed` [first, end) that the previous directory `previous_index` has
-// too: both are in the same order, so one pass over each finds them.
+// too: both are in the same order, so one pass over each finds them. A directory that was moved
+// to the name of another one is not the one the previous index has under that name, and nothing
+// reports what lies below it: its file id tells.
 static void builder_match_previous(IndexBuilder *builder, uint64_t first, uint64_t end, uint32_t previous_index) {
     const ProjectFileIndex *previous = builder->previous;
     uint32_t previous_child = previous_index + 1;
@@ -641,7 +669,8 @@ static void builder_match_previous(IndexBuilder *builder, uint64_t first, uint64
             if (order >= 0) break;
             previous_child = entry->end_index;
         }
-        if (previous_child < previous_end && order == 0) listed->previous_index = previous_child;
+        if (previous_child < previous_end && order == 0 && previous->file_ids[previous_child] == listed->file_id)
+            listed->previous_index = previous_child;
     }
 }
 
@@ -670,11 +699,7 @@ static void builder_begin_directory(IndexBuilder *builder, uint32_t entry_index,
 
     bool is_pushed = false;
     bool is_wanted = !entry->is_ignored || builder_is_requested(builder, relative_path);
-    if (is_wanted && entry->depth >= builder->limits.depth_limit) {
-        entry->is_truncated = true;
-        builder->is_truncated = true;
-        is_wanted = false;
-    }
+    bool is_at_depth_limit = entry->depth >= builder->limits.depth_limit;
     String ignore_name = entry_index == PROJECT_FILE_ROOT_INDEX ? builder->root_ignore_name : name;
     bool can_be_work_tree = entry_index != PROJECT_FILE_ROOT_INDEX && !entry->is_ignored;
     String path = {builder->path, builder->path_size};
@@ -734,9 +759,6 @@ static void builder_begin_directory(IndexBuilder *builder, uint32_t entry_index,
             builder->stop_result = ProjectFileBuildResult::Cancelled;
         } else if (is_out_of_time) {
             builder->is_incomplete = true;
-        } else if (builder_entry_room(builder) == 0) {
-            entry->is_truncated = true;
-            builder->is_truncated = true;
         } else {
             builder->listed_directory_count += 1;
             int32_t descriptor = -1;
@@ -751,16 +773,19 @@ static void builder_begin_directory(IndexBuilder *builder, uint32_t entry_index,
             bool is_truncated = false;
             bool has_git_entry = false;
             ListResult result = ListResult::Unreadable;
-            if (descriptor >= 0) result = builder_read_directory(builder, descriptor, &is_truncated, &has_git_entry);
+            if (descriptor >= 0)
+                result = builder_read_directory(builder, descriptor, is_at_depth_limit, &is_truncated, &has_git_entry);
             if (result == ListResult::Cancelled) builder->stop_result = ProjectFileBuildResult::Cancelled;
             if (result == ListResult::Unreadable) entry->is_unreadable = true;
-            if (result == ListResult::Listed) {
+            entry->is_truncated = is_truncated;
+            builder->is_truncated = builder->is_truncated || is_truncated;
+            // A directory of which nothing fits is not listed; one that holds nothing is, at any limit.
+            if (result == ListResult::Listed && !(is_truncated && builder->listed.count == frame->listed_first)) {
                 entry->is_listed = true;
-                entry->is_truncated = is_truncated;
-                builder->is_truncated = builder->is_truncated || is_truncated;
                 frame->listed_end = builder->listed.count;
                 builder_sort_listed(builder, frame->listed_first, frame->listed_end - frame->listed_first);
-                if (has_git_entry && can_be_work_tree) {
+                // Nothing below a directory at the depth limit is listed, so its rules are not needed.
+                if (has_git_entry && can_be_work_tree && !is_at_depth_limit) {
                     uint64_t used_size = builder->scratch->used_size;
                     String ignore_path = path_join(path, string_literal(".gitignore"), builder->scratch);
                     if (!has_rules) fingerprint = fingerprint_from_path(ignore_path, false, builder->scratch);
@@ -802,6 +827,11 @@ static void builder_begin_directory(IndexBuilder *builder, uint32_t entry_index,
         git_ignore_enter_directory(ignore, frame->has_work_tree ? String{} : builder_git_name(builder, ignore_name));
         frame->has_entered_ignore = !frame->has_work_tree;
         for (uint64_t position = frame->listed_first; position < frame->listed_end; position += 1) {
+            // One name can take milliseconds against rules that are made to be slow.
+            if ((position - frame->listed_first) % 64 == 63 && job_control_is_cancel_requested(builder->control)) {
+                builder->stop_result = ProjectFileBuildResult::Cancelled;
+                break;
+            }
             ListedEntry *listed = &builder->listed.items[position];
             arena_rewind(builder->scratch, used_size);
             listed->is_ignored = git_ignore_is_ignored(ignore, builder_git_name(builder, listed_name(builder, listed)),
@@ -841,7 +871,7 @@ static void builder_end_directory(IndexBuilder *builder) {
 
 static void builder_walk(IndexBuilder *builder) {
     const ProjectFileIndex *previous = builder->previous;
-    uint32_t root_index = builder_append_entry(builder, INVALID_INDEX, {}, ProjectFileKind::Directory, false);
+    uint32_t root_index = builder_append_entry(builder, INVALID_INDEX, {}, ProjectFileKind::Directory, 0, false);
     String project_path = builder->request->project_path;
     if (project_path.size == 0 || project_path.size >= PATH_MAX) {
         builder->entries.items[root_index].is_unreadable = true;
@@ -866,7 +896,8 @@ static void builder_walk(IndexBuilder *builder) {
             builder->pending_entry_count -= 1;
             builder->pending_names_size -= name.size;
             kind = previous_entry->kind;
-            entry_index = builder_append_entry(builder, frame->entry_index, name, kind, previous_entry->is_ignored);
+            entry_index = builder_append_entry(builder, frame->entry_index, name, kind,
+                                               previous->file_ids[frame->previous_child], previous_entry->is_ignored);
             previous_index = frame->previous_child;
             frame->previous_child = previous_entry->end_index;
         } else if (!frame->is_reused && frame->listed_position < frame->listed_end) {
@@ -876,8 +907,8 @@ static void builder_walk(IndexBuilder *builder) {
             builder->pending_names_size -= listed->name_size;
             kind = listed->kind;
             previous_index = listed->previous_index;
-            entry_index =
-                builder_append_entry(builder, frame->entry_index, listed_name(builder, listed), kind, listed->is_ignored);
+            entry_index = builder_append_entry(builder, frame->entry_index, listed_name(builder, listed), kind,
+                                               listed->file_id, listed->is_ignored);
         }
         if (entry_index == INVALID_INDEX) {
             builder_end_directory(builder);
@@ -902,6 +933,7 @@ static bool builder_equals_previous(const IndexBuilder *builder) {
            builder->is_truncated == previous->is_truncated &&
            builder_is_ignore_truncated(builder) == previous->is_ignore_truncated &&
            memcmp((const void *)builder->entries.items, (const void *)previous->entries, entries_size) == 0 &&
+           memcmp(builder->file_ids.items, previous->file_ids, builder->file_ids.count * sizeof(uint64_t)) == 0 &&
            memcmp(builder->names.items, previous->names, builder->names.count) == 0 &&
            (ignore_files_size == 0 ||
             memcmp((const void *)builder->ignore_files.items, (const void *)previous->ignore_files, ignore_files_size) == 0);
@@ -911,17 +943,21 @@ static bool builder_equals_previous(const IndexBuilder *builder) {
 static void builder_finish_index(const IndexBuilder *builder, ProjectFileIndex *index) {
     uint64_t entries_size = builder->entries.count * sizeof(ProjectFileEntry);
     uint64_t ignore_files_size = builder->ignore_files.count * sizeof(ProjectFileIgnoreFile);
-    index->arena = arena_create(entries_size + ignore_files_size + builder->names.count + 64);
+    uint64_t file_ids_size = builder->file_ids.count * sizeof(uint64_t);
+    index->arena = arena_create(entries_size + file_ids_size + ignore_files_size + builder->names.count + 64);
     ProjectFileEntry *entries = arena_allocate_array<ProjectFileEntry>(&index->arena, builder->entries.count);
+    uint64_t *file_ids = arena_allocate_array<uint64_t>(&index->arena, builder->file_ids.count);
     ProjectFileIgnoreFile *ignore_files =
         arena_allocate_array<ProjectFileIgnoreFile>(&index->arena, builder->ignore_files.count);
     uint8_t *names = arena_allocate(&index->arena, builder->names.count, 1);
-    ASSERT(entries != nullptr && ignore_files != nullptr && names != nullptr);
+    ASSERT(entries != nullptr && file_ids != nullptr && ignore_files != nullptr && names != nullptr);
     memcpy((void *)entries, (const void *)builder->entries.items, entries_size);
+    memcpy(file_ids, builder->file_ids.items, file_ids_size);
     if (ignore_files_size > 0) memcpy((void *)ignore_files, (const void *)builder->ignore_files.items, ignore_files_size);
     if (builder->names.count > 0) memcpy(names, builder->names.items, builder->names.count);
     index->generation = builder->request->generation;
     index->entries = entries;
+    index->file_ids = file_ids;
     index->entry_count = (uint32_t)builder->entries.count;
     index->names = names;
     index->names_size = builder->names.count;
@@ -931,6 +967,7 @@ static void builder_finish_index(const IndexBuilder *builder, ProjectFileIndex *
     index->is_truncated = builder->is_truncated;
     index->has_ignore_rules = builder->has_ignore_rules;
     index->is_ignore_truncated = builder_is_ignore_truncated(builder);
+    index->is_repository_unreadable = builder->is_repository_unreadable;
     index->ignore_fingerprint = builder->ignore_fingerprint;
     index->ignore_files = ignore_files;
     index->ignore_file_count = (uint32_t)builder->ignore_files.count;
@@ -954,23 +991,38 @@ ProjectFileBuildResult project_file_index_create(ProjectFileIndex *index, const 
     builder->limits.depth_limit = minimum(request->limits.depth_limit, default_limits.depth_limit);
     builder->limits.build_nanoseconds_limit = request->limits.build_nanoseconds_limit;
 
+    if (request->project_path.size > 0 && request->project_path.size < PATH_MAX) {
+        uint64_t used_size = scratch->used_size;
+        const char *project_path = string_to_c_string(request->project_path, scratch);
+        builder->is_case_insensitive = project_path != nullptr && pathconf(project_path, _PC_CASE_SENSITIVE) == 0;
+        arena_rewind(scratch, used_size);
+    }
     builder_begin_ignore(builder);
     const ProjectFileIndex *previous = request->previous;
     bool is_previous_usable = previous != nullptr && previous->entry_count > 0 &&
-                              request->change_count <= PROJECT_FILE_CHANGED_DIRECTORY_LIMIT &&
                               previous->has_ignore_rules == builder->has_ignore_rules &&
                               previous->ignore_fingerprint == builder->ignore_fingerprint;
+    // Which rules were cut short is not kept with the directories that are taken over, so nothing
+    // is taken over from an index that says is_ignore_truncated: it is only compared with.
+    bool is_everything_changed = request->change_count > PROJECT_FILE_CHANGED_DIRECTORY_LIMIT ||
+                                 (is_previous_usable && previous->is_ignore_truncated);
     builder->previous = is_previous_usable ? previous : nullptr;
     ProjectFileBuildResult result = builder->stop_result;
     if (result == ProjectFileBuildResult::Built && builder->previous != nullptr) {
+        uint64_t change_count = is_everything_changed ? 1 : request->change_count;
         builder->attention = array_create<uint32_t>(previous->entry_count);
-        builder->named_attention = array_create<uint32_t>(request->change_count + request->requested_directory_count);
-        builder->subtree_attention = array_create<uint32_t>(request->change_count);
-        builder_collect_attention(builder);
+        builder->named_attention = array_create<uint32_t>(change_count + request->requested_directory_count);
+        builder->subtree_attention = array_create<uint32_t>(change_count);
+        if (is_everything_changed) {
+            sorted_insert(&builder->subtree_attention, PROJECT_FILE_ROOT_INDEX);
+        } else {
+            builder_collect_attention(builder);
+        }
         if (!builder_needs_attention(builder, 0, previous->entry_count)) result = ProjectFileBuildResult::Unchanged;
     }
     if (result == ProjectFileBuildResult::Built) {
         builder->entries = array_create<ProjectFileEntry>(builder->limits.entry_limit);
+        builder->file_ids = array_create<uint64_t>(builder->limits.entry_limit);
         builder->names = array_create<uint8_t>(builder->limits.names_size_limit);
         builder->ignore_files = array_create<ProjectFileIgnoreFile>(builder->limits.entry_limit);
         builder->listed = array_create<ListedEntry>(builder->limits.entry_limit);
@@ -982,6 +1034,7 @@ ProjectFileBuildResult project_file_index_create(ProjectFileIndex *index, const 
             result = ProjectFileBuildResult::Unchanged;
         if (result == ProjectFileBuildResult::Built) builder_finish_index(builder, index);
         array_destroy(&builder->entries);
+        array_destroy(&builder->file_ids);
         array_destroy(&builder->names);
         array_destroy(&builder->ignore_files);
         array_destroy(&builder->listed);

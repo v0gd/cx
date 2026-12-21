@@ -205,8 +205,18 @@ void project_files_create(App *app, uint32_t project_index) {
     files->pool_index = INVALID_INDEX;
     files->build_job_index = INVALID_INDEX;
     files->limits = project_file_limits_default();
+    files->refresh_nanoseconds = PROJECT_FILE_REFRESH_NANOSECONDS;
+    files->next_refresh_nanoseconds = app_time_nanoseconds(app) + files->refresh_nanoseconds;
+    files->was_window_focused = app->window.is_focused;
     files->is_everything_changed = true;
     files_build_at_once(app, files);
+    if (app->projects[project_index].watch_id == INVALID_INDEX) {
+        StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+        string_builder_append(&message, string_literal("changes in "));
+        status_line_append_path(&message, project_path(app, project_index));
+        string_builder_append(&message, string_literal(" are not reported: its files are listed again every few seconds"));
+        status_line_end_message(app, &message);
+    }
 }
 
 void project_files_destroy(App *app, uint32_t project_index) {
@@ -234,7 +244,9 @@ static bool files_start_build(App *app, uint32_t project_index) {
     Job *job = &app->jobs.items[job_index];
     ProjectFilesJobParameters *parameters = &job->project_files_parameters;
     ProjectFileIndexRequest *request = &parameters->request;
-    ProjectFileChange *changes = arena_allocate_array<ProjectFileChange>(&job->arena, files->changed_count);
+    // Everything changed: one change that names the project directory with all that lies below it.
+    uint32_t change_count = files->is_everything_changed ? 1 : files->changed_count;
+    ProjectFileChange *changes = arena_allocate_array<ProjectFileChange>(&job->arena, change_count);
     String *requested_directories = arena_allocate_array<String>(&job->arena, files->requested_count);
     String changed_text = string_copy({files->changed_text, files->changed_text_size}, &job->arena);
     String requested_text = string_copy({files->requested_text, files->requested_text_size}, &job->arena);
@@ -245,26 +257,32 @@ static bool files_start_build(App *app, uint32_t project_index) {
         pool_release(app, pool_index);
         return false;
     }
-    for (uint32_t index = 0; index < files->changed_count; index += 1) {
-        changes[index].directory = {changed_text.data + files->changed_offsets[index], files->changed_sizes[index]};
-        changes[index].is_subtree_changed = files->changed_is_subtree[index];
+    for (uint32_t index = 0; index < change_count; index += 1) {
+        if (files->is_everything_changed) {
+            changes[index].is_subtree_changed = true;
+        } else {
+            changes[index].directory = {changed_text.data + files->changed_offsets[index], files->changed_sizes[index]};
+            changes[index].is_subtree_changed = files->changed_is_subtree[index];
+        }
     }
     for (uint32_t index = 0; index < files->requested_count; index += 1) {
         requested_directories[index] = {requested_text.data + files->requested_offsets[index],
                                         files->requested_sizes[index]};
     }
     request->changes = changes;
-    request->change_count = files->changed_count;
+    request->change_count = change_count;
     request->requested_directories = requested_directories;
     request->requested_directory_count = files->requested_count;
     request->limits = files->limits;
     pool->generation += 1;
     request->generation = pool->generation;
     parameters->previous_pool_index = INVALID_INDEX;
-    if (files->pool_index != INVALID_INDEX && !files->is_everything_changed) {
+    if (files->pool_index != INVALID_INDEX) {
         pool->holder_counts[files->pool_index] += 1;
         parameters->previous_pool_index = files->pool_index;
         request->previous = &pool->items[files->pool_index];
+        // A complete index is not given up for a part of the next one.
+        if (request->previous->is_complete) request->limits.build_nanoseconds_limit = UINT64_MAX;
     }
     parameters->project_generation = project->generation;
     parameters->pool_index = pool_index;
@@ -278,9 +296,23 @@ static bool files_start_build(App *app, uint32_t project_index) {
 
 void project_files_update(App *app) {
     uint64_t now = app_time_nanoseconds(app);
+    bool is_focused = app->window.is_focused;
     for (uint32_t project_index = 0; project_index < APP_PROJECT_LIMIT; project_index += 1) {
         ProjectFiles *files = &app->projects[project_index].files;
         if (!app->projects[project_index].is_used || !files->is_created) continue;
+        bool is_watched = app->projects[project_index].watch_id != INVALID_INDEX;
+        bool has_gained_focus = is_focused && !files->was_window_focused;
+        files->was_window_focused = is_focused;
+        // The timer renews itself, so a headless run does not arm it (app_request_frame_at).
+        bool is_refresh_due = !is_watched && is_focused && !app->is_headless && now >= files->next_refresh_nanoseconds;
+        if (has_gained_focus || is_refresh_due) {
+            // While the window was without the focus the user was elsewhere: the rules outside the
+            // project directory are looked at again, and everything when nothing reports changes.
+            if (!is_watched) files->is_everything_changed = true;
+            files->next_refresh_nanoseconds = now + files->refresh_nanoseconds;
+            files_build_at_once(app, files);
+        }
+        if (!is_watched && is_focused && !app->is_headless) app_request_frame_at(app, files->next_refresh_nanoseconds);
         if (!files->has_changes || files->build_job_index != INVALID_INDEX) continue;
         uint64_t due = minimum(files->last_change_nanoseconds + PROJECT_FILE_QUIET_NANOSECONDS,
                                files->first_change_nanoseconds + PROJECT_FILE_WAIT_NANOSECONDS_LIMIT);
@@ -327,9 +359,18 @@ static void files_report_index(App *app, uint32_t project_index) {
                               string_literal(" are too many or too long: some ignored files are shown as not ignored"));
         status_line_end_message(app, &message);
     }
+    if (index->is_repository_unreadable && !files->is_repository_unreadable_reported && !is_unreadable &&
+        !index->is_truncated) {
+        StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+        string_builder_append(&message, string_literal("the ignore rules of "));
+        status_line_append_path(&message, project_path(app, project_index));
+        string_builder_append(&message, string_literal(" are not applied: its git repository cannot be read"));
+        status_line_end_message(app, &message);
+    }
     files->is_unreadable_reported = is_unreadable;
     files->is_truncation_reported = index->is_truncated;
     files->is_ignore_truncation_reported = index->is_ignore_truncated;
+    files->is_repository_unreadable_reported = index->is_repository_unreadable;
 }
 
 void project_files_handle_job(App *app, uint32_t job_index) {
@@ -348,8 +389,16 @@ void project_files_handle_job(App *app, uint32_t job_index) {
     if (is_wanted) files->build_job_index = INVALID_INDEX;
     if (!is_wanted || app->is_closing || result != ProjectFileBuildResult::Built) {
         pool_release(app, parameters->pool_index);
-        if (is_wanted && !app->is_closing && result == ProjectFileBuildResult::Unchanged) files->build_count += 1;
-        if (is_wanted && !app->is_closing && result == ProjectFileBuildResult::ScratchFull) {
+        if (!is_wanted || app->is_closing) return;
+        if (result == ProjectFileBuildResult::Unchanged) {
+            files->build_count += 1;
+            return;
+        }
+        // The index in use knows nothing of the changes this build was told, and they are gone:
+        // the next build takes nothing for granted.
+        files->is_everything_changed = true;
+        if (result == ProjectFileBuildResult::Cancelled) files_build_at_once(app, files);
+        if (result == ProjectFileBuildResult::ScratchFull) {
             StringBuilder message = status_line_begin_message(app, MessageKind::Error);
             string_builder_append(&message, string_literal("cannot list the files of "));
             status_line_append_path(&message, project_path(app, job->project_index));

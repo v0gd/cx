@@ -88,8 +88,9 @@ static void test_builds(String root) {
     printf("full build, %u entries in %u directories, with ignore rules: %.1f ms\n", index.entry_count,
            index.directory_count, full_milliseconds);
     uint64_t index_size = index.arena.used_size;
-    printf("memory: %llu bytes for %u entries, %.1f bytes per entry (16 for the entry, the rest its name)\n",
-           (unsigned long long)index_size, index.entry_count, (double)index_size / index.entry_count);
+    printf(
+        "memory: %llu bytes for %u entries, %.1f bytes per entry (16 for the entry, 8 for its file id, the rest its name)\n",
+        (unsigned long long)index_size, index.entry_count, (double)index_size / index.entry_count);
     CHECK(full_milliseconds < 30000.0 && index_size < 64ull * index.entry_count);
 
     ProjectFileChange change = {string_literal("module04/package05/component050"), false};
@@ -187,17 +188,32 @@ static void test_frames(String root) {
            idle_nanoseconds, event_nanoseconds, start_nanoseconds / 1e3);
     CHECK(idle_nanoseconds < 100000.0 && start_nanoseconds < 20000000.0);
     // An index of this size is not unmapped by the main loop thread: a job holds it until it is gone.
+    // That job can be finished and taken in the frame that started it, so more than one index is given up.
     uint32_t holder_count = 0;
-    const ProjectFileIndex *index = project_files_index(&app, project_index);
-    uint64_t generation = index->generation;
-    CHECK(test_file_write(path_join(root, string_literal("one more file"), &files.arena), {}));
-    project_files_rebuild(&app, project_index);
-    while (project_files_index(&app, project_index)->generation == generation) app_run_frame(&app, nullptr, 0);
-    for (uint32_t pool_index = 0; pool_index < PROJECT_FILE_INDEX_LIMIT; pool_index += 1) {
-        holder_count += app.project_file_indexes.holder_counts[pool_index];
+    bool is_release_job_seen = false;
+    for (uint32_t attempt = 0; attempt < 6 && !is_release_job_seen; attempt += 1) {
+        app_run_until_idle(&app);
+        const ProjectFileIndex *index = project_files_index(&app, project_index);
+        uint64_t generation = index->generation;
+        CHECK(test_file_write(path_join(root,
+                                        attempt % 2 == 0 ? string_literal("one more file") : string_literal("and another"),
+                                        &files.arena),
+                              attempt < 2 ? String{} : string_literal("x")));
+        if (attempt >= 2)
+            CHECK(unlink((const char *)path_join(
+                             root, attempt % 2 == 0 ? string_literal("and another") : string_literal("one more file"),
+                             &files.arena)
+                             .data) == 0);
+        project_files_rebuild(&app, project_index);
+        while (project_files_index(&app, project_index)->generation == generation) app_run_frame(&app, nullptr, 0);
+        holder_count = 0;
+        for (uint32_t pool_index = 0; pool_index < PROJECT_FILE_INDEX_LIMIT; pool_index += 1) {
+            holder_count += app.project_file_indexes.holder_counts[pool_index];
+        }
+        // The index in use and the old one.
+        is_release_job_seen = holder_count >= 2 && app.jobs.started_count >= 1;
     }
-    // The index in use, the old one, and on a slow run the next one, which finishes what the first build left.
-    CHECK(holder_count >= 2 && app.jobs.started_count >= 1);
+    CHECK(is_release_job_seen);
     app_run_until_idle(&app);
     holder_count = 0;
     for (uint32_t pool_index = 0; pool_index < PROJECT_FILE_INDEX_LIMIT; pool_index += 1) {
