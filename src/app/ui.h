@@ -13,7 +13,7 @@
 // and reports what the user did to it.
 //
 //     ui_begin_frame(&ui, &draw_list, &atlas, &theme);
-//     for each event: ui_handle_event(&ui, &event);      // pointer and scroll events only
+//     for each event: ui_handle_event(&ui, &event);      // pointer, scroll and focus events
 //     if (ui_button(&ui, ui_id(string_literal("save"), 0), rectangle, string_literal("Save"), {})) { ... }
 //     ...
 //     ui_end_frame(&ui);
@@ -31,6 +31,14 @@
 //
 // Keys are not routed here: the application knows which text field has the focus and passes keys
 // and text to it.
+//
+// Cost: ui_handle_event looks through the items of the previous frame for the one under the
+// pointer, and every control looks through the pointer events of the frame for its own, so a frame
+// costs O(items x events) on top of what it draws. With ordinary content that is nothing: a window
+// of 230 controls takes 40 us to build, with or without events. At the limits it is bounded:
+// UI_ITEM_LIMIT items take 0.1 ms to register (1.3 ms as buttons with labels), and
+// UI_POINTER_EVENT_LIMIT presses and releases in that frame add 5 ms, 3.5 ms of it in
+// ui_handle_event. (M3 Max, optimized build; tests/test_app_ui.cpp prints the numbers.)
 
 struct UiMetrics {
     float cell_width;
@@ -47,14 +55,16 @@ UiMetrics ui_metrics(const GlyphAtlas *atlas);
 // between controls on screen. 0 is no item.
 uint64_t ui_id(String name, uint64_t index);
 
-// Items of one frame; a control registered beyond the limit is drawn and reacts to nothing.
+// Items of one frame. A control registered beyond the limit is drawn and reacts to nothing, and
+// neither does the last one within the limit nor anything else inside the smallest rectangle
+// around these controls: a press there reaches no control rather than one that is covered.
 constexpr uint32_t UI_ITEM_LIMIT = 1u << 14;
 constexpr uint32_t UI_POINTER_EVENT_LIMIT = 256;
 // Items scrolled in one frame; the scrolling of a further item in the same frame is dropped.
 constexpr uint32_t UI_SCROLL_TARGET_LIMIT = 16;
 
 struct UiItem {
-    uint64_t id;
+    uint64_t id;           // 0: nobody's, in place of the controls beyond UI_ITEM_LIMIT
     Rectangle rectangle;   // the part inside the clip at the time it was registered
     bool is_scrollable;    // scroll events go to the topmost scrollable item under the pointer
 };
@@ -99,7 +109,12 @@ struct Ui {
     uint64_t hovered_item_id;       // topmost previous item under the pointer; 0 while another item is pressed
     uint64_t pressed_item_id;       // the item the left button went down on and is still held on
     uint8_t pressed_press_count;    // the press count of that press
-    float pressed_thumb_offset;     // while a scrollbar is pressed: from the top of its thumb down to the pointer
+    // While a scrollbar is pressed: where the pointer went down, and the scroll fraction that
+    // belongs to that place (outside [0, 1] for a press on the track near one of its ends). The
+    // fraction is not a number from the end of the frame of a press that its scrollbar did not see.
+    float pressed_pointer_y;
+    double pressed_scroll_fraction;
+    bool has_pressed_scroll_fraction;   // the scrollbar that is pressed has seen the press and set the two
     uint64_t scroll_gesture_item_id;   // the item a scroll gesture began on, until its momentum ends
 
     // At the limit a Move replaces the last event when that is a Move and otherwise takes the place
@@ -128,14 +143,20 @@ void ui_destroy(Ui *ui);
 // The items of the last frame become the previous items; events and scroll targets are emptied.
 // Every control below is called between ui_begin_frame and ui_end_frame.
 void ui_begin_frame(Ui *ui, DrawList *draw_list, GlyphAtlas *atlas, const Theme *theme);
-// PointerPress, PointerRelease, PointerMove, PointerLeave and Scroll; other kinds are ignored.
-// The left button captures: from its press to its release every pointer event goes to the item it
-// went down on, and its release goes nowhere when it went down on no item. The other buttons do
-// not capture. A scroll gesture goes to the scrollable item it began on.
+// PointerPress, PointerRelease, PointerMove, PointerLeave, Scroll and WindowFocus; other kinds are
+// ignored. The left button captures: from its press to its release every pointer event goes to the
+// item it went down on, and its release goes nowhere when it went down on no item. The other
+// buttons do not capture. A scroll gesture goes to the scrollable item it began on. When the
+// window loses the focus, a held item is let go without being activated: it gets a Release that
+// is not over it, at the place of the pointer. Its real release may never arrive (a system panel
+// or another window took it), and one that does arrive goes nowhere. A press of the left button
+// that arrives while it is held all the same begins anew on the item under the pointer; the item
+// held before gets no Release.
 //
-// Returns false, having changed nothing, only for a Press or Release when the frame already holds
-// UI_POINTER_EVENT_LIMIT presses and releases: the application ends the frame and passes the
-// event to the next one, so that none is lost. O(previous items).
+// Returns false, having changed nothing, only for a Press, a Release or a loss of the focus with
+// an item held, when the frame already holds UI_POINTER_EVENT_LIMIT presses and releases: the
+// application ends the frame and passes the event to the next one, so that none is lost.
+// O(previous items).
 bool ui_handle_event(Ui *ui, const PlatformEvent *event);
 // O(items).
 void ui_end_frame(Ui *ui);
@@ -153,13 +174,14 @@ struct UiItemState {
 
 // Registers an item for this frame and reports what happened to it. For controls drawn by the
 // caller: tabs, tree rows, the editor area. An item whose rectangle lies outside the clip is not
-// registered. O(1): apart from the pointer events of the frame, which it looks through, the cost
-// does not depend on anything.
+// registered. O(pointer events of the frame).
 UiItemState ui_item(Ui *ui, uint64_t id, Rectangle rectangle, bool is_scrollable);
 // The pointer events of this frame addressed to `id`, in order: for controls that follow the
 // pointer (text selection, dragging a divider). Returns the number written, at most `event_capacity`.
 uint32_t ui_item_pointer_events(const Ui *ui, uint64_t id, UiPointerEvent *events, uint32_t event_capacity);
 // The scrolling addressed to the scrollable item `id` in this frame, in pixels. False when there was none.
+// Each delta is a number within 1e9 either way, whatever the events held: a delta that is not a
+// number counts as 0, and a larger one or a larger sum is cut to that.
 bool ui_item_scroll(const Ui *ui, uint64_t id, float *delta_x, float *delta_y);
 
 // Text in one row of cells, clipped to `cell_limit` cells; escapes in the theme's escape color.
@@ -170,12 +192,13 @@ void ui_box(Ui *ui, Rectangle rectangle, ThemeColor background, ThemeColor borde
 
 struct UiButtonOptions {
     bool is_active;     // a toggle that is on, the choice that is in effect
-    bool is_disabled;   // drawn dim, reacts to nothing
+    bool is_disabled;   // drawn dim, reacts to nothing; a press on it does not reach what it covers
 };
 
-// A bordered button with its label centered, cut to the cells that fit inside the border. An
-// active button has its border in the accent color, so that it still shows while the pointer is
-// over it. Returns true when it was activated. O(cells of the button).
+// A bordered button with its label centered. A label that does not fit inside the border is cut
+// to the cells that leave the padding free and ends in "…". An active button has its border in the
+// accent color, so that it still shows while the pointer is over it. Returns true when it was
+// activated. O(cells of the button).
 bool ui_button(Ui *ui, uint64_t id, Rectangle rectangle, String label, UiButtonOptions options);
 // The width a button needs for `label`: its cells, padding and borders. O(label.size).
 float ui_button_width(const Ui *ui, String label);
@@ -206,7 +229,10 @@ UiListLayout ui_list_layout(const Ui *ui, Rectangle rectangle, uint64_t total_ro
 // scrolled. Dragging the thumb moves it with the pointer; a press on the track puts the middle of
 // the thumb there, and the drag goes on from that. A press on the thumb alone changes nothing.
 // Returns true when it changed `*scroll_fraction`. With visible_fraction >= 1, or one that is not
-// a number, only the track is drawn; it still takes the presses on it.
+// a number, only the track is drawn; it still takes the presses on it. A `*scroll_fraction` outside
+// [0, 1] is shown as the nearer end and one that is not a number as 0; it is left as it is until a
+// drag changes it, and what the scrollbar writes is always within [0, 1]. A scrollbar that is not
+// drawn in the frame of its press has no place to drag from: it stays where it is until the release.
 bool ui_scrollbar(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction);
 
 // A single-line text field: the find pattern, the filter of a list, a line number. The text is
@@ -240,7 +266,8 @@ struct UiTextField {
 
 String ui_text_field_text(const UiTextField *field);
 String ui_text_field_selected_text(const UiTextField *field);
-// Replaces the whole text and puts the caret at its end.
+// Replaces the whole text and puts the caret at its end. A composition stays: the input method
+// still holds it.
 void ui_text_field_set_text(UiTextField *field, String text);
 void ui_text_field_select_all(UiTextField *field);
 // Replaces the selection, as typed, pasted or committed by an input method, and ends a composition.
@@ -258,11 +285,11 @@ void ui_text_field_set_composition(UiTextField *field, String text);
 bool ui_text_field_handle_key(UiTextField *field, Key key, uint8_t modifiers);
 
 // Draws the field (input background, border in the accent color and a caret while focused,
-// `placeholder` in dim text while empty) and lets the pointer place the caret and select: a press
-// places it (with Shift it extends the selection), a double press selects a word, a triple press
-// everything, a drag after a single press extends. Returns true when it was pressed, which is
-// when the caller gives it the focus. Asks for the TextBeam pointer shape while the pointer is
-// over it.
+// `placeholder` in dim text while it holds neither text nor a composition) and lets the pointer
+// place the caret and select: a press places it (with Shift it extends the selection), a double
+// press selects a word, a triple press everything, a drag after a single press extends. Returns
+// true when it was pressed, which is when the caller gives it the focus. Asks for the TextBeam
+// pointer shape while the pointer is over it.
 bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field, bool is_focused, String placeholder);
 
 // A popup is drawn after everything it covers. ui_popup_begin registers an item over the whole
@@ -271,8 +298,10 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
 // closes the popup.
 //
 // Nothing underneath reacts: it is neither hovered nor pressed nor scrolled, from the frame after
-// the one that first shows the popup, since events are matched against the previous frame. The
-// press that returns true is a press of any button on what the popup covers; a press on a control
-// that is drawn after ui_popup_end, over the popup, is not one. Call both outside every clip.
+// the one that first shows the popup, since events are matched against the previous frame. An item
+// that is held when the popup appears stays held until the release, which does not activate it
+// under the popup, and a scroll gesture in progress stays with its item until it ends. The press
+// that returns true is a press of any button on what the popup covers; a press on a control that
+// is drawn after ui_popup_end, over the popup, is not one. Call both outside every clip.
 bool ui_popup_begin(Ui *ui, uint64_t id, Rectangle rectangle);
 void ui_popup_end(Ui *ui);

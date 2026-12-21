@@ -324,6 +324,95 @@ static void test_cell_limit() {
     fixture_destroy(&fixture);
 }
 
+// A clip at every cell of a text that holds every piece, a quarter of a cell at a time and from a
+// quarter of a cell to three cells wide: what is drawn is what the text draws without a clip, less
+// the instances that have no pixel inside the clip. Narrower than a wide cluster, the clip still
+// shows its part of it.
+static void test_clip_at_every_cell() {
+    Fixture fixture = {};
+    fixture_create(&fixture);
+    PieceText text = {};
+    for (uint32_t index = 0; index < PIECE_COUNT; index += 1) piece_text_append(&text, index);
+    float cell_width = fixture.atlas.cell_width;
+    float cell_height = fixture.atlas.cell_height;
+    float x = 3.0f * cell_width;
+    float y = 20.0f;
+    const float CLIP_WIDTHS[] = {0.25f, 1.0f, 3.0f};
+    uint64_t shown_instance_count = 0;
+    for (uint32_t width_index = 0; width_index < 3; width_index += 1) {
+        for (uint32_t step = 0; step < (text.cell_count + 6) * 4; step += 1) {
+            Rectangle clip = {(float)step * cell_width / 4.0f, y, CLIP_WIDTHS[width_index] * cell_width, cell_height};
+            fixture_begin(&fixture, (float)(text.cell_count + 8) * cell_width, 100.0f);
+            uint32_t whole_cell_count = draw_list_add_text(&fixture.expected, &fixture.atlas, x, y, piece_text_string(&text),
+                                                           FontStyle::Regular, TEXT_COLOR, ESCAPE_COLOR, UINT32_MAX);
+            draw_list_push_clip(&fixture.list, clip);
+            uint32_t cell_count = draw_list_add_text(&fixture.list, &fixture.atlas, x, y, piece_text_string(&text),
+                                                     FontStyle::Regular, TEXT_COLOR, ESCAPE_COLOR, UINT32_MAX);
+            draw_list_pop_clip(&fixture.list);
+            CHECK(cell_count == text.cell_count && whole_cell_count == text.cell_count);
+            // The clip as the list holds it: on whole pixels.
+            Rectangle held_clip = fixture.list.batches.count > 0 ? fixture.list.batches.items[0].clip : Rectangle{};
+            CHECK(fixture.list.batches.count <= 1);
+            uint64_t shown_index = 0;
+            bool is_matching = true;
+            for (uint64_t index = 0; index < fixture.expected.instances.count; index += 1) {
+                DrawInstance whole = fixture.expected.instances.items[index];
+                bool is_shown = fixture.list.batches.count > 0 && whole.x < held_clip.x + held_clip.width &&
+                                whole.x + whole.width > held_clip.x && whole.y < held_clip.y + held_clip.height &&
+                                whole.y + whole.height > held_clip.y;
+                if (!is_shown) continue;
+                is_matching = is_matching && shown_index < fixture.list.instances.count &&
+                              memcmp(&fixture.list.instances.items[shown_index], &whole, sizeof(DrawInstance)) == 0;
+                shown_index += 1;
+            }
+            is_matching = is_matching && shown_index == fixture.list.instances.count;
+            CHECK(is_matching);
+            shown_instance_count += shown_index;
+            if (!is_matching) {
+                printf("test_clip_at_every_cell: width %u step %u\n", width_index, step);
+                break;
+            }
+        }
+    }
+    CHECK(shown_instance_count > 1000);
+    fixture_destroy(&fixture);
+}
+
+// The cost of a cluster does not depend on the clip: text far outside it is passed over at least
+// as fast as text inside it is drawn.
+static void test_measure_clipped_text() {
+    Fixture fixture = {};
+    fixture_create(&fixture);
+    Arena arena = arena_create(4 << 20);
+    uint64_t size = 200000;
+    uint8_t *bytes = arena_allocate(&arena, size, 1);
+    for (uint64_t index = 0; index < size; index += 1) bytes[index] = (uint8_t)('a' + index % 26);
+    String text = {bytes, size};
+    uint64_t best[3] = {UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    uint32_t repeat_count = memory_is_guarded() ? 1 : 20;
+    for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
+        for (uint32_t variant = 0; variant < 3; variant += 1) {
+            // Inside the frame from its first cell on; under a clip of one cell; without a frame.
+            fixture_begin(&fixture, variant == 2 ? 0.0f : 16000000.0f, 100.0f);
+            if (variant == 1) draw_list_push_clip(&fixture.list, {500.0f, 0.0f, fixture.atlas.cell_width, 100.0f});
+            uint64_t start = time_now_nanoseconds();
+            CHECK(draw_list_add_text(&fixture.list, &fixture.atlas, 0.0f, 0.0f, text, FontStyle::Regular, TEXT_COLOR,
+                                     ESCAPE_COLOR, UINT32_MAX) == size);
+            best[variant] = minimum(best[variant], time_now_nanoseconds() - start);
+            // A glyph may reach into the cell beside its own, so the clip shows up to three of them.
+            uint64_t instance_count = fixture.list.instances.count;
+            if (variant == 0) CHECK(instance_count == size);
+            if (variant == 1) CHECK(instance_count >= 1 && instance_count <= 3);
+            if (variant == 2) CHECK(instance_count == 0);
+        }
+    }
+    printf("draw_list_add_text per cluster: %.1f ns drawn, %.1f ns outside a clip of one cell, %.1f ns without a frame\n",
+           (double)best[0] / (double)size, (double)best[1] / (double)size, (double)best[2] / (double)size);
+    if (!memory_is_guarded()) CHECK(best[1] <= best[0] * 2 && best[2] <= best[0] * 2);
+    arena_destroy(&arena);
+    fixture_destroy(&fixture);
+}
+
 static void test_random_texts_against_model() {
     Fixture fixture = {};
     fixture_create(&fixture);
@@ -488,10 +577,12 @@ int32_t main() {
     test_text_instances();
     test_every_piece_against_model();
     test_cell_limit();
+    test_clip_at_every_cell();
     test_random_texts_against_model();
     test_combining_marks_without_end();
     test_invalid_bytes_without_end();
     test_full_draw_list();
     test_measure_text();
+    test_measure_clipped_text();
     return test_finish("render_text");
 }

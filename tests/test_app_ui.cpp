@@ -1405,27 +1405,63 @@ static void test_button_label_cut() {
     ButtonLook normal = {ThemeColor::ControlBackground, ThemeColor::ControlBorder, ThemeColor::ControlText};
     String label = string_literal("Longer label");
 
-    // Room for three and a half cells inside the border.
-    Rectangle narrow = {100.0f, 100.0f, 2.0f * metrics.border + 3.5f * metrics.cell_width, metrics.row_height};
-    CHECK(!button_frame(&fixture, narrow, label, {}, nullptr, 0, nullptr));
-    button_look_check(&fixture, &arena, narrow, 3, normal);
-    // Every width from nothing to more than enough.
+    // A label that fits inside the border is drawn whole, also where its padding has no room.
+    Rectangle tight = {100.0f, 100.0f, 2.0f * metrics.border + 12.5f * metrics.cell_width, metrics.row_height};
+    CHECK(!button_frame(&fixture, tight, label, {}, nullptr, 0, nullptr));
+    button_look_check(&fixture, &arena, tight, 11, normal);
+
+    // One that does not fit is cut to the cells that leave the padding free, the last of them an
+    // ellipsis: every width from nothing to more than enough.
+    AtlasGlyph ellipsis = glyph_atlas_get(&fixture.atlas, string_literal("\xE2\x80\xA6"), 1, FontStyle::Regular);
     for (float width = 0.0f; width <= 16.0f * metrics.cell_width; width += 3.0f) {
         Rectangle rectangle = {100.0f, 100.0f, width, metrics.row_height};
         CHECK(!button_frame(&fixture, rectangle, label, {}, nullptr, 0, nullptr));
         CHECK(instances_are_inside(&fixture.list, 0, rectangle));
-        float cells = floorf((width - 2.0f * metrics.border) / metrics.cell_width);
-        uint32_t expected = cells < 1.0f ? 0 : cells >= 12.0f ? 11 : cells > 6.0f ? (uint32_t)cells - 1 : (uint32_t)cells;
+        float inside_cells = floorf((width - 2.0f * metrics.border) / metrics.cell_width);
+        float padded_cells = floorf((width - 2.0f * (metrics.border + metrics.padding_x)) / metrics.cell_width);
+        bool is_cut = inside_cells < 12.0f;
+        uint32_t letter_cells = !is_cut ? 12 : padded_cells > 1.0f ? (uint32_t)padded_cells - 1 : 0;
+        // The space of the label has no glyph.
+        uint32_t expected = letter_cells > 6 ? letter_cells - 1 : letter_cells;
+        if (is_cut && inside_cells >= 1.0f) expected += 1;
         CHECK(glyph_instance_count(&fixture.list, 0, theme_color(&fixture, ThemeColor::ControlText)) == expected);
+        if (!is_cut || expected == 0) continue;
+        DrawInstance last = fixture.list.instances.items[fixture.list.instances.count - 1];
+        CHECK(last.kind == DrawKind::Glyph && last.atlas_x == (float)ellipsis.atlas_x &&
+              last.atlas_y == (float)ellipsis.atlas_y);
+        if (letter_cells == 0) continue;
+        // The letters and the ellipsis leave the padding free on both sides, up to the part of a
+        // cell that is left over, and sit in the middle.
+        float text_x = 0.0f;
+        float text_y = 0.0f;
+        CHECK(text_origin_find(&fixture, 0, 'L', &text_x, &text_y));
+        float text_end = text_x + (float)(letter_cells + 1) * metrics.cell_width;
+        CHECK(text_x >= rectangle.x + metrics.border + metrics.padding_x);
+        CHECK(text_end <= rectangle.x + rectangle.width - metrics.border - metrics.padding_x);
+        CHECK(last.x - (float)ellipsis.offset_x == text_end - metrics.cell_width);
+        CHECK(fabsf((text_x - rectangle.x) - (rectangle.x + rectangle.width - text_end)) <= 1.0f);
     }
     // A wide cluster is drawn whole or not at all; escapes keep their color.
+    Rectangle four_cells = {100.0f, 100.0f, 2.0f * (metrics.border + metrics.padding_x) + 4.0f * metrics.cell_width,
+                            metrics.row_height};
+    CHECK(!button_frame(&fixture, four_cells,
+                        string_literal("ab\xE4\xB8\xAD"
+                                       "cdef"),
+                        {}, nullptr, 0, nullptr));
+    button_look_check(&fixture, &arena, four_cells, 3, normal);
+    CHECK(!button_frame(&fixture, four_cells,
+                        string_literal("a\xE4\xB8\xAD"
+                                       "cdefg"),
+                        {}, nullptr, 0, nullptr));
+    button_look_check(&fixture, &arena, four_cells, 3, normal);
     Rectangle three_cells = {100.0f, 100.0f, 2.0f * metrics.border + 3.0f * metrics.cell_width, metrics.row_height};
-    CHECK(!button_frame(&fixture, three_cells, string_literal("ab\xE4\xB8\xAD"), {}, nullptr, 0, nullptr));
-    button_look_check(&fixture, &arena, three_cells, 2, normal);
     CHECK(!button_frame(&fixture, three_cells, string_literal("\x01z"), {}, nullptr, 0, nullptr));
     CHECK(glyph_instance_count(&fixture.list, 0, theme_color(&fixture, ThemeColor::EscapeText)) == 2);
     CHECK(glyph_instance_count(&fixture.list, 0, theme_color(&fixture, ThemeColor::ControlText)) == 1);
     CHECK(instances_are_inside(&fixture.list, 0, three_cells));
+    // Too narrow for a letter beside the ellipsis: the ellipsis alone, without padding.
+    CHECK(!button_frame(&fixture, three_cells, label, {}, nullptr, 0, nullptr));
+    button_look_check(&fixture, &arena, three_cells, 1, normal);
 
     // Lower than a cell: the label is clipped to the inside of the border.
     Rectangle low = {100.0f, 100.0f, 300.0f, floorf(metrics.cell_height / 2.0f)};
@@ -1844,7 +1880,7 @@ static void test_scrollbar_dragging() {
     CHECK(jumped.is_valid && jumped.y == 400.0f && jumped.is_hovered);
     events[0] = event_move(1010.0f, 385.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
-    CHECK(scroll_fraction == (385.0 - 75.0 - 100.0) / 450.0);
+    CHECK(fabs(scroll_fraction - (385.0 - 75.0 - 100.0) / 450.0) < 1.0e-12);
     events[0] = event_release(1010.0f, 385.0f, PointerButton::Left);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     // Near the end of the track the thumb stops at the end.
@@ -2287,7 +2323,13 @@ static bool harness_frame(FieldHarness *harness, const PlatformEvent *events, ui
 
     const UiTextField *field = &harness->field;
     uint32_t composition_cell_count = text_cell_count({field->composition, field->composition_size});
-    uint32_t caret_cell = text_cell_count({field->bytes, field->caret_offset}) + composition_cell_count;
+    // The cells before the caret are those of the clusters of the whole text in front of it.
+    uint32_t caret_cell = composition_cell_count;
+    for (uint32_t offset = 0; offset < field->caret_offset;) {
+        Cluster cluster = cluster_next(field->bytes + offset, field->size - offset);
+        caret_cell += cluster.cell_count;
+        offset += cluster.size;
+    }
     uint32_t total_cell_count = text_cell_count(ui_text_field_text(field)) + composition_cell_count;
     uint32_t visible_cell_count = harness->visible_cell_count;
     bool is_sound =
@@ -2894,6 +2936,181 @@ static void test_text_field_looks() {
     fixture_destroy(&fixture);
 }
 
+// What a mutation check of the drawing found unchecked: a selection that begins left of the
+// visible cells, a selection around a composition, the placeholder under a composition, and the
+// border under text that is taller than the field.
+static void test_text_field_selection_and_clip() {
+    Fixture fixture = {};
+    fixture_create(&fixture, 2.0f);
+    UiMetrics metrics = ui_metrics(&fixture.atlas);
+    static FieldHarness harness;
+    harness_create(&harness, &fixture, 10);
+    float text_x = harness.text_x;
+    float cell_width = metrics.cell_width;
+    Color selection_color = theme_color(&fixture, ThemeColor::SelectionBackground);
+    Color text_color = theme_color(&fixture, ThemeColor::Text);
+    Rectangle found = {};
+
+    // All of a text twice as long as the field is selected: the visible cells show it, all of them.
+    ui_text_field_set_text(&harness.field, string_literal("0123456789abcdefghij"));
+    ui_text_field_select_all(&harness.field);
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 10);
+    CHECK(rectangle_instance_find(&fixture.list, selection_color, &found));
+    CHECK(found.x == text_x && found.width == 10.0f * cell_width);
+    // A selection that begins inside the visible cells and ends right of them.
+    harness.field.anchor_offset = 20;
+    harness.field.caret_offset = 5;
+    harness.field.first_cell = 3;
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 3);
+    CHECK(rectangle_instance_find(&fixture.list, selection_color, &found));
+    CHECK(found.x == text_x + 2.0f * cell_width && found.width == 8.0f * cell_width);
+    // One that begins left of them and ends inside.
+    harness.field.anchor_offset = 1;
+    harness.field.caret_offset = 7;
+    harness.field.first_cell = 4;
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 4);
+    CHECK(rectangle_instance_find(&fixture.list, selection_color, &found));
+    CHECK(found.x == text_x && found.width == 3.0f * cell_width);
+
+    // A selection made while a composition is shown has the composition inside it, at its caret end.
+    ui_text_field_set_text(&harness.field, string_literal("abcdef"));
+    harness.field.anchor_offset = 3;
+    harness.field.caret_offset = 3;
+    ui_text_field_set_composition(&harness.field, string_literal("XY"));
+    CHECK(ui_text_field_handle_key(&harness.field, Key::Right, MODIFIER_SHIFT));
+    CHECK(harness.field.anchor_offset == 3 && harness.field.caret_offset == 4 && harness.field.composition_size == 2);
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(rectangle_instance_find(&fixture.list, selection_color, &found));
+    CHECK(found.x == text_x + 3.0f * cell_width && found.width == 3.0f * cell_width);
+    CHECK(ui_text_field_handle_key(&harness.field, Key::Left, MODIFIER_SHIFT) &&
+          ui_text_field_handle_key(&harness.field, Key::Left, MODIFIER_SHIFT));
+    CHECK(harness.field.anchor_offset == 3 && harness.field.caret_offset == 2);
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(rectangle_instance_find(&fixture.list, selection_color, &found));
+    CHECK(found.x == text_x + 2.0f * cell_width && found.width == 3.0f * cell_width);
+    CHECK(rectangle_instance_find(&fixture.list, theme_color(&fixture, ThemeColor::Caret), &found) &&
+          found.x == text_x + 4.0f * cell_width);
+
+    // A composition in a field without text: it is not empty, so no placeholder shows through.
+    ui_text_field_set_text(&harness.field, {});
+    ui_text_field_set_composition(&harness.field, string_literal("ni"));
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(glyph_instance_count(&fixture.list, 0, theme_color(&fixture, ThemeColor::TextDim)) == 0);
+    CHECK(glyph_instance_count(&fixture.list, 0, text_color) == 2);
+    CHECK(rectangle_instance_find(&fixture.list, text_color, &found) && found.x == text_x &&
+          found.width == 2.0f * cell_width);
+    ui_text_field_set_composition(&harness.field, {});
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(glyph_instance_count(&fixture.list, 0, theme_color(&fixture, ThemeColor::TextDim)) == 10);
+
+    // A field lower than its text: text, selection and caret stay off its border.
+    ui_text_field_set_text(&harness.field, string_literal("gjpqy|[]"));
+    ui_text_field_select_all(&harness.field);
+    harness.rectangle.height = floorf(metrics.cell_height / 2.0f);
+    frame_begin(&fixture);
+    ui_box(&fixture.ui, harness.rectangle, ThemeColor::InputBackground, ThemeColor::Accent);
+    uint64_t box_instance_count = fixture.list.instances.count;
+    ui_end_frame(&fixture.ui);
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(fixture.list.instances.count >= box_instance_count + 10);
+    Rectangle inside = {harness.rectangle.x + metrics.border, harness.rectangle.y + metrics.border,
+                        harness.rectangle.width - 2.0f * metrics.border, harness.rectangle.height - 2.0f * metrics.border};
+    CHECK(instances_are_inside(&fixture.list, box_instance_count, inside));
+    uint32_t shown_count = 0;
+    for (uint64_t index = box_instance_count; index < fixture.list.instances.count; index += 1) {
+        if (instance_visible_rectangle(&fixture.list, index).height == inside.height) shown_count += 1;
+    }
+    CHECK(shown_count >= 2);
+    fixture_destroy(&fixture);
+}
+
+// A run of joined emoji longer than a cluster may be is cut in front of a joiner, and that joiner,
+// which joins nothing, is an escape of four cells between two clusters (text/unicode.h). At every
+// cluster boundary of such a text the caret, a selection and a composition are where the cells of
+// the text in front of the boundary end: that text alone has the clusters it has in the whole text.
+static void test_text_field_cluster_cut_before_joiner() {
+    Fixture fixture = {};
+    fixture_create(&fixture, 2.0f);
+    UiMetrics metrics = ui_metrics(&fixture.atlas);
+    static FieldHarness harness;
+    harness_create(&harness, &fixture, 30);
+    float text_x = harness.text_x;
+    float cell_width = metrics.cell_width;
+    Color caret_color = theme_color(&fixture, ThemeColor::Caret);
+    Color escape_color = theme_color(&fixture, ThemeColor::EscapeText);
+    Rectangle found = {};
+
+    // Eighteen times a woman and a joiner, a woman, an x: nine joined women, the joiner that has
+    // no room for its woman, the same again, a woman, an x.
+    uint8_t bytes[18 * 7 + 5];
+    for (uint32_t index = 0; index < 18 * 7 + 4; index += 1)
+        bytes[index] = (uint8_t)"\xF0\x9F\x91\xA9\xE2\x80\x8D"[index % 7];
+    bytes[18 * 7 + 4] = 'x';
+    String text = {bytes, sizeof(bytes)};
+    constexpr uint32_t BOUNDARY_COUNT = 7;
+    const uint32_t BOUNDARIES[BOUNDARY_COUNT] = {0, 60, 63, 123, 126, 130, 131};
+    const uint32_t BOUNDARY_CELLS[BOUNDARY_COUNT] = {0, 2, 6, 8, 12, 14, 15};
+    for (uint32_t index = 0; index + 1 < BOUNDARY_COUNT; index += 1) {
+        Cluster cluster = cluster_next(text.data + BOUNDARIES[index], text.size - BOUNDARIES[index]);
+        CHECK(cluster.size == BOUNDARIES[index + 1] - BOUNDARIES[index]);
+        CHECK(cluster.cell_count == BOUNDARY_CELLS[index + 1] - BOUNDARY_CELLS[index]);
+        CHECK((cluster.kind == ClusterKind::Invisible) == (index == 1 || index == 3));
+    }
+    ui_text_field_set_text(&harness.field, text);
+    CHECK(harness.field.size == sizeof(bytes));
+    CHECK(ui_text_field_handle_key(&harness.field, Key::Home, 0));
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 0);
+    uint64_t whole_instance_count = fixture.list.instances.count;
+    AtlasGlyph letter = glyph_atlas_get(&fixture.atlas, string_literal("x"), 1, FontStyle::Regular);
+
+    for (uint32_t index = 0; index < BOUNDARY_COUNT; index += 1) {
+        float boundary_x = text_x + (float)BOUNDARY_CELLS[index] * cell_width;
+        CHECK(harness.field.caret_offset == BOUNDARIES[index] && harness.field.anchor_offset == BOUNDARIES[index]);
+        CHECK(text_cell_count({text.data, BOUNDARIES[index]}) == BOUNDARY_CELLS[index]);
+
+        // The caret, and the two joiners as their eight digits.
+        CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 0);
+        CHECK(rectangle_instance_find(&fixture.list, caret_color, &found) && found.x == boundary_x);
+        CHECK(glyph_instance_count(&fixture.list, 0, escape_color) == 8);
+        CHECK(fixture.list.instances.count == whole_instance_count);
+
+        // A composition there: what the text alone drew, its two letters and the underline. No
+        // escape more or less, and the text behind it two cells further right.
+        ui_text_field_set_composition(&harness.field, string_literal("ab"));
+        CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 0);
+        CHECK(glyph_instance_count(&fixture.list, 0, escape_color) == 8);
+        CHECK(fixture.list.instances.count == whole_instance_count + 3);
+        CHECK(rectangle_instance_find(&fixture.list, theme_color(&fixture, ThemeColor::Text), &found));
+        CHECK(found.x == boundary_x && found.width == 2.0f * cell_width);
+        CHECK(rectangle_instance_find(&fixture.list, caret_color, &found) && found.x == boundary_x + 2.0f * cell_width);
+        float letter_cell = BOUNDARIES[index] <= 130 ? 16.0f : 14.0f;
+        bool is_letter_found = false;
+        for (uint64_t instance_index = 0; instance_index < fixture.list.instances.count; instance_index += 1) {
+            DrawInstance instance = fixture.list.instances.items[instance_index];
+            if (instance.kind != DrawKind::Glyph || instance.atlas_x != (float)letter.atlas_x ||
+                instance.atlas_y != (float)letter.atlas_y)
+                continue;
+            is_letter_found = instance.x == text_x + letter_cell * cell_width + (float)letter.offset_x;
+        }
+        CHECK(is_letter_found);
+        ui_text_field_set_composition(&harness.field, {});
+        CHECK(ui_text_field_handle_key(&harness.field, Key::Right, 0));
+    }
+
+    // The joiner between the clusters is selected alone, and covers its four cells.
+    harness.field.anchor_offset = 60;
+    harness.field.caret_offset = 60;
+    CHECK(ui_text_field_handle_key(&harness.field, Key::Right, MODIFIER_SHIFT));
+    CHECK(harness.field.caret_offset == 63 && harness.field.anchor_offset == 60);
+    CHECK(harness_frame(&harness, nullptr, 0, nullptr));
+    CHECK(rectangle_instance_find(&fixture.list, theme_color(&fixture, ThemeColor::SelectionBackground), &found));
+    CHECK(found.x == text_x + 2.0f * cell_width && found.width == 4.0f * cell_width);
+    CHECK(rectangle_instance_find(&fixture.list, caret_color, &found) && found.x == text_x + 6.0f * cell_width);
+    CHECK(ui_text_field_handle_key(&harness.field, Key::Backspace, 0));
+    CHECK(harness.field.size == sizeof(bytes) - 3 && harness.field.caret_offset == 60);
+    fixture_destroy(&fixture);
+}
+
 static void test_text_field_pointer() {
     Fixture fixture = {};
     fixture_create(&fixture, 2.0f);
@@ -3149,8 +3366,9 @@ static void test_popup() {
 // A picture of every control in every state. Only one item can be hovered or pressed at a time, so
 // the picture is put together from tiles: each is drawn in frames of its own, with the pointer
 // where its state needs it, and composited into the same pixels.
-constexpr float SHOWCASE_WIDTH = 1640.0f;
-constexpr float SHOWCASE_HEIGHT = 1180.0f;
+// Points: the picture and the lengths of its layout grow with the scale factor of the atlas.
+constexpr float SHOWCASE_WIDTH = 820.0f;
+constexpr float SHOWCASE_HEIGHT = 590.0f;
 constexpr uint32_t SHOWCASE_TILE_COUNT = 22;
 
 enum struct ShowcasePointer : uint8_t {
@@ -3164,21 +3382,25 @@ struct ShowcaseTile {
     uint32_t column;
     uint32_t row;
     ShowcasePointer pointer;
-    float pointer_x; // from the top-left corner of the tile's control
+    float pointer_x; // points from the top-left corner of the tile's control
     float pointer_y;
 };
 
+static float showcase_pixels(const Fixture *fixture, float points) {
+    return floorf(points * fixture->atlas.scale_factor);
+}
+
 static const ShowcaseTile SHOWCASE_TILES[SHOWCASE_TILE_COUNT] = {
     {"button", 0, 0, ShowcasePointer::Away, 0.0f, 0.0f},
-    {"hovered", 1, 0, ShowcasePointer::Over, 30.0f, 20.0f},
-    {"pressed", 2, 0, ShowcasePointer::Held, 30.0f, 20.0f},
+    {"hovered", 1, 0, ShowcasePointer::Over, 15.0f, 10.0f},
+    {"pressed", 2, 0, ShowcasePointer::Held, 15.0f, 10.0f},
     {"active", 3, 0, ShowcasePointer::Away, 0.0f, 0.0f},
-    {"active, hovered", 4, 0, ShowcasePointer::Over, 30.0f, 20.0f},
-    {"disabled", 5, 0, ShowcasePointer::Over, 30.0f, 20.0f},
+    {"active, hovered", 4, 0, ShowcasePointer::Over, 15.0f, 10.0f},
+    {"disabled", 5, 0, ShowcasePointer::Over, 15.0f, 10.0f},
     {"cut label", 0, 1, ShowcasePointer::Away, 0.0f, 0.0f},
-    {"small buttons", 1, 1, ShowcasePointer::Over, 70.0f, 20.0f},
+    {"small buttons", 1, 1, ShowcasePointer::Over, 35.0f, 10.0f},
     {"one of three", 2, 1, ShowcasePointer::Away, 0.0f, 0.0f},
-    {"active, pressed", 4, 1, ShowcasePointer::Held, 30.0f, 20.0f},
+    {"active, pressed", 4, 1, ShowcasePointer::Held, 15.0f, 10.0f},
     {"disabled, active", 5, 1, ShowcasePointer::Away, 0.0f, 0.0f},
     {"text field", 0, 2, ShowcasePointer::Away, 0.0f, 0.0f},
     {"focused", 1, 2, ShowcasePointer::Away, 0.0f, 0.0f},
@@ -3186,7 +3408,7 @@ static const ShowcaseTile SHOWCASE_TILES[SHOWCASE_TILE_COUNT] = {
     {"unfocused", 3, 2, ShowcasePointer::Away, 0.0f, 0.0f},
     {"composition", 4, 2, ShowcasePointer::Away, 0.0f, 0.0f},
     {"scrolled, escapes", 5, 2, ShowcasePointer::Away, 0.0f, 0.0f},
-    {"list, a row hovered", 0, 3, ShowcasePointer::Over, 100.0f, 70.0f},
+    {"list, a row hovered", 0, 3, ShowcasePointer::Over, 50.0f, 35.0f},
     {"scrollbar thumb held", 2, 3, ShowcasePointer::Held, 0.0f, 0.0f},
     {"all visible: no thumb", 4, 3, ShowcasePointer::Away, 0.0f, 0.0f},
     {"popup over controls", 0, 6, ShowcasePointer::Over, 0.0f, 0.0f},
@@ -3195,9 +3417,10 @@ static const ShowcaseTile SHOWCASE_TILES[SHOWCASE_TILE_COUNT] = {
 
 static Rectangle showcase_tile_origin(const Fixture *fixture, uint32_t tile_index) {
     UiMetrics metrics = ui_metrics(&fixture->atlas);
-    float row_pitch = metrics.cell_height + metrics.row_height + 36.0f;
-    return {40.0f + (float)SHOWCASE_TILES[tile_index].column * 264.0f,
-            30.0f + (float)SHOWCASE_TILES[tile_index].row * row_pitch, 240.0f, metrics.row_height};
+    float row_pitch = metrics.cell_height + metrics.row_height + showcase_pixels(fixture, 18.0f);
+    return {showcase_pixels(fixture, 20.0f + (float)SHOWCASE_TILES[tile_index].column * 132.0f),
+            showcase_pixels(fixture, 15.0f) + (float)SHOWCASE_TILES[tile_index].row * row_pitch,
+            showcase_pixels(fixture, 120.0f), metrics.row_height};
 }
 
 // The cells of text that fit into a row of `width` with the padding of the metrics on both sides.
@@ -3269,10 +3492,11 @@ static void showcase_popup_draw(Fixture *fixture, uint32_t tile_index, Rectangle
     // What the popup covers: controls that must not look hovered under it.
     for (uint32_t index = 0; index < 3; index += 1) {
         ui_button(ui, ui_id(string_literal("covered"), tile_index * 10 + index),
-                  {origin.x + (float)index * 250.0f, origin.y + 30.0f, 230.0f, metrics.row_height},
+                  {origin.x + showcase_pixels(fixture, (float)index * 125.0f), origin.y + showcase_pixels(fixture, 15.0f),
+                   showcase_pixels(fixture, 115.0f), metrics.row_height},
                   string_literal("Covered"), {});
     }
-    Rectangle box = {origin.x + 60.0f, origin.y, 560.0f,
+    Rectangle box = {origin.x + showcase_pixels(fixture, 30.0f), origin.y, showcase_pixels(fixture, 280.0f),
                      5.0f * metrics.row_height + 4.0f * metrics.padding_y + 2.0f * metrics.border};
     ui_popup_begin(ui, ui_id(string_literal("popup"), tile_index), box);
     float inner_x = box.x + metrics.border + metrics.padding_y;
@@ -3304,7 +3528,7 @@ static void showcase_popup_draw(Fixture *fixture, uint32_t tile_index, Rectangle
 
 static Rectangle showcase_control_rectangle(const Fixture *fixture, uint32_t tile_index) {
     Rectangle origin = showcase_tile_origin(fixture, tile_index);
-    origin.y += ui_metrics(&fixture->atlas).cell_height + 6.0f;
+    origin.y += ui_metrics(&fixture->atlas).cell_height + showcase_pixels(fixture, 3.0f);
     return origin;
 }
 
@@ -3336,15 +3560,16 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
         ui_button(ui, id, button, string_literal("Save all"), disabled);
         break;
     case 6:
-        ui_button(ui, id, {control.x, control.y, 150.0f, metrics.row_height}, string_literal("A label too long"), {});
+        ui_button(ui, id, {control.x, control.y, showcase_pixels(fixture, 75.0f), metrics.row_height},
+                  string_literal("A label too long"), {});
         break;
     case 7:
         for (uint32_t index = 0; index < 3; index += 1) {
             static const char *const SIGNS[] = {"+", "-", "x"};
-            ui_button(
-                ui, ui_id(string_literal("small"), index),
-                {control.x + (float)index * (metrics.row_height + 8.0f), control.y, metrics.row_height, metrics.row_height},
-                string_from_c_string(SIGNS[index]), {});
+            ui_button(ui, ui_id(string_literal("small"), index),
+                      {control.x + (float)index * (metrics.row_height + showcase_pixels(fixture, 4.0f)), control.y,
+                       metrics.row_height, metrics.row_height},
+                      string_from_c_string(SIGNS[index]), {});
         }
         break;
     case 8: {
@@ -3380,13 +3605,16 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
         showcase_field_draw(fixture, tile_index, control);
         break;
     case 17:
-        showcase_list_draw(fixture, tile_index, {control.x, control.y, 480.0f, 5.5f * metrics.row_height}, 40, 0.06);
+        showcase_list_draw(fixture, tile_index,
+                           {control.x, control.y, showcase_pixels(fixture, 240.0f), 5.5f * metrics.row_height}, 40, 0.06);
         break;
     case 18:
-        showcase_list_draw(fixture, tile_index, {control.x, control.y, 480.0f, 5.5f * metrics.row_height}, 15, 1.0);
+        showcase_list_draw(fixture, tile_index,
+                           {control.x, control.y, showcase_pixels(fixture, 240.0f), 5.5f * metrics.row_height}, 15, 1.0);
         break;
     case 19:
-        showcase_list_draw(fixture, tile_index, {control.x, control.y, 480.0f, 5.5f * metrics.row_height}, 4, 0.0);
+        showcase_list_draw(fixture, tile_index,
+                           {control.x, control.y, showcase_pixels(fixture, 240.0f), 5.5f * metrics.row_height}, 4, 0.0);
         break;
     default:
         showcase_popup_draw(fixture, tile_index, control);
@@ -3398,37 +3626,41 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
 static void showcase_pointer_position(const Fixture *fixture, uint32_t tile_index, float *x, float *y) {
     UiMetrics metrics = ui_metrics(&fixture->atlas);
     Rectangle control = showcase_control_rectangle(fixture, tile_index);
-    *x = control.x + SHOWCASE_TILES[tile_index].pointer_x;
-    *y = control.y + SHOWCASE_TILES[tile_index].pointer_y;
+    *x = control.x + showcase_pixels(fixture, SHOWCASE_TILES[tile_index].pointer_x);
+    *y = control.y + showcase_pixels(fixture, SHOWCASE_TILES[tile_index].pointer_y);
     if (tile_index == 18) {
-        *x = control.x + 480.0f - metrics.border - metrics.cell_width / 2.0f;
-        *y = control.y + 5.5f * metrics.row_height - metrics.border - 20.0f;
+        *x = control.x + showcase_pixels(fixture, 240.0f) - metrics.border - metrics.cell_width / 2.0f;
+        *y = control.y + 5.5f * metrics.row_height - metrics.border - showcase_pixels(fixture, 10.0f);
     } else if (tile_index == 20) {
         // Over a covered button, beside the popup's box.
-        *x = control.x + 20.0f;
-        *y = control.y + 50.0f;
+        *x = control.x + showcase_pixels(fixture, 10.0f);
+        *y = control.y + showcase_pixels(fixture, 25.0f);
     } else if (tile_index == 21) {
-        *x = control.x + 200.0f;
+        *x = control.x + showcase_pixels(fixture, 100.0f);
         *y = control.y + metrics.border + 2.0f * metrics.padding_y + 2.5f * metrics.row_height;
     }
 }
 
 static void showcase_frame_begin(Fixture *fixture) {
     glyph_atlas_begin_frame(&fixture->atlas, UINT64_MAX);
-    draw_list_begin(&fixture->list, SHOWCASE_WIDTH, SHOWCASE_HEIGHT);
+    draw_list_begin(&fixture->list, showcase_pixels(fixture, SHOWCASE_WIDTH), showcase_pixels(fixture, SHOWCASE_HEIGHT));
     ui_begin_frame(&fixture->ui, &fixture->list, &fixture->atlas, &fixture->theme);
 }
 
 static void test_showcase_pictures() {
     Arena arena = arena_create(128 << 20);
     String directory = build_directory(&arena);
-    for (uint32_t theme_index = 0; theme_index < THEME_BUILT_IN_COUNT; theme_index += 1) {
+    for (uint32_t picture_index = 0; picture_index < THEME_BUILT_IN_COUNT * 2; picture_index += 1) {
+        uint32_t theme_index = picture_index / 2;
+        bool is_double = picture_index % 2 == 1;
         Fixture fixture = {};
-        fixture_create(&fixture, 2.0f);
+        fixture_create(&fixture, is_double ? 2.0f : 1.0f);
         CHECK(theme_set_built_in(&fixture.theme, theme_built_in_name(theme_index)));
         fixture.ui.is_caret_visible = true;
-        Frame picture = frame_create(&arena, (uint32_t)SHOWCASE_WIDTH, (uint32_t)SHOWCASE_HEIGHT,
-                                     theme_color(&fixture, ThemeColor::EditorBackground));
+        // On the panel background, where most controls live.
+        Frame picture = frame_create(&arena, (uint32_t)showcase_pixels(&fixture, SHOWCASE_WIDTH),
+                                     (uint32_t)showcase_pixels(&fixture, SHOWCASE_HEIGHT),
+                                     theme_color(&fixture, ThemeColor::PanelBackground));
         uint64_t instance_count = 0;
         for (uint32_t tile_index = 0; tile_index < SHOWCASE_TILE_COUNT; tile_index += 1) {
             float pointer_x = 0.0f;
@@ -3458,7 +3690,7 @@ static void test_showcase_pictures() {
         StringBuilder name = string_builder_create(64, &arena);
         string_builder_append(&name, string_literal("ui_sample_"));
         string_builder_append(&name, theme_built_in_name(theme_index));
-        string_builder_append(&name, string_literal("_2x.png"));
+        string_builder_append(&name, is_double ? string_literal("_2x.png") : string_literal("_1x.png"));
         String path = path_join(directory, string_builder_string(&name), &arena);
         CHECK(frame_write_png(&picture, path));
         printf("sample of the controls: %.*s (%u x %u pixels, %llu instances)\n", (int)path.size, path.data, picture.width,
@@ -3493,10 +3725,129 @@ static uint32_t measured_frame_build(Fixture *fixture, const PlatformEvent *even
     return activated_count;
 }
 
+// An ordinary window of 1440 x 900 points at scale 2: strips of buttons, a side panel, two more
+// lists and a popup with a list, rows of text in each and their scrollbars, a text field; about
+// 300 controls.
+static uint32_t ordinary_frame_build(Fixture *fixture, UiTextField *field, const PlatformEvent *events,
+                                     uint32_t event_count) {
+    Ui *ui = &fixture->ui;
+    glyph_atlas_begin_frame(&fixture->atlas, UINT64_MAX);
+    draw_list_begin(&fixture->list, 2880.0f, 1800.0f);
+    ui_begin_frame(ui, &fixture->list, &fixture->atlas, &fixture->theme);
+    for (uint32_t index = 0; index < event_count; index += 1) ui_handle_event(ui, &events[index]);
+    float row_height = ui->metrics.row_height;
+    uint32_t activated_count = 0;
+    for (uint32_t index = 0; index < 80; index += 1) {
+        Rectangle rectangle = {(float)(index % 40) * 72.0f, (float)(index / 40) * row_height, 70.0f, row_height};
+        UiButtonOptions options = {};
+        options.is_active = index == 3;
+        activated_count +=
+            ui_button(ui, ui_id(string_literal("button"), index), rectangle, string_literal("Tab"), options) ? 1 : 0;
+    }
+    for (uint32_t list_index = 0; list_index < 4; list_index += 1) {
+        Rectangle rectangle = {(float)list_index * 700.0f, 100.0f, 680.0f, 1690.0f};
+        if (list_index == 3) ui_popup_begin(ui, ui_id(string_literal("popup"), 0), rectangle);
+        uint64_t list_id = ui_id(string_literal("list"), list_index);
+        ui_item(ui, list_id, rectangle, true);
+        double scroll_y = 12345.0;
+        UiListLayout layout = ui_list_layout(ui, rectangle, 100000, &scroll_y);
+        draw_list_push_clip(&fixture->list, rectangle);
+        for (uint32_t row = 0; row < layout.row_count; row += 1) {
+            Rectangle row_rectangle = {rectangle.x, layout.first_row_y + (float)row * row_height, rectangle.width - 12.0f,
+                                       row_height};
+            UiItemState state = ui_list_row(ui, ui_id(string_literal("row"), list_index * 1000000 + layout.first_row + row),
+                                            row_rectangle, row == 5);
+            activated_count += state.was_activated ? 1 : 0;
+            ui_text(ui, row_rectangle.x + ui->metrics.padding_x, row_rectangle.y + ui->metrics.padding_y,
+                    string_literal("src/app/application.cpp"), ThemeColor::Text, FontStyle::Regular, 40);
+        }
+        draw_list_pop_clip(&fixture->list);
+        double scroll_fraction = 0.25;
+        ui_scrollbar(ui, ui_id(string_literal("scrollbar"), list_index),
+                     {rectangle.x + rectangle.width - 12.0f, rectangle.y, 12.0f, rectangle.height}, 0.01, &scroll_fraction);
+        if (list_index == 3) ui_popup_end(ui);
+    }
+    ui_text_field(ui, ui_id(string_literal("field"), 0), {2100.0f, 2.0f * row_height, 700.0f, row_height}, field, true, {});
+    ui_end_frame(ui);
+    return activated_count;
+}
+
+// The frame at both limits: UI_POINTER_EVENT_LIMIT presses and releases over no item, each of which
+// looks at every previous item, and UI_ITEM_LIMIT controls, each of which looks at every event.
+static void limit_frame_build(Fixture *fixture, bool is_with_events, bool is_drawing_buttons) {
+    Ui *ui = &fixture->ui;
+    glyph_atlas_begin_frame(&fixture->atlas, UINT64_MAX);
+    draw_list_begin(&fixture->list, 128.0f * 104.0f + 100.0f, 128.0f * 50.0f);
+    ui_begin_frame(ui, &fixture->list, &fixture->atlas, &fixture->theme);
+    for (uint32_t index = 0; is_with_events && index < UI_POINTER_EVENT_LIMIT; index += 1) {
+        PlatformEvent event = index % 2 == 0 ? event_press(128.0f * 104.0f + 50.0f, 5.0f, PointerButton::Left, 1, 0)
+                                             : event_release(128.0f * 104.0f + 50.0f, 5.0f, PointerButton::Left);
+        ui_handle_event(ui, &event);
+    }
+    // As wide as their label asks for: a tighter button costs a clip, and so many clips do not fit
+    // into a draw list.
+    float button_width = ui_button_width(ui, string_literal("Save"));
+    for (uint32_t index = 0; index < UI_ITEM_LIMIT; index += 1) {
+        Rectangle rectangle = {(float)(index % 128) * 104.0f, (float)(index / 128) * 50.0f, button_width, 48.0f};
+        if (is_drawing_buttons) {
+            ui_button(ui, ui_id(string_literal("item"), index), rectangle, string_literal("Save"), {});
+        } else {
+            ui_item(ui, ui_id(string_literal("item"), index), rectangle, false);
+        }
+    }
+    ui_end_frame(ui);
+}
+
 static void test_measurements() {
     Fixture fixture = {};
     fixture_create(&fixture, 2.0f);
     uint32_t repeat_count = memory_is_guarded() ? 3 : 100;
+
+    // The ordinary frame: at rest, and with a move, a press, a release and a scroll.
+    static UiTextField ordinary_field;
+    ordinary_field = {};
+    ui_text_field_set_text(&ordinary_field, string_literal("draw_list_add_text"));
+    PlatformEvent ordinary_events[4] = {event_move(200.0f, 300.0f), event_press(200.0f, 300.0f, PointerButton::Left, 1, 0),
+                                        event_release(200.0f, 300.0f, PointerButton::Left),
+                                        event_scroll(200.0f, 300.0f, 0.0f, 3.0f, ScrollPhase::Single, false)};
+    ordinary_frame_build(&fixture, &ordinary_field, nullptr, 0);
+    uint64_t ordinary_quiet_nanoseconds = UINT64_MAX;
+    uint64_t ordinary_busy_nanoseconds = UINT64_MAX;
+    for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
+        uint64_t start = time_now_nanoseconds();
+        ordinary_frame_build(&fixture, &ordinary_field, nullptr, 0);
+        ordinary_quiet_nanoseconds = minimum(ordinary_quiet_nanoseconds, time_now_nanoseconds() - start);
+        start = time_now_nanoseconds();
+        ordinary_frame_build(&fixture, &ordinary_field, ordinary_events, 4);
+        ordinary_busy_nanoseconds = minimum(ordinary_busy_nanoseconds, time_now_nanoseconds() - start);
+    }
+    CHECK(fixture.ui.items.count > 200 && fixture.ui.items.count < 400 && !fixture.list.is_truncated);
+    printf("ordinary frame of %llu items (%llu instances): %llu us at rest, %llu us with four events\n",
+           (unsigned long long)fixture.ui.items.count, (unsigned long long)fixture.list.instances.count,
+           (unsigned long long)(ordinary_quiet_nanoseconds / 1000), (unsigned long long)(ordinary_busy_nanoseconds / 1000));
+
+    // The frame at both limits, as bare items and as buttons, and what the events add to it.
+    for (uint32_t pass = 0; pass < 2; pass += 1) {
+        uint64_t limit_nanoseconds[2] = {UINT64_MAX, UINT64_MAX};
+        limit_frame_build(&fixture, false, pass == 1);
+        for (uint32_t repeat = 0; repeat < (memory_is_guarded() ? 1u : 5u); repeat += 1) {
+            for (uint32_t is_with_events = 0; is_with_events < 2; is_with_events += 1) {
+                uint64_t start = time_now_nanoseconds();
+                limit_frame_build(&fixture, is_with_events == 1, pass == 1);
+                limit_nanoseconds[is_with_events] =
+                    minimum(limit_nanoseconds[is_with_events], time_now_nanoseconds() - start);
+                CHECK(fixture.ui.items.count == UI_ITEM_LIMIT && !fixture.list.is_truncated);
+                CHECK(fixture.ui.pointer_event_count == (is_with_events == 1 ? UI_POINTER_EVENT_LIMIT : 0u));
+            }
+        }
+        printf("frame of %u %s (%llu instances): %llu us without events, %llu us with %u presses and releases\n",
+               UI_ITEM_LIMIT, pass == 0 ? "items" : "buttons", (unsigned long long)fixture.list.instances.count,
+               (unsigned long long)(limit_nanoseconds[0] / 1000), (unsigned long long)(limit_nanoseconds[1] / 1000),
+               UI_POINTER_EVENT_LIMIT);
+        // A gross bound: an accidental product of items, events and items would take a minute.
+        if (!memory_is_guarded()) CHECK(limit_nanoseconds[1] < 2000ull * 1000 * 1000);
+    }
+    if (!memory_is_guarded()) CHECK(ordinary_busy_nanoseconds < 20ull * 1000 * 1000);
 
     // A frame with 2000 items and 200 buttons: without events, and with a move, a press and a release.
     PlatformEvent events[3] = {event_move(1000.0f, 1000.0f), event_press(95.0f, 25.0f, PointerButton::Left, 1, 0),
@@ -3724,6 +4075,8 @@ int32_t main() {
     test_text_field_composition();
     test_text_field_cleaning_and_limits();
     test_text_field_looks();
+    test_text_field_selection_and_clip();
+    test_text_field_cluster_cut_before_joiner();
     test_text_field_pointer();
     test_popup();
     test_showcase_pictures();

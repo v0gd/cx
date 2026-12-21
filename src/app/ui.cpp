@@ -85,6 +85,7 @@ void ui_end_frame(Ui *ui) {
     uint64_t hovered_item_id = ui_hovered_item_id(ui, &ui->items);
     ui->needs_another_frame = hovered_item_id != ui->hovered_item_id;
     ui->hovered_item_id = hovered_item_id;
+    if (!ui->has_pressed_scroll_fraction) ui->pressed_scroll_fraction = (double)NAN;
 }
 
 // Room for one more event: at the limit the oldest Move gives way. False when there is none.
@@ -135,6 +136,7 @@ static bool ui_handle_pointer_event(Ui *ui, const PlatformEvent *event) {
             pointer_event.item_id = topmost_item_id;
             ui->pressed_item_id = topmost_item_id;
             ui->pressed_press_count = pointer_event.press_count;
+            ui->has_pressed_scroll_fraction = false;
         }
     } else if (pointer_event.kind == UiPointerEventKind::Release && is_left_button) {
         pointer_event.item_id = ui->pressed_item_id;
@@ -151,6 +153,24 @@ static bool ui_handle_pointer_event(Ui *ui, const PlatformEvent *event) {
         ui->pointer_events[ui->pointer_event_count] = pointer_event;
         ui->pointer_event_count += 1;
     }
+    return true;
+}
+
+// The held item gets the release it may never see otherwise, as one that is not over it.
+static bool ui_release_pressed_item(Ui *ui) {
+    if (!ui_make_room_for_pointer_event(ui)) return false;
+    UiPointerEvent *pointer_event = &ui->pointer_events[ui->pointer_event_count];
+    ui->pointer_event_count += 1;
+    *pointer_event = {};
+    pointer_event->kind = UiPointerEventKind::Release;
+    pointer_event->button = PointerButton::Left;
+    pointer_event->press_count = ui->pressed_press_count;
+    pointer_event->item_id = ui->pressed_item_id;
+    pointer_event->x = ui->pointer_x;
+    pointer_event->y = ui->pointer_y;
+    ui->pressed_item_id = 0;
+    ui->pressed_press_count = 0;
+    ui->hovered_item_id = ui_hovered_item_id(ui, &ui->previous_items);
     return true;
 }
 
@@ -202,6 +222,8 @@ bool ui_handle_event(Ui *ui, const PlatformEvent *event) {
     case PlatformEventKind::Scroll:
         ui_handle_scroll(ui, event);
         return true;
+    case PlatformEventKind::WindowFocus:
+        return event->is_focused || ui->pressed_item_id == 0 || ui_release_pressed_item(ui);
     default:
         return true;
     }
@@ -210,7 +232,21 @@ bool ui_handle_event(Ui *ui, const PlatformEvent *event) {
 static void ui_register_item(Ui *ui, uint64_t id, Rectangle visible, bool is_scrollable) {
     if (!(visible.width > 0.0f && visible.height > 0.0f)) return;
     UiItem *item = array_append(&ui->items);
-    if (item == nullptr) return;
+    if (item == nullptr) {
+        if (ui->items.count == 0) return;
+        // A press on a control that has no item must not reach the control it covers: the last
+        // item becomes nobody's and grows over everything that did not fit.
+        item = &ui->items.items[ui->items.count - 1];
+        float right = maximum(item->rectangle.x + item->rectangle.width, visible.x + visible.width);
+        float bottom = maximum(item->rectangle.y + item->rectangle.height, visible.y + visible.height);
+        item->rectangle.x = minimum(item->rectangle.x, visible.x);
+        item->rectangle.y = minimum(item->rectangle.y, visible.y);
+        item->rectangle.width = right - item->rectangle.x;
+        item->rectangle.height = bottom - item->rectangle.y;
+        item->id = 0;
+        item->is_scrollable = true;
+        return;
+    }
     item->id = id;
     item->rectangle = visible;
     item->is_scrollable = is_scrollable;
@@ -281,7 +317,8 @@ static uint32_t cluster_drawn_cell_count(Cluster cluster) {
 }
 
 // The cells ui_text uses for `text` under `cell_limit`, without looking at more of the text.
-static uint32_t text_cell_count_within(String text, uint32_t cell_limit) {
+// `*is_cut` tells whether that leaves some of the text out.
+static uint32_t text_cell_count_within(String text, uint32_t cell_limit, bool *is_cut) {
     uint32_t cell = 0;
     uint64_t offset = 0;
     while (offset < text.size) {
@@ -291,6 +328,7 @@ static uint32_t text_cell_count_within(String text, uint32_t cell_limit) {
         cell += cell_count;
         offset += cluster.size;
     }
+    *is_cut = offset < text.size;
     return cell;
 }
 
@@ -335,12 +373,25 @@ bool ui_button(Ui *ui, uint64_t id, Rectangle rectangle, String label, UiButtonO
     }
     ui_box(ui, rectangle, background, border);
 
+    // A label gives up its padding before it gives up a character; one that is cut keeps the padding.
     Rectangle inside = rectangle_inset(rectangle, ui->metrics.border, ui->metrics.border);
-    uint32_t cell_count = text_cell_count_within(label, ui_cells_in_width(ui, inside.width));
-    if (cell_count > 0) {
-        float text_x = floorf(inside.x + (inside.width - (float)cell_count * ui->metrics.cell_width) / 2.0f);
+    uint32_t inside_cell_count = ui_cells_in_width(ui, inside.width);
+    bool is_cut = false;
+    uint32_t cell_count = text_cell_count_within(label, inside_cell_count, &is_cut);
+    uint32_t ellipsis_cell_count = is_cut && inside_cell_count > 0 ? 1 : 0;
+    if (is_cut) {
+        uint32_t padded_cell_count = ui_cells_in_width(ui, inside.width - 2.0f * ui->metrics.padding_x);
+        cell_count = padded_cell_count > 1 ? text_cell_count_within(label, padded_cell_count - 1, &is_cut) : 0;
+    }
+    if (cell_count + ellipsis_cell_count > 0) {
+        float text_width = (float)(cell_count + ellipsis_cell_count) * ui->metrics.cell_width;
+        float text_x = floorf(inside.x + (inside.width - text_width) / 2.0f);
         float text_y = floorf(rectangle.y + (rectangle.height - ui->metrics.cell_height) / 2.0f);
         ui_text_inside(ui, inside, text_x, text_y, label, text_color, FontStyle::Regular, cell_count);
+        if (ellipsis_cell_count > 0) {
+            ui_text_inside(ui, inside, text_x + (float)cell_count * ui->metrics.cell_width, text_y,
+                           string_literal("\xE2\x80\xA6"), text_color, FontStyle::Regular, 1);
+        }
     }
     return state.was_activated;
 }
@@ -400,32 +451,54 @@ bool ui_scrollbar(Ui *ui, uint64_t id, Rectangle track, double visible_fraction,
     UiItemState state = ui_item(ui, id, track, false);
     if (ui->draw_list == nullptr) return false;
     draw_list_add_rectangle(ui->draw_list, track, ui_color(ui, ThemeColor::ScrollbarTrack));
-    if (!(visible_fraction < 1.0) || !(track.height > 0.0f)) return false;
 
-    double track_height = track.height;
-    double thumb_height = minimum(
-        floor(maximum(track_height * maximum(visible_fraction, 0.0), (double)ui->metrics.row_height) + 0.5), track_height);
+    // Without a thumb the whole track stands in for it: there is nowhere to travel, and a press is
+    // still remembered in case the content grows while it is held.
+    double track_height = track.height > 0.0f ? (double)track.height : 0.0;
+    bool has_thumb = visible_fraction < 1.0 && track_height > 0.0;
+    double thumb_height = track_height;
+    if (has_thumb) {
+        thumb_height =
+            minimum(floor(maximum(track_height * maximum(visible_fraction, 0.0), (double)ui->metrics.row_height) + 0.5),
+                    track_height);
+    }
     double travel = track_height - thumb_height;
     double start_fraction = *scroll_fraction == *scroll_fraction ? clamp(*scroll_fraction, 0.0, 1.0) : 0.0;
     double fraction = start_fraction;
 
+    // A drag is relative to its press, so that the pointer back at that place gives the same
+    // fraction to the last bit: a list of a billion rows shows any difference.
     bool is_held = ui_item_held_press_count_at_frame_start(ui, id) != 0;
+    float pressed_pointer_y = ui->pressed_pointer_y;
+    double pressed_scroll_fraction = ui->pressed_scroll_fraction;
     for (uint32_t index = 0; index < ui->pointer_event_count; index += 1) {
         const UiPointerEvent *event = &ui->pointer_events[index];
         if (event->item_id != id) continue;
         bool is_left_button = event->kind != UiPointerEventKind::Move && event->button == PointerButton::Left;
         if (event->kind == UiPointerEventKind::Press && is_left_button) {
             is_held = true;
-            double thumb_y = (double)track.y + travel * fraction;
+            double thumb_y = (double)track.y + floor(travel * fraction + 0.5);
             bool is_on_thumb = (double)event->y >= thumb_y && (double)event->y < thumb_y + thumb_height;
-            ui->pressed_thumb_offset = is_on_thumb ? (float)((double)event->y - thumb_y) : (float)(thumb_height / 2.0);
-            if (is_on_thumb) continue;
+            pressed_pointer_y = event->y;
+            pressed_scroll_fraction = fraction;
+            if (!is_on_thumb && travel > 0.0) {
+                pressed_scroll_fraction = ((double)event->y - thumb_height / 2.0 - (double)track.y) / travel;
+            }
         }
         if (is_held && travel > 0.0) {
-            fraction = clamp(((double)event->y - (double)ui->pressed_thumb_offset - (double)track.y) / travel, 0.0, 1.0);
+            // Not a number after a press that this scrollbar did not see or that met a track
+            // without a place, and for a pointer without one.
+            double dragged_fraction = pressed_scroll_fraction + ((double)event->y - (double)pressed_pointer_y) / travel;
+            if (dragged_fraction == dragged_fraction) fraction = clamp(dragged_fraction, 0.0, 1.0);
         }
         if (event->kind == UiPointerEventKind::Release && is_left_button) is_held = false;
     }
+    if (ui->pressed_item_id == id) {
+        ui->pressed_pointer_y = pressed_pointer_y;
+        ui->pressed_scroll_fraction = pressed_scroll_fraction;
+        ui->has_pressed_scroll_fraction = true;
+    }
+    if (!has_thumb) return false;
 
     float thumb_y = track.y + (float)floor(travel * fraction + 0.5);
     Rectangle thumb = {track.x, thumb_y, track.width, (float)thumb_height};
@@ -715,6 +788,19 @@ static void text_field_select_word(UiTextField *field, uint32_t hit_offset) {
     field->caret_offset = offset;
 }
 
+// The cells of the clusters of the text that start before `offset`: the clusters as they are
+// drawn, whether or not the text cut off at `offset` would form the same ones.
+static uint32_t text_field_cells_before(const UiTextField *field, uint32_t offset) {
+    uint32_t cell = 0;
+    uint32_t cluster_offset = 0;
+    while (cluster_offset < offset) {
+        Cluster cluster = cluster_next(field->bytes + cluster_offset, field->size - cluster_offset);
+        cell += cluster_drawn_cell_count(cluster);
+        cluster_offset += cluster.size;
+    }
+    return cell;
+}
+
 // The part of `text` within the visible cells; its first cell is cell `start_cell` of the field.
 static void text_field_draw_run(Ui *ui, String text, uint32_t start_cell, uint32_t first_cell, uint32_t visible_cell_count,
                                 float text_x, float text_y, ThemeColor color) {
@@ -780,7 +866,7 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
     String text = ui_text_field_text(field);
     String composition = {field->composition, field->composition_size};
     uint32_t composition_cell_count = text_cell_count(composition);
-    uint32_t caret_text_cell = text_cell_count({field->bytes, field->caret_offset});
+    uint32_t caret_text_cell = text_field_cells_before(field, field->caret_offset);
     uint32_t caret_cell = caret_text_cell + composition_cell_count;
     uint32_t total_cell_count = text_cell_count(text) + composition_cell_count;
     uint32_t first_cell =
@@ -792,7 +878,7 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
     ui_box(ui, rectangle, ThemeColor::InputBackground, is_focused ? ThemeColor::Accent : ThemeColor::ControlBorder);
     draw_list_push_clip(ui->draw_list, rectangle_inset(rectangle, metrics.border, metrics.border));
     if (field->anchor_offset != field->caret_offset) {
-        uint32_t anchor_cell = text_cell_count({field->bytes, field->anchor_offset}) +
+        uint32_t anchor_cell = text_field_cells_before(field, field->anchor_offset) +
                                (field->anchor_offset > field->caret_offset ? composition_cell_count : 0);
         uint32_t selected_caret_cell = field->anchor_offset > field->caret_offset ? caret_text_cell : caret_cell;
         text_field_draw_cells(ui, minimum(anchor_cell, selected_caret_cell), maximum(anchor_cell, selected_caret_cell),
@@ -804,8 +890,11 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
     } else if (composition.size == 0) {
         text_field_draw_run(ui, text, 0, first_cell, visible_cell_count, text_x, text_y, ThemeColor::Text);
     } else {
-        text_field_draw_run(ui, {field->bytes, field->caret_offset}, 0, first_cell, visible_cell_count, text_x, text_y,
-                            ThemeColor::Text);
+        // The text before the caret is cut by cells, so that its clusters are those of the whole text.
+        if (caret_text_cell > first_cell) {
+            text_field_draw_run(ui, text, 0, first_cell, minimum(visible_cell_count, caret_text_cell - first_cell), text_x,
+                                text_y, ThemeColor::Text);
+        }
         text_field_draw_run(ui, composition, caret_text_cell, first_cell, visible_cell_count, text_x, text_y,
                             ThemeColor::Text);
         text_field_draw_run(ui, {field->bytes + field->caret_offset, field->size - field->caret_offset}, caret_cell,

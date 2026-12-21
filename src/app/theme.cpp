@@ -22,7 +22,7 @@ accent = #4A9EFF
 # Controls: everything that reacts to a press.
 control_background = #393B40
 control_background_hovered = #46484E
-control_background_pressed = #2F3135
+control_background_pressed = #5C5F68
 control_background_active = #2E436E
 control_border = #6B6F77
 control_text = #DFE1E5
