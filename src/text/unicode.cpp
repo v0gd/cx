@@ -134,6 +134,18 @@ static BreakClass record_break_class(uint32_t record) {
     return (BreakClass)(record & RECORD_BREAK_CLASS_MASK);
 }
 
+// Whether the code point at `offset` is a pictograph that ends within the size limit of the cluster
+// at data[0]. Kept out of line because joiners are rare: inlined, this makes the loop of
+// cluster_next_text slower for every text (8 % for CJK).
+[[gnu::noinline]] static bool cluster_has_room_for_pictograph_at(const uint8_t *data, uint64_t available_size,
+                                                                 uint64_t offset) {
+    if (offset >= available_size) return false;
+    DecodedCodePoint following = utf8_decode(data + offset, available_size - offset);
+    if (following.code_point == INVALID_CODE_POINT || offset + following.size > CLUSTER_SIZE_LIMIT) return false;
+    uint32_t pictograph_bits = code_point_record(following.code_point) & (RECORD_BREAK_CLASS_MASK | RECORD_IS_INVISIBLE);
+    return pictograph_bits == (uint32_t)BreakClass::ExtendedPictographic;
+}
+
 // The Text cluster whose first code point is `first`.
 static Cluster cluster_next_text(const uint8_t *data, uint64_t available_size, DecodedCodePoint first,
                                  uint32_t first_record) {
@@ -158,14 +170,10 @@ static Cluster cluster_next_text(const uint8_t *data, uint64_t available_size, D
             uint32_t applying_flags = kept_flags;
             if ((previous_record & RECORD_IS_EMOJI) != 0) applying_flags |= RECORD_IS_KEPT_AFTER_EMOJI;
             if ((record & applying_flags) == 0) {
-                // What is left is GB11, which also needs a pictograph behind the joiner.
+                // What is left is GB11, which also needs a pictograph behind the joiner. The joiner
+                // is taken only when the next step is certain to take that pictograph as well.
                 if ((record & RECORD_IS_KEPT_BETWEEN_PICTOGRAPHS) == 0 || state != ClusterState::Pictographic) break;
-                uint64_t following_offset = size + next.size;
-                if (following_offset >= available_size) break;
-                DecodedCodePoint following = utf8_decode(data + following_offset, available_size - following_offset);
-                if (following.code_point == INVALID_CODE_POINT) break;
-                uint32_t following_record = code_point_record(following.code_point);
-                if (record_break_class(following_record) != BreakClass::ExtendedPictographic) break;
+                if (!cluster_has_room_for_pictograph_at(data, available_size, size + next.size)) break;
             }
         }
 

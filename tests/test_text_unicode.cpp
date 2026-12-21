@@ -275,7 +275,9 @@ struct ReferenceCluster {
 };
 
 // The cluster that starts at items[0] as text/unicode.h defines it: the rules of UAX #29 applied to
-// the text from items[0] on, with the deviations of the header on top. `count` is at least 1.
+// the text from items[0] on, with the deviations of the header on top. Where the header keeps a
+// joiner only together with the code point behind it, the cluster is first formed without that
+// condition and then loses a joiner it ends with. `count` is at least 1.
 static ReferenceCluster reference_cluster_next(const ReferenceItem *items, uint32_t count) {
     ReferenceItem first = items[0];
     if (first.is_invalid) return {{1, first.code_point, 2, ClusterKind::InvalidByte}, 1};
@@ -300,6 +302,12 @@ static ReferenceCluster reference_cluster_next(const ReferenceItem *items, uint3
         if (size + next.size > CLUSTER_SIZE_LIMIT) break;
         size += next.size;
         item_count += 1;
+    }
+    // Only rule GB11 keeps a joiner in a cluster that does not start with a letter of another
+    // script, and one at the end has lost the pictograph it joins to: to the size limit.
+    if (items[item_count - 1].code_point == ZERO_WIDTH_JOINER && !first_properties->is_other_script_letter) {
+        size -= items[item_count - 1].size;
+        item_count -= 1;
     }
 
     bool is_wide = first_properties->cluster_break == U_GCB_REGIONAL_INDICATOR;
@@ -483,6 +491,20 @@ static bool clusters_need_no_more_bytes(String text) {
             if (!clusters_are_equal(cluster_next(readable.data, READ_SIZE_LIMIT), expected)) return false;
         }
         offset += expected.size;
+    }
+    return true;
+}
+
+// Whether no Text cluster of `text` ends with U+200D, where the joiner would leave no mark on screen.
+// `text` has no letter of another script, behind which a joiner may stay whatever follows.
+static bool clusters_hide_no_joiner(String text) {
+    static const uint8_t JOINER[] = {0xE2, 0x80, 0x8D};
+    uint64_t offset = 0;
+    while (offset < text.size) {
+        Cluster cluster = cluster_next(text.data + offset, text.size - offset);
+        offset += cluster.size;
+        if (cluster.kind != ClusterKind::Text || cluster.size < sizeof(JOINER)) continue;
+        if (memcmp(text.data + offset - sizeof(JOINER), JOINER, sizeof(JOINER)) == 0) return false;
     }
     return true;
 }
@@ -1477,9 +1499,11 @@ static void test_zero_width_joiner_chains() {
     constexpr ClusterKind TEXT = ClusterKind::Text;
     constexpr ClusterKind INVISIBLE = ClusterKind::Invisible;
 
-    // Pictographs of four bytes: nine of them and nine joiners are 63 bytes, so a cluster that is
-    // cut by the limit ends with a joiner, and the pictograph behind it starts the next chain.
+    // Pictographs of four bytes: nine of them and eight joiners are 60 bytes. The ninth joiner would
+    // fit but the pictograph behind it would not, so that joiner stands alone and the pictograph
+    // starts the next chain.
     static const uint64_t CHAIN_SIZES[] = {1, 2, 3, 8, 9, 10, 11, 17, 18, 19, 27, 28, 1000};
+    Array<ExpectedRun> runs = array_create<ExpectedRun>(256);
     for (uint64_t index = 0; index < sizeof(CHAIN_SIZES) / sizeof(uint64_t); index += 1) {
         uint64_t pictograph_count = CHAIN_SIZES[index];
         scratch_text.count = 0;
@@ -1488,14 +1512,18 @@ static void test_zero_width_joiner_chains() {
             text_append_code_point(&scratch_text, WIDE_PICTOGRAPH);
         }
         uint64_t last_count = (pictograph_count - 1) % 9 + 1;
-        uint32_t last_size = (uint32_t)(last_count * 7 - 3);
-        const ExpectedRun chain[] = {{63, (pictograph_count - last_count) / 9, 2, TEXT}, {last_size, 1, 2, TEXT}};
-        CHECK(text_has_runs(array_string(&scratch_text), chain, 2, SAMPLE_STRIDE));
+        runs.count = 0;
+        for (uint64_t group = 0; group < (pictograph_count - last_count) / 9; group += 1) {
+            *array_append(&runs) = {60, 1, 2, TEXT};
+            *array_append(&runs) = {3, 1, 4, INVISIBLE};
+        }
+        *array_append(&runs) = {(uint32_t)(last_count * 7 - 3), 1, 2, TEXT};
+        CHECK(text_has_runs(array_string(&scratch_text), runs.items, runs.count, SAMPLE_STRIDE));
 
         // A joiner at the end of the text has no pictograph behind it.
         text_append_code_point(&scratch_text, ZERO_WIDTH_JOINER);
-        const ExpectedRun open_chain[] = {chain[0], chain[1], {3, 1, 4, INVISIBLE}};
-        CHECK(text_has_runs(array_string(&scratch_text), open_chain, 3, SAMPLE_STRIDE));
+        *array_append(&runs) = {3, 1, 4, INVISIBLE};
+        CHECK(text_has_runs(array_string(&scratch_text), runs.items, runs.count, SAMPLE_STRIDE));
     }
 
     // Pictographs of three bytes: eleven of them and ten joiners are 63 bytes, the next joiner does
@@ -1505,7 +1533,7 @@ static void test_zero_width_joiner_chains() {
         if (pictograph > 0) text_append_code_point(&scratch_text, ZERO_WIDTH_JOINER);
         text_append_code_point(&scratch_text, NARROW_PICTOGRAPH);
     }
-    Array<ExpectedRun> runs = array_create<ExpectedRun>(128);
+    runs.count = 0;
     for (uint64_t group = 0; group < 40; group += 1) {
         *array_append(&runs) = {63, 1, 2, TEXT};
         *array_append(&runs) = {3, 1, 4, INVISIBLE};
@@ -1730,10 +1758,10 @@ static void test_size_limit() {
     CHECK(text_has_runs(array_string(&scratch_text), wide_cut_off, 2, 1));
 
     // Neither does what only widens together with a code point in front of it. A joiner between two
-    // narrow pictographs stays with the first one although the second no longer fits, and the
-    // cluster is two cells only where the second one is in it.
+    // narrow pictographs is in their cluster, which then is two cells, only where the second one
+    // fits; otherwise it stands alone between them.
     constexpr uint32_t NARROW_PICTOGRAPH = 0x2764;
-    static const uint64_t MARK_COUNTS[] = {27, 28, 29};
+    static const uint64_t MARK_COUNTS[] = {27, 28, 29, 30};
     for (uint64_t index = 0; index < sizeof(MARK_COUNTS) / sizeof(uint64_t); index += 1) {
         uint64_t mark_count = MARK_COUNTS[index];
         scratch_text.count = 0;
@@ -1743,9 +1771,9 @@ static void test_size_limit() {
         text_append_code_point(&scratch_text, NARROW_PICTOGRAPH);
         uint32_t joined_size = (uint32_t)(3 + 2 * mark_count + 3);
         const ExpectedRun whole[] = {{joined_size + 3, 1, 2, TEXT}};
-        const ExpectedRun cut[] = {{joined_size, 1, 1, TEXT}, {3, 1, 1, TEXT}};
+        const ExpectedRun cut[] = {{joined_size - 3, 1, 1, TEXT}, {3, 1, 4, ClusterKind::Invisible}, {3, 1, 1, TEXT}};
         bool is_whole = joined_size + 3 <= CLUSTER_SIZE_LIMIT;
-        CHECK(text_has_runs(array_string(&scratch_text), is_whole ? whole : cut, is_whole ? 1 : 2, 1));
+        CHECK(text_has_runs(array_string(&scratch_text), is_whole ? whole : cut, is_whole ? 1 : 3, 1));
     }
 
     scratch_text.count = 0;
@@ -1754,6 +1782,140 @@ static void test_size_limit() {
     text_append_code_point(&scratch_text, EMOJI_VARIATION_SELECTOR);
     const ExpectedRun selector_cut_off[] = {{63, 1, 1, TEXT}, {3, 1, 4, ClusterKind::Invisible}};
     CHECK(text_has_runs(array_string(&scratch_text), selector_cut_off, 2, 1));
+}
+
+// Whether `text`, which has no letter of another script, hides no joiner, has the clusters of the
+// reference, and both cluster_start functions agree with them at every offset.
+static bool joiner_text_is_matching(String text) {
+    String placed = fenced_memory_place_at_end(&fence, text);
+    if (!clusters_hide_no_joiner(placed) || !clusters_follow_steps(placed)) return false;
+    if (oracle_has_table_version && !clusters_match_reference(placed)) return false;
+    if (!clusters_need_no_more_bytes(text)) return false;
+    return cluster_starts_count_mismatches(text, 1) == 0;
+}
+
+// The size limit at every position of a joiner sequence: a joiner is in a Text cluster only
+// together with the pictograph behind it.
+static void test_joiner_at_size_limit() {
+    constexpr ClusterKind TEXT = ClusterKind::Text;
+    constexpr uint32_t MARK_OF_3_BYTES = 0x20D7;
+    constexpr uint32_t MODIFIER = 0x1F3FD;
+    // Narrow pictographs of two, three and four bytes.
+    static const uint32_t PICTOGRAPHS[] = {0x00A9, 0x2764, 0x1F441};
+    constexpr uint64_t PICTOGRAPH_COUNT = sizeof(PICTOGRAPHS) / sizeof(uint32_t);
+    for (uint64_t index = 0; index < PICTOGRAPH_COUNT; index += 1) {
+        CHECK_CLUSTERS(CODE_POINTS(PICTOGRAPHS[index], 'x'), {(uint32_t)index + 2, PICTOGRAPHS[index], 1, TEXT},
+                       {1, 'x', 1, TEXT});
+    }
+
+    // A pictograph with marks up to `head_size` bytes, a joiner, a pictograph, a letter: one cluster
+    // of two cells while the second pictograph fits. From there on the first pictograph is alone
+    // with its marks and one cell, whether the joiner would still fit or not.
+    uint64_t mismatch_count = 0;
+    for (uint64_t first = 0; first < PICTOGRAPH_COUNT; first += 1) {
+        for (uint32_t head_size = (uint32_t)first + 2; head_size <= CLUSTER_SIZE_LIMIT; head_size += 1) {
+            uint32_t mark_size = head_size - ((uint32_t)first + 2);
+            if (mark_size == 1) continue;
+            for (uint64_t second = 0; second < PICTOGRAPH_COUNT; second += 1) {
+                scratch_text.count = 0;
+                text_append_code_point(&scratch_text, PICTOGRAPHS[first]);
+                if (mark_size % 2 == 1) text_append_code_point(&scratch_text, MARK_OF_3_BYTES);
+                text_append_repeated(&scratch_text, COMBINING_ACUTE, mark_size / 2 - mark_size % 2);
+                text_append_code_point(&scratch_text, ZERO_WIDTH_JOINER);
+                text_append_code_point(&scratch_text, PICTOGRAPHS[second]);
+                text_append_code_point(&scratch_text, 'x');
+
+                uint32_t second_size = (uint32_t)second + 2;
+                uint32_t joined_size = head_size + 3 + second_size;
+                const ExpectedRun joined[] = {{joined_size, 1, 2, TEXT}, {1, 1, 1, TEXT}};
+                const ExpectedRun cut[] = {
+                    {head_size, 1, 1, TEXT}, {3, 1, 4, ClusterKind::Invisible}, {second_size, 1, 1, TEXT}, {1, 1, 1, TEXT}};
+                bool is_joined = joined_size <= CLUSTER_SIZE_LIMIT;
+                String text = array_string(&scratch_text);
+                if (text_has_runs(text, is_joined ? joined : cut, is_joined ? 2 : 4, 1) && clusters_hide_no_joiner(text)) {
+                    continue;
+                }
+                mismatch_count += 1;
+                text_report("test_joiner_at_size_limit, one joiner", 0, (first * 100 + head_size) * 10 + second, text);
+            }
+        }
+    }
+    CHECK(mismatch_count == 0);
+
+    // Chains of joiner sequences behind a pictograph with `shift_size` bytes of marks, so that the
+    // limit cuts the first cluster in front of every code point of a sequence, of which the longest
+    // has 25 bytes, and the clusters behind it wherever that leaves them. The chain ends with a
+    // pictograph or with a joiner.
+    static const uint32_t UNITS[][8] = {
+        {ZERO_WIDTH_JOINER, 0x1F469},
+        {ZERO_WIDTH_JOINER, 0x2764},
+        {ZERO_WIDTH_JOINER, 0x00A9},
+        {EMOJI_VARIATION_SELECTOR, ZERO_WIDTH_JOINER, 0x2764},
+        {MODIFIER, ZERO_WIDTH_JOINER, 0x1F469},
+        {COMBINING_ACUTE, ZERO_WIDTH_JOINER, 0x1F441},
+        {ZERO_WIDTH_JOINER, 0x2764, EMOJI_VARIATION_SELECTOR, ZERO_WIDTH_JOINER, 0x1F469, MODIFIER, ZERO_WIDTH_JOINER,
+         0x00A9},
+        {ZERO_WIDTH_JOINER, 0x1F469, ZERO_WIDTH_JOINER, ZERO_WIDTH_JOINER, 0x2764, COMBINING_ACUTE},
+    };
+    constexpr uint64_t CHAIN_SIZE = 200;
+    uint64_t chain_mismatch_count = 0;
+    for (uint64_t unit_index = 0; unit_index < sizeof(UNITS) / sizeof(UNITS[0]); unit_index += 1) {
+        const uint32_t *unit = UNITS[unit_index];
+        uint64_t unit_count = 0;
+        while (unit_count < 8 && unit[unit_count] != 0) unit_count += 1;
+        for (uint64_t shift_size = 0; shift_size <= 30; shift_size += 1) {
+            if (shift_size == 1) continue;
+            for (uint32_t ending = 0; ending < 2; ending += 1) {
+                scratch_text.count = 0;
+                text_append_code_point(&scratch_text, 0x1F469);
+                if (shift_size % 2 == 1) text_append_code_point(&scratch_text, MARK_OF_3_BYTES);
+                text_append_repeated(&scratch_text, COMBINING_ACUTE, shift_size / 2 - shift_size % 2);
+                uint64_t unit_offset = 0;
+                bool is_at_ending = false;
+                while (scratch_text.count < CHAIN_SIZE || !is_at_ending) {
+                    uint32_t code_point = unit[unit_offset % unit_count];
+                    text_append_code_point(&scratch_text, code_point);
+                    is_at_ending = (code_point == ZERO_WIDTH_JOINER) == (ending == 1);
+                    unit_offset += 1;
+                }
+                if (joiner_text_is_matching(array_string(&scratch_text))) continue;
+                chain_mismatch_count += 1;
+                text_report("test_joiner_at_size_limit, chains", 0, (unit_index * 100 + shift_size) * 2 + ending,
+                            array_string(&scratch_text));
+            }
+        }
+    }
+    CHECK(chain_mismatch_count == 0);
+
+    // Random texts of what joiner sequences are made of, with little else in between.
+    static const uint32_t PARTS[] = {
+        ZERO_WIDTH_JOINER, ZERO_WIDTH_JOINER,        ZERO_WIDTH_JOINER, 0x00A9,          0x2764, 0x1F441, 0x1F469, 0x1F469,
+        MODIFIER,          EMOJI_VARIATION_SELECTOR, COMBINING_ACUTE,   MARK_OF_3_BYTES, 0x0600, 0x0903,  'a'};
+    constexpr uint64_t SEED = 67;
+    uint64_t random_state = SEED;
+    uint64_t round_count = scaled_round_count(12000);
+    uint64_t random_mismatch_count = 0;
+    for (uint64_t round = 0; round < round_count; round += 1) {
+        uint64_t text_size = 1 + random_next(&random_state) % 200;
+        uint32_t part = 0;
+        scratch_text.count = 0;
+        while (scratch_text.count < text_size) {
+            uint64_t roll = random_next(&random_state);
+            // Mostly a joiner between pictographs, so that chains reach the limit.
+            if ((roll >> 32) % 8 == 0) {
+                part = PARTS[roll % (sizeof(PARTS) / sizeof(uint32_t))];
+            } else if (part == ZERO_WIDTH_JOINER) {
+                part = PICTOGRAPHS[roll % PICTOGRAPH_COUNT];
+            } else {
+                part = ZERO_WIDTH_JOINER;
+            }
+            text_append_code_point(&scratch_text, part);
+        }
+        if (joiner_text_is_matching(array_string(&scratch_text))) continue;
+        random_mismatch_count += 1;
+        text_report("test_joiner_at_size_limit, random", SEED, round, array_string(&scratch_text));
+    }
+    CHECK(random_mismatch_count == 0);
 }
 
 static bool escape_has_digits(Cluster cluster, String expected_digits) {
@@ -2190,6 +2352,7 @@ int32_t main() {
     test_invalid_utf8();
     test_truncated_sequences();
     test_size_limit();
+    test_joiner_at_size_limit();
     test_escape_digits();
     test_pathological_segments();
     measure_speed();

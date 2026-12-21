@@ -27,7 +27,10 @@ struct Cluster {
 
 // A cluster that would be longer ends at the last code point boundary within the limit; what follows
 // forms further clusters. This bounds the work per cluster for input such as a letter followed by a
-// million combining marks.
+// million combining marks. A U+200D that only rule GB11 keeps inside a Text cluster (see
+// cluster_next) is never the last code point of one: when the pictograph it joins to does not fit,
+// the cluster ends in front of the joiner, which is then an Invisible cluster of its own, because a
+// joiner that joins nothing must not be hidden.
 constexpr uint32_t CLUSTER_SIZE_LIMIT = 64;
 
 // The cluster that starts at data[0]; `available_size` is at least 1. "\n" and "\r" are ControlCode
@@ -42,7 +45,8 @@ constexpr uint32_t CLUSTER_SIZE_LIMIT = 64;
 // long (what follows starts a new cluster), so that text which hides characters looks different
 // from text that does not. Only these stay inside a Text cluster:
 //   - U+FE0E or U+FE0F directly after a code point with the Emoji property;
-//   - U+200D where rule GB11 of UAX #29 applies (between two Extended_Pictographic code points);
+//   - U+200D where rule GB11 of UAX #29 applies (between two Extended_Pictographic code points) and
+//     CLUSTER_SIZE_LIMIT leaves room for the second of them;
 //   - tag characters U+E0020..U+E007F in a cluster that starts with U+1F3F4;
 //   - U+200C, U+200D, U+034F, variation selectors, U+180B..U+180D, U+180F and U+17B4..U+17B5 in a
 //     cluster whose first code point is a letter (general category L) of a script other than Latin,
