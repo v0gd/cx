@@ -163,6 +163,23 @@ static void test_hash_index() {
     hash_index_destroy(&index);
     array_destroy(&key_of_value);
     array_destroy(&is_live);
+
+    // Two tables place the same keys differently, so no set of keys crowds every table.
+    constexpr uint32_t PLACED_KEY_COUNT = 1000;
+    HashIndex first = hash_index_create(PLACED_KEY_COUNT);
+    HashIndex second = hash_index_create(PLACED_KEY_COUNT);
+    CHECK(first.slot_count == second.slot_count);
+    for (uint32_t value = 0; value < PLACED_KEY_COUNT; value++) {
+        CHECK(hash_index_insert(&first, hash_uint64(value), value));
+        CHECK(hash_index_insert(&second, hash_uint64(value), value));
+    }
+    uint32_t same_slot_count = 0;
+    for (uint64_t slot = 0; slot < first.slot_count; slot++) {
+        if (first.stored_values[slot] != 0 && first.stored_values[slot] == second.stored_values[slot]) same_slot_count += 1;
+    }
+    CHECK(same_slot_count < PLACED_KEY_COUNT / 10);
+    hash_index_destroy(&first);
+    hash_index_destroy(&second);
 }
 
 static void test_hash_bytes() {

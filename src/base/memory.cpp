@@ -133,7 +133,7 @@ constexpr uint64_t HASH_INDEX_SLOT_COUNT_MINIMUM = 16;
 constexpr uint64_t HASH_INDEX_DISCARD_SIZE_MINIMUM = 1 << 20;
 
 static uint64_t hash_index_home_slot(const HashIndex *index, uint64_t key) {
-    return hash_uint64(key) & (index->slot_count - 1);
+    return hash_uint64(key ^ index->placement_secret) & (index->slot_count - 1);
 }
 
 HashIndex hash_index_create(uint64_t entry_limit) {
@@ -144,6 +144,7 @@ HashIndex hash_index_create(uint64_t entry_limit) {
     while (index.slot_count < entry_limit * 2) index.slot_count *= 2;
     index.keys = (uint64_t *)memory_reserve(index.slot_count * sizeof(uint64_t));
     index.stored_values = (uint32_t *)memory_reserve(index.slot_count * sizeof(uint32_t));
+    arc4random_buf(&index.placement_secret, sizeof(index.placement_secret));
     return index;
 }
 

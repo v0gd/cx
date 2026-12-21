@@ -37,7 +37,9 @@ template <typename T> constexpr T clamp(T value, T low, T high) {
 // Monotonic; unrelated to wall-clock time.
 uint64_t time_now_nanoseconds();
 
-// Not cryptographic. Equal bytes give equal hashes within one process and across runs.
+// Not cryptographic and without a secret: equal bytes give equal hashes within one process and
+// across runs, and different bytes with equal hashes can be constructed. Whoever hashes bytes that
+// the user controls therefore compares the bytes too, or hashes with a secret (text/line_hash.h).
 uint64_t hash_bytes(const uint8_t *data, uint64_t size);
 uint64_t hash_uint64(uint64_t value);
 

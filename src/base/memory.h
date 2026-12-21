@@ -136,6 +136,9 @@ template <typename T> T *arena_allocate_array(Arena *arena, uint64_t count) {
 // entries of one key costs O(n) each. Where keys can repeat without bound (line hashes), keep one
 // entry per key and chain the further objects through an array of the caller.
 //
+// Where a key lands depends on `placement_secret`, random bits drawn when the table is created, so
+// keys that come from data the user controls cannot be chosen to crowd one place of the table.
+//
 // A zero-filled HashIndex holds nothing and refuses every insert. INVALID_INDEX cannot be stored as a value.
 struct HashIndex {
     uint64_t *keys;
@@ -143,6 +146,7 @@ struct HashIndex {
     uint64_t slot_count;       // a power of two, at least twice entry_limit
     uint64_t entry_count;
     uint64_t entry_limit;
+    uint64_t placement_secret;
 };
 
 struct HashProbe {
