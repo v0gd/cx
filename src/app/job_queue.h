@@ -25,7 +25,8 @@
 // Preparing or Taken, one worker thread while it is Running, nobody in between. That is the whole
 // synchronization of job data; the queue's own members are guarded by its mutex.
 //
-// Every function is O(JOB_LIMIT) at worst.
+// Every function is O(JOB_LIMIT) at worst; job_queue_wait is that each time it wakes up, which
+// happens when a job may have become runnable or the queue was closed.
 
 constexpr uint32_t JOB_LIMIT = 256;
 constexpr uint32_t JOB_LANE_NONE = UINT32_MAX;
@@ -44,6 +45,8 @@ struct JobQueue {
     pthread_cond_t job_became_runnable;
     JobState states[JOB_LIMIT];
     uint32_t lanes[JOB_LIMIT];
+    // A Queued job is blocked while a job of its lane that was started earlier is Queued or Running.
+    bool is_blocked[JOB_LIMIT];
     // Jobs are run in the order they were started and taken in the order they finished.
     uint64_t start_sequences[JOB_LIMIT];
     uint64_t finish_sequences[JOB_LIMIT];
