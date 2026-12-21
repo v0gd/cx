@@ -1,0 +1,285 @@
+#pragma once
+
+#include "app/app_document.h"
+#include "app/command.h"
+#include "app/editing.h"
+#include "app/find_strip.h"
+#include "app/job.h"
+#include "app/project.h"
+#include "app/quick_open.h"
+#include "app/script.h"
+#include "app/session.h"
+#include "app/settings.h"
+#include "app/status_line.h"
+#include "app/theme.h"
+#include "app/ui.h"
+#include "base/base.h"
+#include "base/memory.h"
+#include "platform/platform.h"
+#include "render/draw.h"
+#include "render/glyph_atlas.h"
+
+// The application: one App struct holds all state and every function takes it as App *.
+
+constexpr uint32_t APP_ARGUMENT_PATH_LIMIT = 256;
+constexpr uint64_t APP_FRAME_ARENA_SIZE = 64ull << 20;
+// Events the application holds back for a later frame, and the bytes of their text.
+constexpr uint32_t APP_WAITING_EVENT_LIMIT = 4096;
+constexpr uint64_t APP_WAITING_TEXT_SIZE_LIMIT = 2 * PLATFORM_EVENT_TEXT_SIZE_LIMIT;
+// A headless run takes time from a counter: every frame advances it by this much.
+constexpr uint64_t APP_HEADLESS_FRAME_NANOSECONDS = 8333333;
+
+// What the command line asks for:
+//     cx [--headless --size <width>x<height> --scale <factor> --script <file>] [paths...]
+// Strings point into the arguments.
+struct AppOptions {
+    bool is_headless;
+    uint32_t headless_width;        // pixels; 1280 x 800 unless --size says otherwise
+    uint32_t headless_height;
+    float headless_scale_factor;    // 2 unless --scale says otherwise
+    String script_path;             // empty without --script
+    String paths[APP_ARGUMENT_PATH_LIMIT];
+    uint32_t path_count;
+};
+
+// False when an argument cannot be used; `message` then says which and why. Paths beyond
+// APP_ARGUMENT_PATH_LIMIT are refused like any other unusable argument.
+bool app_options_parse(AppOptions *options, const char *const *arguments, uint32_t argument_count, StringBuilder *message);
+
+constexpr uint32_t APP_DEFERRED_COMMAND_LIMIT = 8;
+constexpr uint64_t APP_CARET_BLINK_NANOSECONDS = 500000000;
+constexpr uint32_t SIDE_PANEL_CELL_COUNT_MINIMUM = 16;
+constexpr uint32_t SIDE_PANEL_CELL_COUNT_DEFAULT = 30;
+
+// Where the parts of the window are in this frame, in whole pixels. A part that has no room, or
+// is hidden, has no width or no height.
+struct AppLayout {
+    Rectangle window;
+    Rectangle title_strip;
+    Rectangle side_panel;           // with its border at the right
+    Rectangle side_panel_divider;   // the right edge of the panel: what is dragged to resize it
+    Rectangle tab_strip;
+    Rectangle editor_area;
+    Rectangle find_strip;
+    Rectangle status_line;
+};
+
+// CPU time of the main loop thread in the phases of one frame, for measurements; reading the clock
+// five times costs a frame about 1 us.
+struct AppFrameTimes {
+    uint64_t events_nanoseconds;
+    uint64_t update_nanoseconds;   // with the handlers of finished jobs
+    uint64_t draw_nanoseconds;     // building the draw list; 0 when the frame was not drawn
+    uint64_t render_nanoseconds;   // platform_render, as far as it runs on this thread
+};
+
+// Who gets keys and text.
+enum struct Focus : uint8_t {
+    EditorArea,
+    SidePanel,
+    FindStrip,
+    QuickOpen,
+    BasePicker,
+    Question,
+};
+
+struct App {
+    AppOptions options;
+    bool is_headless;
+    bool should_quit;                 // the main loop ends after this frame
+    int32_t exit_code;
+
+    Settings settings;
+    Theme theme;
+    Arena settings_arena;             // the strings of `settings` and `theme`
+    WindowState window;               // as the events delivered so far describe it
+    GlyphAtlas atlas;
+    DrawList draw_list;
+    Ui ui;
+    AppLayout layout;
+    Arena frame_arena;                // scratch of one frame; rewound when the frame ends
+    StatusLine status_line;
+
+    // Something that is drawn changed since the last frame was drawn.
+    bool is_draw_needed;
+    bool is_ui_frame_begun;           // ui_begin_frame was called in this frame, which is then drawn
+    bool has_frame_pointer_events;    // the Ui was given a pointer or scroll event in this frame
+    // The frame drawn last was incomplete (glyphs left out, a control that asks for another frame):
+    // the main loop does not wait.
+    bool needs_another_frame;
+    // Asked for during the updates of the last frame: see app_request_frame and app_request_frame_at.
+    bool is_work_outstanding;
+    uint64_t next_due_nanoseconds;    // UINT64_MAX when nothing is due
+    uint64_t headless_time_nanoseconds;
+    uint64_t drawn_frame_count;
+    AppFrameTimes frame_times;        // of the last frame
+    uint64_t progress_drawn_nanoseconds;   // when the progress of running jobs was drawn last
+    uint64_t syntax_drawn_nanoseconds;     // when the editor area was drawn last for new syntax states
+    bool is_syntax_unfinished;             // the syntax pass of the active tab's document was unfinished last frame
+    // The caret blinks from the last time it moved or text was typed: visible for
+    // APP_CARET_BLINK_NANOSECONDS, hidden for as long, and so on. Always visible in a headless run
+    // and when the settings turn blinking off.
+    uint64_t caret_blink_start_nanoseconds;
+    bool is_caret_visible;
+    bool is_quit_pending;                  // a quit request waits for the saves that are running
+    PointerShape pointer_shape;       // what the platform was told last
+    // What the platform was told last: "<file name> - <project name>" of the active tab, the name
+    // of the active project without a tab, "cx" without a project.
+    uint8_t window_title[PLATFORM_TITLE_SIZE_LIMIT];
+    uint32_t window_title_size;
+    Rectangle title_drag_rectangles[2];   // what the platform was told last
+
+    Focus focus;
+    bool is_side_panel_visible;
+    // The width the user gave the side panel; it is shown with at most half of the window.
+    uint32_t side_panel_cell_count;
+    float side_panel_drag_offset;     // while the divider is dragged: from the pointer to the divider
+    // Commands that controls asked for while they were drawn; executed when the frame is complete.
+    Command deferred_commands[APP_DEFERRED_COMMAND_LIMIT];
+    uint32_t deferred_command_count;
+
+    // Set by a part in its update while it applies a result to a document over several frames; see
+    // the comment on the frame below.
+    bool is_input_held;
+    Array<PlatformEvent> waiting_events;
+    Arena waiting_text;
+
+    ScriptState script;
+
+    // Set while app_destroy takes the last jobs: handlers free what a result owns and start nothing.
+    bool is_closing;
+    Jobs jobs;
+    AppDocument documents[APP_DOCUMENT_LIMIT];
+    Project projects[APP_PROJECT_LIMIT];
+    uint32_t project_order[APP_PROJECT_LIMIT];   // the projects in the order of their buttons
+    uint32_t project_count;
+    uint32_t active_project_index;               // INVALID_INDEX while no project is open
+    Tab tabs[APP_TAB_LIMIT];
+
+    Editing editing;
+    FindStrip find_strip;
+    QuickOpen quick_open;
+    Session session;
+};
+
+// The frame.
+//
+// The main loop waits in platform_wait_events for app_wait_timeout_seconds and passes what it
+// gets to app_run_frame, which is one pass in this order:
+//
+//   1. events    Waiting events of earlier frames first, then the new ones, in order.
+//                  WindowResize, QuitRequest, PathOpen: the core. DirectoryChange: project_files,
+//                  project_git, session, each of which looks for its own watch_id. Wake: nothing;
+//                  it only ends the wait so that step 2 runs.
+//                  Pointer, scroll, WindowFocus: to the Ui (ui_handle_event); the controls see
+//                  them when they are drawn in step 4.
+//                  KeyPress, TextInput, TextComposition: offered in turn to the question popup,
+//                  quick_open, project_git (its base picker), find_strip and side_panel
+//                  (<part>_handle_key; each takes them only while it has the focus or is open).
+//                  What none takes is a command of the key table (app/command.h) or, while the
+//                  editor area has the focus, text for it (app/editing.h). A key behind a pointer event of the same frame
+//                  waits for the next frame, so that the press is applied first.
+//   2. jobs      jobs_take_finished: every finished job goes to the handler of its part
+//                (app/job.h), which applies the result and frees the job.
+//   3. update    is_input_held is cleared, then: the quit that waited for saves, editing_update
+//                (an unfinished undo), the syntax states (app_documents_update_syntax), then
+//                project_files, project_git, side_panel, find_strip, quick_open and session, in
+//                this order, then the blinking caret. An update starts jobs, applies results in
+//                steps and asks for frames (app_request_frame, app_request_frame_at); it draws
+//                nothing.
+//   4. draw      Only when something changed (is_draw_needed) or a Ui frame was begun by an event:
+//                layout, glyph_atlas_begin_frame, then the title strip, the side panel, the tab
+//                strip, the editor area of the active tab (editing_draw), the find strip, the
+//                status line, and the popups last: quick open, base picker, question. Controls
+//                react to the pointer events of this frame while they are drawn, and what they
+//                change sets is_draw_needed again for the next frame. Then platform_render.
+//   5. deferred  The commands controls asked for while they were drawn (app_defer_command).
+//
+// Whose state is whose. A part writes only its own state and reaches everything else through the
+// functions of the owner.
+//   core           App except what is named below; AppDocument (app/app_document.h); Project and
+//                  Tab except their part members (app/project.h); Jobs; StatusLine; Editing
+//   project_files  Project.files
+//   project_git    Project.git, Tab.git, and the base and hunks of Tab.diff
+//                  (document_diff_set_base, document_diff_set_hunks); the core only lets Tab.diff
+//                  follow the document and refines it before drawing
+//   side_panel     Project.side_panel; what is drawn inside AppLayout.side_panel. The core owns
+//                  the panel's width, visibility and divider.
+//   find_strip     App.find_strip; the height of AppLayout.find_strip (find_strip_height)
+//   quick_open     App.quick_open
+//   session        App.session
+//   second half    the question popup, settings and themes after the start, read-only documents
+// Every part may set App.focus to its own value and back to EditorArea, set is_draw_needed, write
+// the message of the status line (app/status_line.h), and open, select and close tabs and projects
+// through app/project.h. Jobs of a part carry its JobKind range, its parameters and its result
+// (app/job.h, app/job_kind.h).
+//
+// Events that wait. A key, text, pointer or scroll event or a WindowFocus that cannot be handled in
+// this frame is copied to waiting_events, and so is every such event behind it; they are handled,
+// in order, by the first later frame that can. That happens when ui_handle_event returns false
+// (the frame holds as many presses and releases as it can) and in every frame in which
+// is_input_held is set. Events of the window (WindowResize, QuitRequest, PathOpen, DirectoryChange,
+// Wake) are handled at once whatever waits.
+//
+// When waiting_events is full or waiting_text has less than PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes
+// left, the main loop takes no further events from the platform (app_event_capacity is 0) until a
+// frame has handled what waits. The platform then keeps them under its own rules
+// (platform_wait_events): PLATFORM_EVENT_LIMIT events and PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes of
+// text more, after which it merges scrolls and drops keys and presses. For a user who types during
+// a hold this means: the first APP_WAITING_EVENT_LIMIT + PLATFORM_EVENT_LIMIT keys, about 8000,
+// arrive in order when the hold ends, and what is typed after them is lost; while the application
+// takes no events, a resize or a quit request waits in the platform too and is handled when the
+// hold ends.
+
+// Reads the settings and the theme, creates everything that does not depend on a path, and opens
+// options->paths. The platform exists already. `options` is copied; its strings must stay valid.
+void app_create(App *app, const AppOptions *options);
+// Requests cancellation of every job, waits for the worker threads and frees everything.
+void app_destroy(App *app);
+
+// The system panels, behind one function each so that a script can answer them: what `choose` left
+// is returned once, and otherwise the panel of the platform is asked, which blocks until the user
+// answers. False when the user cancels or `arena` is full. The path is not resolved yet.
+bool app_choose_open_path(App *app, Arena *arena, String *path);
+bool app_choose_save_path(App *app, String suggested_directory, String suggested_name, Arena *arena, String *path);
+
+// For controls: executes `command` when the frame that is being drawn is complete, because a
+// command may change what is being drawn or wait for a system panel. Dropped when
+// APP_DEFERRED_COMMAND_LIMIT commands wait already.
+void app_defer_command(App *app, Command command);
+
+// SECOND HALF: the question popup. Until it exists no question is ever
+// open: presses the button `label` of the open question; false when there is no such button.
+bool app_answer_question(App *app, String label);
+
+// Draws `text` as one row of cells at (x, y) and returns the cells used, at most `cell_limit`. Text
+// that needs more is cut to `cell_limit` - 1 cells and ends in "…". O(cell_limit).
+uint32_t app_draw_text(App *app, float x, float y, String text, ThemeColor color, FontStyle style, uint32_t cell_limit);
+
+// Monotonic nanoseconds; in a headless run the counter that frames and script steps advance.
+uint64_t app_time_nanoseconds(const App *app);
+// For updates (of the core and of the parts): the next frame comes without waiting for an event,
+// or no later than at `time_nanoseconds` of app_time_nanoseconds. Both hold for one frame: who
+// still has work or a timer asks again in the update of that frame. Neither makes the frame draw;
+// who changed something that is drawn sets App.is_draw_needed. A timer that renews itself forever
+// (a blinking caret, a periodic check) is not armed in a headless run, whose `wait` step would
+// never end.
+void app_request_frame(App *app);
+void app_request_frame_at(App *app, uint64_t time_nanoseconds);
+// How long the main loop may wait for events: 0 when work is outstanding, the time until the next
+// thing is due, and negative (no limit) when the application is idle.
+double app_wait_timeout_seconds(const App *app);
+// How many events the next app_run_frame can take.
+uint32_t app_event_capacity(const App *app);
+// One pass of the main loop over `events`, which are what platform_wait_events returned or what a
+// script made; `event_count` is at most app_event_capacity.
+void app_run_frame(App *app, const PlatformEvent *events, uint32_t event_count);
+// Calls platform_wait_events and app_run_frame until should_quit. The main loop thread.
+void app_run_main_loop(App *app);
+// Headless: runs frames until app_wait_timeout_seconds has no limit and no job is unfinished.
+// Where something is due later, the counter of the headless time is advanced instead of waiting.
+void app_run_until_idle(App *app);
+
+// The whole program: parses the arguments, creates the platform, runs windowed (two threads) or
+// headless (a script, or frames until the application is idle) and returns the exit code.
+int32_t app_main(const char *const *arguments, uint32_t argument_count);

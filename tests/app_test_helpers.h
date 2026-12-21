@@ -1,0 +1,180 @@
+#pragma once
+
+#include <cstdio>
+#include <cstdlib>
+
+#include "app/app.h"
+#include "app/script.h"
+#include "file_test_helpers.h"
+#include "test.h"
+#include "text/line_hash.h"
+
+// What the tests of the application share.
+//
+// The application runs in-process and headless. Scripts drive it through the events it would get
+// from a window; the oracles are the files on disk and the state of the App.
+
+static App app;
+static TestFiles files;
+static String frame_directory;
+
+static inline void app_begin(uint32_t width, uint32_t height, float scale_factor, const String *paths, uint32_t path_count) {
+    PlatformOptions platform_options = {};
+    platform_options.is_headless = true;
+    platform_options.headless_width = width;
+    platform_options.headless_height = height;
+    platform_options.headless_scale_factor = scale_factor;
+    CHECK(platform_create(&platform_options));
+    AppOptions options = {};
+    options.is_headless = true;
+    options.headless_width = width;
+    options.headless_height = height;
+    options.headless_scale_factor = scale_factor;
+    for (uint32_t index = 0; index < path_count; index += 1) options.paths[index] = paths[index];
+    options.path_count = path_count;
+    app_create(&app, &options);
+    app_run_until_idle(&app);
+}
+
+static inline void app_end() {
+    app_destroy(&app);
+    platform_destroy();
+}
+
+// Runs a script and reports the step that failed.
+static inline bool run(const char *script) {
+    uint8_t message_bytes[512];
+    StringBuilder message = {message_bytes, 0, sizeof(message_bytes), false};
+    bool is_run = script_run(&app, string_from_c_string(script), &message);
+    if (!is_run) fprintf(stderr, "script failed: %.*s\n", (int)message.size, (const char *)message.data);
+    return is_run;
+}
+
+static inline bool run_fails_with(const char *script, const char *expected_message) {
+    uint8_t message_bytes[512];
+    StringBuilder message = {message_bytes, 0, sizeof(message_bytes), false};
+    if (script_run(&app, string_from_c_string(script), &message)) return false;
+    bool is_expected = string_equals(string_builder_string(&message), string_from_c_string(expected_message));
+    if (!is_expected) fprintf(stderr, "unexpected message: %.*s\n", (int)message.size, (const char *)message.data);
+    return is_expected;
+}
+
+// Draws a frame and saves it as <frame_directory>/<name>.png.
+static inline void save_frame(const char *name) {
+    StringBuilder step = string_builder_create(2048, &files.arena);
+    string_builder_append(&step, string_literal("frame "));
+    string_builder_append(&step, frame_directory);
+    string_builder_append(&step, string_literal("/"));
+    string_builder_append(&step, string_from_c_string(name));
+    string_builder_append(&step, string_literal(".png"));
+    string_builder_append_byte(&step, 0);
+    CHECK(run((const char *)step.data));
+}
+
+static inline String frame_pixels(Arena *arena) {
+    uint8_t *pixels = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    CHECK(platform_read_frame(arena, &pixels, &width, &height));
+    return {pixels, (uint64_t)width * height * 4};
+}
+
+static inline bool message_is(const char *expected) {
+    bool is_expected = string_equals(status_line_message(&app), string_from_c_string(expected));
+    if (!is_expected) {
+        String message = status_line_message(&app);
+        fprintf(stderr, "the status line says: %.*s\n", (int)message.size, (const char *)message.data);
+    }
+    return is_expected;
+}
+
+static inline bool message_starts_with(const char *expected) {
+    bool is_expected = string_starts_with(status_line_message(&app), string_from_c_string(expected));
+    if (!is_expected) {
+        String message = status_line_message(&app);
+        fprintf(stderr, "the status line says: %.*s\n", (int)message.size, (const char *)message.data);
+    }
+    return is_expected;
+}
+
+static inline String document_bytes(const Document *document, Arena *arena) {
+    uint8_t *bytes = arena_allocate(arena, document->size + 1, 1);
+    CHECK(bytes != nullptr);
+    document_read(document, 0, document->size, bytes);
+    return {bytes, document->size};
+}
+
+// The document table without tabs: entries load through jobs and are freed when nobody uses them.
+static inline String join(String directory, const char *name) {
+    return path_join(directory, string_from_c_string(name), &files.arena);
+}
+
+// The middle of the control `id` as the last frame drew it.
+static inline bool item_center(uint64_t id, float *x, float *y) {
+    for (uint64_t index = 0; index < app.ui.items.count; index += 1) {
+        const UiItem *item = &app.ui.items.items[index];
+        if (item->id != id) continue;
+        *x = item->rectangle.x + item->rectangle.width / 2.0f;
+        *y = item->rectangle.y + item->rectangle.height / 2.0f;
+        return true;
+    }
+    return false;
+}
+
+static inline void send(PlatformEventKind kind, float x, float y, PointerButton button) {
+    PlatformEvent event = {};
+    event.kind = kind;
+    event.x = x;
+    event.y = y;
+    event.button = button;
+    event.press_count = 1;
+    CHECK(app_event_capacity(&app) > 0);
+    app_run_frame(&app, &event, 1);
+}
+
+// Moves the pointer to a control, presses and releases it there.
+static inline void press_item(uint64_t id, PointerButton button) {
+    float x = 0.0f;
+    float y = 0.0f;
+    app.is_draw_needed = true;
+    app_run_until_idle(&app);
+    CHECK(item_center(id, &x, &y));
+    send(PlatformEventKind::PointerMove, x, y, button);
+    send(PlatformEventKind::PointerPress, x, y, button);
+    send(PlatformEventKind::PointerRelease, x, y, button);
+    app_run_until_idle(&app);
+}
+
+static inline uint32_t active_document() {
+    uint32_t tab_index = app_active_tab(&app);
+    return tab_index != INVALID_INDEX ? app.tabs[tab_index].document_index : INVALID_INDEX;
+}
+
+static inline bool active_file_is(const char *name) {
+    uint32_t document_index = active_document();
+    return document_index != INVALID_INDEX &&
+           string_equals(path_file_name(app_document_path(&app, document_index)), string_from_c_string(name));
+}
+
+static inline uint32_t used_document_count() {
+    uint32_t count = 0;
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) count += app.documents[index].is_used ? 1 : 0;
+    return count;
+}
+
+static inline bool status_has_item(const char *text) {
+    for (uint32_t index = 0; index < app.status_line.item_count; index += 1) {
+        const StatusItem *item = &app.status_line.items[index];
+        if (string_equals({item->text, item->text_size}, string_from_c_string(text))) return true;
+    }
+    return false;
+}
+
+// Call first in main: the line hash secret, the directories of the test, and where frames go
+// (CX_FRAME_DIRECTORY, or the directory of the test, which is removed at its end).
+static inline void app_tests_begin() {
+    line_hash_set_secret(0x5EC2E7);
+    test_files_begin(&files, 64ull << 20);
+    const char *directory = getenv("CX_FRAME_DIRECTORY");
+    frame_directory = directory != nullptr && directory[0] != 0 ? string_from_c_string(directory) : files.directory;
+}

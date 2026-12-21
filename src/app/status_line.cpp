@@ -1,0 +1,204 @@
+#include "app/status_line.h"
+
+#include <math.h>
+
+#include "app/app.h"
+#include "text/unicode.h"
+#include "text/utf8.h"
+
+StringBuilder status_line_begin_message(App *app, MessageKind kind) {
+    StatusLine *line = &app->status_line;
+    line->message_size = 0;
+    line->message_kind = kind;
+    app->is_draw_needed = true;
+    StringBuilder builder = {};
+    builder.data = line->message;
+    builder.capacity = STATUS_MESSAGE_SIZE_LIMIT;
+    return builder;
+}
+
+void status_line_end_message(App *app, const StringBuilder *message) {
+    StatusLine *line = &app->status_line;
+    uint64_t size = minimum<uint64_t>(message->size, STATUS_MESSAGE_SIZE_LIMIT);
+    // A message that was cut may end inside a code point, which would be drawn as escapes.
+    if (message->is_truncated) size = utf8_step_start({line->message, size}, size);
+    line->message_size = (uint32_t)size;
+}
+
+void status_line_set_message(App *app, MessageKind kind, String text) {
+    StringBuilder message = status_line_begin_message(app, kind);
+    string_builder_append(&message, text);
+    status_line_end_message(app, &message);
+}
+
+void status_line_append_path(StringBuilder *message, String path) {
+    if (path.size > STATUS_MESSAGE_PATH_SIZE_LIMIT) {
+        uint64_t start_offset = path.size - STATUS_MESSAGE_PATH_SIZE_LIMIT;
+        // Forward to where a code point starts: at most three continuation bytes are skipped.
+        while (start_offset < path.size && (path.data[start_offset] & 0xC0) == 0x80) start_offset += 1;
+        string_builder_append(message, string_literal("\xE2\x80\xA6"));
+        path = string_slice(path, start_offset, path.size);
+    }
+    string_builder_append(message, path);
+}
+
+void status_line_dismiss_problem(App *app) {
+    StatusLine *line = &app->status_line;
+    if (line->message_kind == MessageKind::Information || line->message_size == 0) return;
+    line->message_size = 0;
+    app->is_draw_needed = true;
+}
+
+String status_line_message(const App *app) {
+    return {app->status_line.message, app->status_line.message_size};
+}
+
+void status_line_add_item(App *app, String text, ThemeColor color) {
+    StatusLine *line = &app->status_line;
+    if (line->item_count == STATUS_ITEM_LIMIT) return;
+    StatusItem *item = &line->items[line->item_count];
+    uint64_t size = minimum<uint64_t>(text.size, STATUS_ITEM_SIZE_LIMIT);
+    size = utf8_step_start(text, size);
+    memcpy(item->text, text.data, size);
+    item->text_size = (uint32_t)size;
+    item->color = color;
+    line->item_count += 1;
+}
+
+static void status_line_add_built_item(App *app, const StringBuilder *text) {
+    status_line_add_item(app, string_builder_string(text), ThemeColor::TextDim);
+}
+
+static void status_line_add_progress_item(App *app, const AppDocument *entry) {
+    uint32_t job_index = entry->load_job_index != INVALID_INDEX ? entry->load_job_index : entry->save_job_index;
+    if (job_index == INVALID_INDEX) return;
+    uint8_t bytes[STATUS_ITEM_SIZE_LIMIT];
+    StringBuilder text = {bytes, 0, sizeof(bytes), false};
+    string_builder_append(&text,
+                          entry->load_job_index != INVALID_INDEX ? string_literal("loading ") : string_literal("saving "));
+    string_builder_append_uint64(&text, job_progress_percent(&app->jobs.items[job_index]));
+    string_builder_append_byte(&text, '%');
+    status_line_add_item(app, string_builder_string(&text), ThemeColor::Text);
+}
+
+static void status_line_add_caret_items(App *app, const Tab *tab, const AppDocument *entry) {
+    const Document *document = &entry->document;
+    const View *view = &tab->view;
+    uint8_t bytes[STATUS_ITEM_SIZE_LIMIT];
+    StringBuilder text = {bytes, 0, sizeof(bytes), false};
+    if (view->selections.count > 0 && view->main_selection_index < view->selections.count) {
+        uint64_t caret_offset = minimum(view->selections.items[view->main_selection_index].caret_offset, document->size);
+        uint64_t line = document_line_at_offset(document, caret_offset);
+        uint64_t size_in_line = caret_offset - document_line_range(document, line).start_offset;
+        string_builder_append(&text, string_literal("line "));
+        string_builder_append_uint64(&text, line + 1);
+        if (size_in_line <= SEGMENT_SIZE_LIMIT) {
+            uint8_t line_bytes[SEGMENT_SIZE_LIMIT];
+            document_read(document, caret_offset - size_in_line, size_in_line, line_bytes);
+            uint64_t cluster_count = 0;
+            for (uint64_t offset = 0; offset < size_in_line; cluster_count += 1) {
+                offset += cluster_next(line_bytes + offset, size_in_line - offset).size;
+            }
+            string_builder_append(&text, string_literal(", column "));
+            string_builder_append_uint64(&text, cluster_count + 1);
+        } else {
+            string_builder_append(&text, string_literal(", byte "));
+            string_builder_append_uint64(&text, size_in_line + 1);
+        }
+        status_line_add_built_item(app, &text);
+    }
+    uint64_t selected_size = 0;
+    for (uint64_t index = 0; index < view->selections.count; index += 1) {
+        const Selection *selection = &view->selections.items[index];
+        selected_size += maximum(selection->anchor_offset, selection->caret_offset) -
+                         minimum(selection->anchor_offset, selection->caret_offset);
+    }
+    if (view->selections.count > 1) {
+        text.size = 0;
+        string_builder_append_uint64(&text, view->selections.count);
+        string_builder_append(&text, string_literal(" selections"));
+        status_line_add_built_item(app, &text);
+    }
+    if (selected_size > 0) {
+        text.size = 0;
+        string_builder_append_uint64(&text, selected_size);
+        string_builder_append(&text,
+                              selected_size == 1 ? string_literal(" byte selected") : string_literal(" bytes selected"));
+        status_line_add_built_item(app, &text);
+    }
+}
+
+static void status_line_add_document_items(App *app, const AppDocument *entry) {
+    uint8_t bytes[STATUS_ITEM_SIZE_LIMIT];
+    StringBuilder text = {bytes, 0, sizeof(bytes), false};
+    String encoding = string_literal("UTF-8");
+    if (entry->encoding == FileEncoding::Utf16LittleEndian) encoding = string_literal("UTF-16 LE");
+    if (entry->encoding == FileEncoding::Utf16BigEndian) encoding = string_literal("UTF-16 BE");
+    if (entry->encoding == FileEncoding::Utf8 && entry->has_byte_order_mark) encoding = string_literal("UTF-8 BOM");
+    status_line_add_item(app, encoding, ThemeColor::TextDim);
+    bool is_line_feed = entry->line_terminator == LineTerminator::LineFeed;
+    status_line_add_item(app, is_line_feed ? string_literal("LF") : string_literal("CRLF"), ThemeColor::TextDim);
+    if (entry->should_indent_with_spaces) {
+        string_builder_append_uint64(&text, entry->indent_width);
+        string_builder_append(&text, entry->indent_width == 1 ? string_literal(" space") : string_literal(" spaces"));
+        status_line_add_built_item(app, &text);
+    } else {
+        status_line_add_item(app, string_literal("tab characters"), ThemeColor::TextDim);
+    }
+    status_line_add_item(app, language_name(entry->language), ThemeColor::TextDim);
+}
+
+void status_line_draw(App *app, Rectangle rectangle) {
+    Ui *ui = &app->ui;
+    const UiMetrics *metrics = &ui->metrics;
+    StatusLine *line = &app->status_line;
+    line->item_count = 0;
+    uint32_t tab_index = app_active_tab(app);
+    if (tab_index != INVALID_INDEX) {
+        const Tab *tab = &app->tabs[tab_index];
+        const AppDocument *entry = &app->documents[tab->document_index];
+        project_git_add_status_items(app);
+        status_line_add_progress_item(app, entry);
+        if (entry->is_loaded) {
+            status_line_add_caret_items(app, tab, entry);
+            status_line_add_document_items(app, entry);
+        }
+    }
+
+    draw_list_push_clip(ui->draw_list, rectangle);
+    draw_list_add_rectangle(ui->draw_list, rectangle, app->theme.colors[(uint32_t)ThemeColor::PanelBackground]);
+    draw_list_add_rectangle(ui->draw_list, {rectangle.x, rectangle.y, rectangle.width, metrics->border},
+                            app->theme.colors[(uint32_t)ThemeColor::Border]);
+
+    float text_y = rectangle.y + metrics->border + metrics->padding_y;
+    float message_x = rectangle.x + metrics->padding_x;
+    // Items are placed from the right; the first that does not fit beside the message ends them.
+    String message = status_line_message(app);
+    float message_room = 0.0f;
+    if (message.size > 0) {
+        float wanted_width = (float)text_cell_count(message) * metrics->cell_width + metrics->padding_x;
+        message_room = minimum(wanted_width, floorf(rectangle.width * STATUS_MESSAGE_WIDTH_SHARE));
+    }
+    float item_x = rectangle.x + rectangle.width;
+    for (uint32_t index = line->item_count; index > 0; index -= 1) {
+        const StatusItem *item = &line->items[index - 1];
+        String text = {item->text, item->text_size};
+        float width = (float)text_cell_count(text) * metrics->cell_width + 2.0f * metrics->padding_x + metrics->border;
+        if (item_x - width < message_x + message_room) break;
+        item_x -= width;
+        draw_list_add_rectangle(ui->draw_list, {item_x, rectangle.y + metrics->border, metrics->border, rectangle.height},
+                                app->theme.colors[(uint32_t)ThemeColor::Border]);
+        ui_text(ui, item_x + metrics->border + metrics->padding_x, text_y, text, item->color, FontStyle::Regular,
+                UINT32_MAX);
+    }
+
+    float message_width = item_x - metrics->padding_x - message_x;
+    if (message_width >= metrics->cell_width) {
+        ThemeColor color = ThemeColor::Text;
+        if (line->message_kind == MessageKind::Warning) color = ThemeColor::WarningText;
+        if (line->message_kind == MessageKind::Error) color = ThemeColor::ErrorText;
+        uint32_t cell_limit = (uint32_t)minimum(message_width / metrics->cell_width, 4096.0f);
+        app_draw_text(app, message_x, text_y, message, color, FontStyle::Regular, cell_limit);
+    }
+    draw_list_pop_clip(ui->draw_list);
+}

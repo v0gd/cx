@@ -1,0 +1,94 @@
+#pragma once
+
+#include "app/app_document.h"
+#include "app/document_diff.h"
+#include "app/editor_area.h"
+#include "app/project_files.h"
+#include "app/project_git.h"
+#include "app/side_panel.h"
+#include "base/base.h"
+#include "base/string.h"
+#include "view/view.h"
+
+struct App;
+
+// Projects and tabs. A project is a directory opened in the editor; it has its own tabs, each
+// showing one entry of the document table. Projects and tabs live in App.projects and App.tabs
+// and are referred to by their index there, which stays the same for as long as they are used.
+// The order of the project buttons is App.project_order, the order of a project's tabs is
+// Project.tab_indices.
+
+constexpr uint32_t APP_PROJECT_LIMIT = 16;
+constexpr uint32_t APP_TAB_LIMIT = 1024;
+constexpr uint32_t PROJECT_TAB_LIMIT = 256;
+
+struct Tab {
+    bool is_used;
+    uint32_t project_index;
+    uint32_t document_index;
+    // Selections and scroll position. Until the document is loaded (AppDocument.is_loaded) the
+    // view has its one caret at offset 0 and no view function is called with the document.
+    View view;
+    // The hunks against the base of the project; DiffBaseKind::None until project_git sets a base.
+    DocumentDiff diff;
+    HunkDetails hunk_details;
+    ProjectGitTab git;
+    // The main caret moved in this frame: before the tab is drawn it is brought into the viewport.
+    bool should_scroll_to_caret;
+};
+
+struct Project {
+    bool is_used;
+    // Incremented whenever the entry is taken for another project, so that a job that was started
+    // for a project recognizes that its project is gone.
+    uint32_t generation;
+    uint8_t path[APP_PATH_SIZE_LIMIT];   // the resolved directory
+    uint32_t path_size;
+    uint32_t tab_indices[PROJECT_TAB_LIMIT];
+    uint32_t tab_count;
+    uint32_t active_tab_position;        // in tab_indices; meaningless while tab_count is 0
+    float tab_strip_scroll_x;            // pixels of the tab strip scrolled out at the left
+    bool should_show_active_tab;         // the tab strip scrolls the active tab into view when it is drawn next
+    ProjectFiles files;
+    ProjectGit git;
+    SidePanel side_panel;
+};
+
+String project_path(const App *app, uint32_t project_index);
+// The project whose directory contains `resolved_path`, the innermost when several do;
+// INVALID_INDEX when none does.
+uint32_t project_find_containing(const App *app, String resolved_path);
+// The project of the directory `resolved_directory`, which is added behind the others when it is
+// not open yet; it becomes the active project. INVALID_INDEX with a message at APP_PROJECT_LIMIT.
+uint32_t project_add(App *app, String resolved_directory);
+// Closes the tabs of the project and removes it. Refused with a message (false) while one of its
+// tabs shows an unsaved document that no other tab shows.
+bool project_close(App *app, uint32_t project_index);
+void project_select(App *app, uint32_t project_index);
+
+// The tab of `project_index` that shows the file `resolved_path`, which is created behind the
+// project's tabs when there is none; it becomes the active tab. The document starts loading when
+// no other tab has it. INVALID_INDEX with a message at a limit.
+uint32_t tab_open(App *app, uint32_t project_index, String resolved_path);
+// Refused with a message (false) when it is the last tab of an unsaved document.
+bool tab_close(App *app, uint32_t tab_index);
+void tab_select(App *app, uint32_t tab_index);
+// The tab `step` places behind the active one in the active project (negative: in front), wrapping.
+void tab_select_relative(App *app, int32_t step);
+// The tab shown in the editor area, or INVALID_INDEX.
+uint32_t app_active_tab(const App *app);
+// Closes every tab that shows `document_index`, unsaved or not: its file could not be loaded.
+void tabs_close_for_document(App *app, uint32_t document_index);
+
+// The load job of a document was taken and the document is there: its tabs begin to follow it.
+void tabs_handle_document_loaded(App *app, uint32_t document_index);
+
+// Closes every tab and every project, unsaved or not: the application ends.
+void projects_destroy(App *app);
+
+// Opens a path the way the command line, the system panels and PathOpen events give them: a
+// directory becomes a project; a file is opened in the project that contains it, or else in a new
+// project for its parent directory. False with a message when the path cannot be opened.
+// Resolves the path and looks at what it names on the calling thread: a few system calls,
+// whatever the size of the file.
+bool app_open_path(App *app, String path);
