@@ -74,7 +74,7 @@ enum struct ScrollPhase : uint8_t {
 
 enum struct PlatformEventKind : uint8_t {
     None,
-    // A key went down and did not become text: every key with Command or Control held, and keys
+    // A key was pressed and did not become text: every key with Command or Control held, and keys
     // such as arrows, Return, Tab, Backspace and Escape. Fields: key, modifiers, is_repeat.
     //
     // A key that produces a character is named by the first of these rules that yields a Key (the

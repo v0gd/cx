@@ -696,7 +696,7 @@ static void test_scrollbar_against_model() {
                 if (random_below(&state, 3) == 0) event.y = fixture.ui.pointer_y;
                 bool is_left = event.button == PointerButton::Left;
                 bool is_held = fixture.ui.pressed_item_id == id;
-                // The left button goes down only when it is up.
+                // The left button is pressed only while it is not held.
                 if (event.kind == PlatformEventKind::PointerPress && is_left && is_held) {
                     event.kind = PlatformEventKind::PointerMove;
                 }
@@ -727,7 +727,7 @@ static void test_scrollbar_against_model() {
     fixture_destroy(&fixture);
 }
 
-// A press on the thumb, and a release or a move that brings the pointer back to where it went down,
+// A press on the thumb, and a release or a move that brings the pointer back to where it was pressed,
 // leave the scroll fraction as it was to the last bit: in a list of a billion rows the smallest
 // change of the fraction is many rows.
 static void test_scrollbar_keeps_fraction() {

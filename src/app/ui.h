@@ -107,9 +107,9 @@ struct Ui {
     float pointer_y;
     bool is_pointer_inside;         // false after PointerLeave until the next pointer event
     uint64_t hovered_item_id;       // topmost previous item under the pointer; 0 while another item is pressed
-    uint64_t pressed_item_id;       // the item the left button went down on and is still held on
+    uint64_t pressed_item_id;       // the item the left button was pressed on and is still held on
     uint8_t pressed_press_count;    // the press count of that press
-    // While a scrollbar is pressed: where the pointer went down, and the scroll fraction that
+    // While a scrollbar is pressed: where the pointer was at the press, and the scroll fraction that
     // belongs to that place (outside [0, 1] for a press on the track near one of its ends). The
     // fraction is not a number from the end of the frame of a press that its scrollbar did not see.
     float pressed_pointer_y;
@@ -145,7 +145,7 @@ void ui_destroy(Ui *ui);
 void ui_begin_frame(Ui *ui, DrawList *draw_list, GlyphAtlas *atlas, const Theme *theme);
 // PointerPress, PointerRelease, PointerMove, PointerLeave, Scroll and WindowFocus; other kinds are
 // ignored. The left button captures: from its press to its release every pointer event goes to the
-// item it went down on, and its release goes nowhere when it went down on no item. The other
+// item it was pressed on, and its release goes nowhere when it was pressed on no item. The other
 // buttons do not capture. A scroll gesture goes to the scrollable item it began on. When the
 // window loses the focus, a held item is let go without being activated: it gets a Release that
 // is not over it, at the place of the pointer. Its real release may never arrive (a system panel
@@ -164,8 +164,8 @@ void ui_end_frame(Ui *ui);
 struct UiItemState {
     bool is_hovered;
     bool is_pressed;       // the left button is held on it
-    bool was_pressed;      // the left button went down on it in this frame
-    // The left button went down on it and came up over it, in this frame or begun earlier: the
+    bool was_pressed;      // the left button was pressed on it in this frame
+    // The left button was pressed on it and released over it, in this frame or begun earlier: the
     // control was chosen.
     bool was_activated;
     uint8_t press_count;   // of the press that set was_pressed or was_activated
