@@ -63,6 +63,8 @@ enum struct LineTerminator : uint8_t {
 constexpr uint64_t FILE_MEMORY_LOAD_SIZE_LIMIT = 64ull << 20;
 constexpr uint64_t FILE_LINE_TERMINATOR_SAMPLE_SIZE = 1ull << 20;
 constexpr uint32_t FILE_LOAD_ATTEMPT_LIMIT = 3;
+// The largest extended attribute that file_save carries over to the file it writes.
+constexpr uint64_t FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT = 16ull << 20;
 
 // The text of a file as a document holds it, and what was removed or converted to get it.
 struct FileText {
@@ -72,7 +74,7 @@ struct FileText {
     // The more frequent line terminator in the first FILE_LINE_TERMINATOR_SAMPLE_SIZE bytes;
     // LineFeed when there is none.
     LineTerminator line_terminator;
-    bool has_mixed_line_terminators;
+    bool has_mixed_line_terminators;   // both occur in those bytes
     // False when the bytes are not valid UTF-8. The document still holds them exactly and they are
     // saved back exactly; they are only drawn as escapes.
     bool is_valid_utf8;
@@ -157,6 +159,7 @@ struct FileSaveOutcome {
 //      steps 2 to 5 would lose the links or cannot run: NeedsInPlaceRewrite unless
 //      should_rewrite_in_place, otherwise the in-place rewrite below.
 //   2. Creates the temporary file ".cx-save-<8 hexadecimal digits>-<file name cut to 200 bytes>"
+//      (cut where a code point ends, so that the name stays valid UTF-8)
 //      with O_EXCL in the directory of the file the path resolves to, with mode 0600 when it
 //      replaces a file and 0666 (so that the umask applies) when it does not; writes everything and
 //      forces it to stable storage (F_FULLFSYNC; fsync() where the file system does not implement
@@ -168,14 +171,17 @@ struct FileSaveOutcome {
 //      its flags UF_HIDDEN and UF_NODUMP (fchflags), its creation time (fsetattrlist with
 //      ATTR_CMN_CRTIME), its access control list (acl_get_fd, acl_set_fd) and every extended
 //      attribute that xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) keeps, plus
-//      com.apple.quarantine. An attribute or list the file system refuses is skipped: only content
+//      com.apple.quarantine. An attribute or list the file system refuses is skipped, and so is
+//      an extended attribute larger than FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT: only content
 //      can fail a save. The modification time is never copied.
 //   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
-//      put in place with renamex_np(RENAME_EXCL); EEXIST gives ChangedOnDisk. Otherwise, on a
-//      volume with VOL_CAP_INT_RENAME_SWAP: renamex_np(RENAME_SWAP), then fstat() of the old file,
+//      put in place with renamex_np(RENAME_EXCL) on a volume with VOL_CAP_INT_RENAME_EXCL; EEXIST
+//      gives ChangedOnDisk. Otherwise, on a
+//      volume with VOL_CAP_INT_RENAME_SWAP: renamex_np(RENAME_SWAP), then fstatat() of the old file,
 //      now under the temporary name; when it is not expected_identity and
 //      should_overwrite_changed_file is false, the two are swapped back and the result is
-//      ChangedOnDisk, else the old file is unlinked. Without that capability: stat() once more
+//      ChangedOnDisk, else the old file is unlinked. Without the capability the step needs, or when
+//      the call answers ENOTSUP all the same: stat() once more
 //      directly before rename(). Then the directory is forced to stable storage. The rename is the
 //      point of no return: from then on cancel requests are ignored, and a failure to sync the
 //      directory does not change the result, which is Ok.
@@ -194,15 +200,19 @@ struct FileSaveOutcome {
 //   d. The two recovery files are removed.
 // From the first overwritten byte on, cancel requests are ignored and every failure returns
 // InPlaceRewriteIncomplete with outcome->identity describing the file as it is now.
+// A file the process may not write to and that should_replace_read_only_file lets it save has the
+// owner's read and write permission added while the rewrite runs and gets its own bits back after.
 FileResult file_save(const FileSaveRequest *request, FileSaveOutcome *outcome, JobControl *control);
 
 struct FileRecovery {
-    String path;            // the file whose in-place rewrite did not finish
+    String path;            // the file whose in-place rewrite did not finish: request->path, made absolute
     String recovery_path;   // holds the complete content that was being saved
 };
 
 // The in-place rewrites that did not finish (crash, power loss, disk error), for the application to
 // offer at startup and after InPlaceRewriteIncomplete. At most `recovery_limit` are listed.
+// A rewrite that is still running holds a lock on its recovery file and is not listed. What a
+// rewrite left behind in step b or d, when the file it was saving is complete, is removed here.
 FileResult file_recovery_list(uint32_t recovery_limit, Arena *arena, FileRecovery **recoveries, uint32_t *recovery_count);
 // Removes a recovery file and the record of its path.
 void file_recovery_discard(String recovery_path);
@@ -211,7 +221,8 @@ void file_recovery_discard(String recovery_path);
 // Reads a whole file of at most `size_limit` bytes into `arena`.
 FileResult file_read_all(String path, uint64_t size_limit, Arena *arena, String *content);
 // Replaces `path` with `content` through a temporary file that is forced to stable storage and an
-// atomic rename; creates missing parent directories.
+// atomic rename; creates missing parent directories. Symbolic links are followed as in file_save,
+// and a file that is replaced hands on its permission bits and nothing else.
 FileResult file_write_all(String path, String content);
 
 enum struct DirectoryEntryKind : uint8_t {
@@ -241,15 +252,16 @@ enum struct UserDirectory : uint8_t {
     State,      // "~/Library/Application Support/cx": session state and recovery files
     Cache,      // "~/Library/Caches/cx": disposable; private copies of large files
 };
-// The directory, created when it is missing, copied into `arena`. When the environment variable
+// The directory, created with mode 0700 when it is missing, copied into `arena`. When the environment variable
 // CX_USER_DIRECTORY is set, the three are its subdirectories "settings", "state" and "cache"; tests
 // and headless runs set it so that they never touch the user's own.
 FileResult user_directory_path(UserDirectory directory, Arena *arena, String *path);
 
 // Fault injection for tests. The system calls that file_save and file_write_all make on the file
 // system are counted from 0 within each call; the one at `operation_index` either fails as a disk
-// error would, or ends the process on the spot the way a crash would (a test runs that in a child
-// process and looks at what is left).
+// error would (EIO, the call is not made), or ends the process on the spot the way a crash would
+// (SIGKILL before the call is made; a test runs that in a child process and looks at what is left).
+// A call and its repetitions after a signal or a short transfer are one operation; close() is none.
 enum struct FileFaultKind : uint8_t {
     None,
     Fail,
@@ -260,3 +272,8 @@ struct FileFault {
     uint64_t operation_index;
 };
 extern FileFault file_fault;
+// How many operations the most recent file_save or file_write_all counted, for a test to learn
+// from a call without a fault which indices exist.
+extern std::atomic<uint64_t> file_fault_operation_count;
+// Makes file_load copy where it would clone, so that a test reaches the full copy without a second volume.
+extern bool file_fault_is_clone_refused;
