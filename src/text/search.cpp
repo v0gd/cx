@@ -324,14 +324,14 @@ static void search_scan_fill_buffer(SearchScan *scan, uint64_t candidate_end_off
 // the piece is worth it.
 static bool search_scan_find_piece(const SearchScan *scan, uint64_t candidate_end_offset, Haystack *haystack) {
     if (scan->is_backward || scan->case_bit != 0) return false;
-    PieceCursor cursor;
-    piece_cursor_seek(scan->document, scan->candidate_offset, &cursor);
-    const Piece *piece = piece_cursor_piece(scan->document, &cursor);
+    PiecePosition position;
+    piece_position_seek(scan->document, scan->candidate_offset, &position);
+    const Piece *piece = piece_position_piece(scan->document, &position);
     ASSERT(piece != nullptr);
-    uint64_t piece_end_offset = cursor.piece_offset + piece->size;
+    uint64_t piece_end_offset = position.piece_offset + piece->size;
     uint64_t needed_end_offset = minimum(candidate_end_offset, scan->candidate_offset + PIECE_CANDIDATE_COUNT_MINIMUM);
     if (piece_end_offset < needed_end_offset - 1 + scan->pattern_size) return false;
-    *haystack = {piece_bytes(scan->document, piece).data, cursor.piece_offset, piece->size};
+    *haystack = {piece_bytes(scan->document, piece).data, position.piece_offset, piece->size};
     return true;
 }
 

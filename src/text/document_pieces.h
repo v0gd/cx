@@ -9,7 +9,7 @@
 constexpr uint32_t PIECE_TREE_HEIGHT_LIMIT = 8;
 
 // One piece of a document and the path from the root to it. Valid until the next change.
-struct PieceCursor {
+struct PiecePosition {
     uint32_t nodes[PIECE_TREE_HEIGHT_LIMIT + 1];           // nodes[0] is the root, nodes[tree_height] the leaf
     uint32_t child_indices[PIECE_TREE_HEIGHT_LIMIT + 1];   // the child taken in each branch; in the leaf, the piece
     uint64_t piece_offset;                                 // document offset at which the piece starts
@@ -17,12 +17,12 @@ struct PieceCursor {
 };
 
 // The piece that contains the byte at `offset`, which is at most the document size; at the document
-// size the cursor is behind the last piece. O(log pieces).
-void piece_cursor_seek(const Document *document, uint64_t offset, PieceCursor *cursor);
+// size the position is behind the last piece. O(log pieces).
+void piece_position_seek(const Document *document, uint64_t offset, PiecePosition *position);
 // Null behind the last piece.
-const Piece *piece_cursor_piece(const Document *document, const PieceCursor *cursor);
-// Moves to the piece behind the current one. Returns false, with the cursor behind the last piece,
+const Piece *piece_position_piece(const Document *document, const PiecePosition *position);
+// Moves to the piece behind the current one. Returns false, with the position behind the last piece,
 // when there is none. O(1) amortized over a walk.
-bool piece_cursor_next(const Document *document, PieceCursor *cursor);
+bool piece_position_next(const Document *document, PiecePosition *position);
 
 String piece_bytes(const Document *document, const Piece *piece);

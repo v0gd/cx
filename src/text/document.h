@@ -207,10 +207,13 @@ uint64_t document_utf8_step_start(const Document *document, uint64_t offset);
 // edit than the edit replaces), when the edits do not ascend or reach past the end of the document,
 // or while an undo or redo is unfinished. At DOCUMENT_PIECE_LIMIT an edit that removes two or more
 // whole pieces is therefore still accepted, which is the way back from the limit beside undo.
-// Otherwise appends one DocumentUndoRecord and one DocumentChange per edit and discards the records
-// that could have been redone. The changes are ordered from the last edit to the first, which is
-// the order that keeps every change in the offsets of the document right after it. A call without
-// edits changes nothing.
+//
+// An edit that removes nothing and inserts nothing is left out, so that no state_id stands for a
+// content that another one stands for already and a document does not become unsaved without a
+// changed byte. A call in which no edit is left changes nothing and returns true. Otherwise the call
+// appends one DocumentUndoRecord and one DocumentChange per edit that is left and discards the
+// records that could have been redone. The changes are ordered from the last edit to the first,
+// which is the order that keeps every change in the offsets of the document right after it.
 //
 // A call that forgets undo groups moves what stays of the history to the front: at most half of
 // it, 100 MB (about 10 ms), or, where the undo group of the edits itself is larger than that, at
@@ -236,7 +239,9 @@ enum struct DocumentUndoResult : uint8_t {
 // of the most recently reverted one: at most `edit_limit` (at least 1) per call, one DocumentChange
 // each. `undo_group` receives the group's value. After Unfinished the document is between two
 // states of its history and the caller repeats the same call until it returns Finished; until then
-// the other of the two functions returns NothingToDo.
+// the other of the two functions returns NothingToDo. One edit is reverted or reapplied in
+// O(log pieces) plus O(the pieces it removed and the pieces it put in their place), which no
+// `edit_limit` divides: about 20 ms for the one edit that replaced DOCUMENT_PIECE_LIMIT pieces.
 DocumentUndoResult document_undo(Document *document, uint64_t edit_limit, uint64_t *undo_group);
 DocumentUndoResult document_redo(Document *document, uint64_t edit_limit, uint64_t *undo_group);
 

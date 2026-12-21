@@ -2,20 +2,6 @@
 
 #include "text/document_pieces.h"
 
-// The construction. A line is cut into blocks of 16 bytes, the last one padded with zero bytes.
-//   block hash:  fold((word_0 + key_0) * (word_1 + key_1)), a 64x64 -> 128 bit product whose two
-//                halves are xored. Both factors hold a key, and what was hashed before the block
-//                is not a factor, so no block can turn the product of another one into zero.
-//   chain:       state = (rotate(state, 29) ^ block hash) * key_2 with key_2 odd. For a fixed block
-//                this is a permutation of the state, and for a fixed state it is one of the block
-//                hash: two lines that differ in one block differ in the state from there on,
-//                however long they are, unless the two block hashes collide.
-//   end:         the size goes through the chain like a block hash, which tells apart contents
-//                that differ only in padding; two more keyed multiply-folds then spread the state
-//                over all 64 bits.
-// One multiplication chain of 5 cycles per 16 bytes is the whole dependency between blocks, which
-// gives several GB/s on one core.
-
 constexpr uint64_t LINE_HASH_BLOCK_SIZE = 16;
 constexpr uint32_t LINE_HASH_ROTATION = 29;
 // Bytes between two looks at the cancel request, a fraction of a millisecond of work.
@@ -32,14 +18,14 @@ struct LineHashKeys {
     uint64_t end_3;   // odd
 };
 
-constexpr uint64_t secret_derive_key(uint64_t secret, uint64_t key_index) {
+static constexpr uint64_t secret_derive_key(uint64_t secret, uint64_t key_index) {
     uint64_t value = secret + (key_index + 1) * 0x9e3779b97f4a7c15ull;
     value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ull;
     value = (value ^ (value >> 27)) * 0x94d049bb133111ebull;
     return value ^ (value >> 31);
 }
 
-constexpr LineHashKeys secret_derive_keys(uint64_t secret) {
+static constexpr LineHashKeys secret_derive_keys(uint64_t secret) {
     return {secret_derive_key(secret, 0),     secret_derive_key(secret, 1), secret_derive_key(secret, 2) | 1,
             secret_derive_key(secret, 3),     secret_derive_key(secret, 4), secret_derive_key(secret, 5) | 1,
             secret_derive_key(secret, 6),     secret_derive_key(secret, 7) | 1};
@@ -62,10 +48,14 @@ static uint64_t multiply_fold(uint64_t first_factor, uint64_t second_factor) {
     return (uint64_t)product ^ (uint64_t)(product >> 64);
 }
 
+// For a fixed value this is a permutation of the state, and for a fixed state one of the value: two
+// lines that differ in one block differ in the state from there on unless two block hashes collide.
 static uint64_t chain_add(uint64_t state, uint64_t value) {
     return (((state << LINE_HASH_ROTATION) | (state >> (64 - LINE_HASH_ROTATION))) ^ value) * line_hash_keys.chain;
 }
 
+// The state is not a factor of the product, so no block can turn what was hashed before it into
+// zero. The chain of one multiplication per 16 bytes is all that one block waits for the one before.
 static uint64_t chain_add_block(uint64_t state, const uint8_t *block) {
     return chain_add(state, multiply_fold(read_word(block) + line_hash_keys.block_0, read_word(block + 8) + line_hash_keys.block_1));
 }
@@ -209,16 +199,16 @@ uint64_t document_hash_line(const Document *document, uint64_t line) {
     LineRange range = document_line_range(document, line);
     LineHasher hasher;
     line_hasher_start(&hasher);
-    PieceCursor cursor;
-    piece_cursor_seek(document, range.start_offset, &cursor);
+    PiecePosition position;
+    piece_position_seek(document, range.start_offset, &position);
     uint64_t offset = range.start_offset;
     while (offset < range.content_end_offset) {
-        String bytes = piece_bytes(document, piece_cursor_piece(document, &cursor));
-        uint64_t offset_in_piece = offset - cursor.piece_offset;
+        String bytes = piece_bytes(document, piece_position_piece(document, &position));
+        uint64_t offset_in_piece = offset - position.piece_offset;
         uint64_t run_size = minimum(bytes.size - offset_in_piece, range.content_end_offset - offset);
         line_hasher_add(&hasher, bytes.data + offset_in_piece, run_size);
         offset += run_size;
-        piece_cursor_next(document, &cursor);
+        piece_position_next(document, &position);
     }
     return line_hasher_finish(&hasher);
 }

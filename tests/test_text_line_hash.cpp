@@ -547,6 +547,124 @@ static void test_secrets() {
     }
 }
 
+// Short texts in two pieces cut at every offset, and in three pieces cut at every pair of offsets:
+// every "\r\n" is split once, and so is every 16-byte block of every line.
+static void test_every_split() {
+    uint64_t random_state = 105;
+    Arena arena = arena_create(1 << 20);
+    uint8_t text_bytes[80];
+    uint8_t outer_bytes[80];
+    const uint8_t alphabet[8] = {'\n', '\r', '\r', 0, 'a', 'b', 0xC3, ' '};
+    uint64_t mismatch_count = 0;
+    uint64_t document_count = 0;
+    for (uint64_t text_index = 0; text_index < 40; text_index += 1) {
+        uint64_t size = text_index < 8 ? text_index : 9 + random_next(&random_state) % 60;
+        // Few line terminators in every other text, so that lines are longer than the blocks of the hash.
+        uint64_t letter_percent = text_index % 2 == 0 ? 30 : 92;
+        for (uint64_t offset = 0; offset < size; offset += 1) {
+            bool is_letter = random_next(&random_state) % 100 < letter_percent;
+            text_bytes[offset] = is_letter ? (uint8_t)('c' + random_next(&random_state) % 20) : alphabet[random_next(&random_state) % 8];
+        }
+        String text = {text_bytes, size};
+        expect_line_hashes(text, &texts.expected);
+        // The oracle itself against the second writing of the construction, line by line.
+        uint64_t line_start = 0;
+        uint64_t line = 0;
+        for (uint64_t offset = 0; offset <= size; offset += 1) {
+            if (offset < size && text_bytes[offset] != '\n') continue;
+            uint64_t content_end = offset < size && offset > line_start && text_bytes[offset - 1] == '\r' ? offset - 1 : offset;
+            if (texts.expected.items[line] != reference_line_hash(TEST_SECRET, {text_bytes + line_start, content_end - line_start})) mismatch_count += 1;
+            line_start = offset + 1;
+            line += 1;
+        }
+        array_clear(&texts.hashes);
+        if (!text_hash_lines(text, &texts.hashes, nullptr) || !hashes_equal(&texts.hashes, &texts.expected)) mismatch_count += 1;
+
+        constexpr uint64_t THREE_PIECE_SIZE_LIMIT = 40;
+        for (uint64_t first_cut = 0; first_cut <= size; first_cut += 1) {
+            for (uint64_t second_cut = first_cut; second_cut <= size; second_cut += 1) {
+                if (second_cut < size && size > THREE_PIECE_SIZE_LIMIT) continue;
+                // The original is the text without [first_cut, second_cut), which is inserted in a second step.
+                memcpy(outer_bytes, text_bytes, first_cut);
+                memcpy(outer_bytes + first_cut, text_bytes + second_cut, size - second_cut);
+                Document document;
+                CHECK(document_create(&document, {outer_bytes, size - (second_cut - first_cut)}, 0, nullptr));
+                DocumentEdit edit = {first_cut, 0, {text_bytes + first_cut, second_cut - first_cut}};
+                CHECK(document_apply_edits(&document, &edit, 1, 0));
+                DocumentSnapshot snapshot;
+                arena_rewind(&arena, 0);
+                CHECK(document_snapshot_create(&snapshot, &document, &arena));
+                array_clear(&texts.hashes);
+                if (!document_snapshot_hash_lines(&snapshot, &texts.hashes, nullptr) || !hashes_equal(&texts.hashes, &texts.expected)) {
+                    mismatch_count += 1;
+                }
+                for (uint64_t document_line = 0; document_line < texts.expected.count && document_line < document_line_count(&document);
+                     document_line += 1) {
+                    if (document_hash_line(&document, document_line) != texts.expected.items[document_line]) mismatch_count += 1;
+                }
+                document_destroy(&document);
+                document_count += 1;
+            }
+        }
+    }
+    CHECK(mismatch_count == 0);
+    CHECK(document_count > 5000);
+    arena_destroy(&arena);
+}
+
+// Lines that a hash built with a mistake would confuse without anyone knowing the secret: zero
+// bytes against the padding of the last block, sizes that differ by whole blocks, the same blocks
+// in another order, a block repeated. All of them differ, so all hashes must, under several secrets.
+static void test_structured_lines() {
+    constexpr uint64_t BLOCK_SIZE = 16;
+    constexpr uint64_t BLOCK_KIND_COUNT = 4;
+    constexpr uint64_t SEQUENCE_BLOCK_LIMIT = 5;
+    uint8_t blocks[BLOCK_KIND_COUNT][BLOCK_SIZE] = {};
+    memcpy(blocks[1], "0123456789abcdef", BLOCK_SIZE);
+    memcpy(blocks[2], "89abcdef01234567", BLOCK_SIZE);
+    memset(blocks[3], 0xFF, BLOCK_SIZE);
+    Array<uint64_t> keys = array_create<uint64_t>(1 << 20);
+    Array<uint32_t> values = array_create<uint32_t>(1 << 20);
+    Arena scratch = arena_create(16ull << 20);
+    uint8_t line[SEQUENCE_BLOCK_LIMIT * BLOCK_SIZE + BLOCK_SIZE];
+    const uint64_t secrets[5] = {TEST_SECRET, 0, 1, UINT64_MAX, 0x0123456789abcdefull};
+    for (uint32_t secret_index = 0; secret_index < 5; secret_index += 1) {
+        line_hash_set_secret(secrets[secret_index]);
+        array_clear(&keys);
+        // Every sequence of up to five blocks of four kinds, whole and with each cut of its last block.
+        // A cut that only drops zero bytes leaves the padded blocks as they were.
+        uint64_t sequence_count = 1;
+        for (uint64_t block_count = 1; block_count <= SEQUENCE_BLOCK_LIMIT; block_count += 1) {
+            sequence_count *= BLOCK_KIND_COUNT;
+            for (uint64_t sequence = 0; sequence < sequence_count; sequence += 1) {
+                uint64_t digits = sequence;
+                for (uint64_t block = 0; block < block_count; block += 1) {
+                    memcpy(line + block * BLOCK_SIZE, blocks[digits % BLOCK_KIND_COUNT], BLOCK_SIZE);
+                    digits /= BLOCK_KIND_COUNT;
+                }
+                for (uint64_t cut_size = 0; cut_size < BLOCK_SIZE; cut_size += block_count <= 3 ? 1 : 5) {
+                    *array_append(&keys) = line_hash({line, block_count * BLOCK_SIZE - cut_size});
+                }
+            }
+        }
+        *array_append(&keys) = line_hash({});
+        // Zero bytes only, far more than the sequences above reach.
+        static uint8_t zeros[1 << 16];
+        for (uint64_t size = SEQUENCE_BLOCK_LIMIT * BLOCK_SIZE + 1; size <= sizeof(zeros); size += size < 4096 ? 1 : 16) {
+            *array_append(&keys) = line_hash({zeros, size});
+        }
+        uint64_t line_count = keys.count;
+        array_clear(&values);
+        array_append(&values, line_count);
+        CHECK(line_count > 14000);
+        CHECK(count_repeated_keys(keys.items, values.items, line_count, &scratch) == 0);
+    }
+    line_hash_set_secret(TEST_SECRET);
+    arena_destroy(&scratch);
+    array_destroy(&values);
+    array_destroy(&keys);
+}
+
 static double megabytes_per_second(uint64_t size, uint64_t nanoseconds) {
     return (double)size / 1048576.0 / ((double)nanoseconds / 1e9);
 }
@@ -637,6 +755,8 @@ int32_t main() {
     test_line_terminators();
     test_huge_lines();
     test_full_and_cancelled();
+    test_every_split();
+    test_structured_lines();
     test_avalanche();
     test_collisions_and_distribution();
     test_secrets();

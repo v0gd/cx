@@ -132,8 +132,19 @@ static bool model_accepts_edits(const Model *model, const DocumentEdit *edits, u
     return true;
 }
 
+static bool edit_is_empty(const DocumentEdit *edit) {
+    return edit->removed_size == 0 && edit->inserted.size == 0;
+}
+
+// The edits of a call that the document does not leave out.
+static uint64_t edits_applied_count(const DocumentEdit *edits, uint64_t edit_count) {
+    uint64_t count = 0;
+    for (uint64_t index = 0; index < edit_count; index += 1) count += edit_is_empty(&edits[index]) ? 0 : 1;
+    return count;
+}
+
 static void model_apply_edits(Model *model, const DocumentEdit *edits, uint64_t edit_count, uint64_t undo_group) {
-    if (edit_count == 0) return;
+    if (edits_applied_count(edits, edit_count) == 0) return;
     model->records.count = model->applied_record_count;
     model->record_bytes.count = model->records.count == 0 ? 0 : model->records.items[model->records.count - 1].bytes_offset +
                                                                     model->records.items[model->records.count - 1].removed_size +
@@ -141,6 +152,7 @@ static void model_apply_edits(Model *model, const DocumentEdit *edits, uint64_t 
     model->state_ids.count = model->applied_record_count + 1;
     for (uint64_t index = edit_count; index > 0; index -= 1) {
         const DocumentEdit *edit = &edits[index - 1];
+        if (edit_is_empty(edit)) continue;
         ModelRecord *record = array_append(&model->records);
         ASSERT(record != nullptr);
         record->offset = edit->offset;
@@ -799,6 +811,8 @@ static bool random_test_apply(RandomTest *test, const DocumentEdit *edits, uint6
     uint64_t added_size_before = document->added.size;
     uint64_t change_sequence_before = document->change_sequence;
     uint64_t record_count_before = document->applied_undo_record_count;
+    uint64_t applied_count = is_accepted ? edits_applied_count(edits, edit_count) : 0;
+    if (is_accepted && applied_count == 0) fingerprint = document_fingerprint(document);
 
     bool is_applied = document_apply_edits(document, edits, edit_count, test->undo_group);
     CHECK(is_applied == is_accepted);
@@ -807,12 +821,14 @@ static bool random_test_apply(RandomTest *test, const DocumentEdit *edits, uint6
         return false;
     }
     if (!is_accepted) return false;
+    // A call that leaves every edit out changes nothing, the records that can be redone included.
+    if (applied_count == 0) CHECK(document_fingerprint(document) == fingerprint);
     model_apply_edits(&test->model, edits, edit_count, test->undo_group);
     CHECK(document->added.size == added_size_before + expected_added_size);
-    CHECK(document->piece_count <= piece_count_before + 2 * edit_count);
-    CHECK(document->change_sequence == change_sequence_before + edit_count);
-    if (edit_count > 0) {
-        CHECK(document->undo_records.count == record_count_before + edit_count);
+    CHECK(document->piece_count <= piece_count_before + 2 * applied_count);
+    CHECK(document->change_sequence == change_sequence_before + applied_count);
+    if (applied_count > 0) {
+        CHECK(document->undo_records.count == record_count_before + applied_count);
         CHECK(document->applied_undo_record_count == document->undo_records.count);
         if (test->full_check_interval <= 1) {
             CHECK(state_log_observe(&test->state_log, document->state_id, {test->model.text.items, test->model.text.count}));
@@ -1154,14 +1170,14 @@ static void test_empty_document() {
     CHECK(!document_apply_edits(&document, &refused_edits[1], 1, 1));
     CHECK(document_fingerprint(&document) == fingerprint);
 
-    // An edit that removes nothing and inserts nothing is still an edit of the history.
+    // An edit that removes nothing and inserts nothing is left out: no record, no change, no state id.
     uint64_t first_state_id = document.state_id;
     DocumentEdit empty_edit = {0, 0, {}};
     CHECK(document_apply_edits(&document, &empty_edit, 1, 1));
-    CHECK(document.size == 0 && document.piece_count == 0 && document.change_sequence == 8 && document.state_id != first_state_id);
-    CHECK(document_changes_since(&document, 7, &changes, &change_count) && change_count == 1);
-    CHECK(changes[0].change_sequence == 8 && changes[0].offset == 0 && changes[0].removed_size == 0 && changes[0].inserted_size == 0 &&
-          changes[0].first_line == 0 && changes[0].removed_newline_count == 0 && changes[0].inserted_newline_count == 0);
+    CHECK(document_fingerprint(&document) == fingerprint);
+    CHECK(document.change_sequence == 7 && document.state_id == first_state_id && document.undo_records.count == 0);
+    DocumentEdit empty_edit_past_the_end = {1, 0, {}};
+    CHECK(!document_apply_edits(&document, &empty_edit_past_the_end, 1, 1));
 
     DocumentEdit insertion = {0, 0, string_literal("\r")};
     CHECK(document_apply_edits(&document, &insertion, 1, 2));
@@ -1182,8 +1198,23 @@ static void test_empty_document() {
     CHECK(!document_apply_edits(&document, &empty_edit, 1, 4));
     CHECK(document_redo(&document, 1, &group) == DocumentUndoResult::NothingToDo);
     CHECK(document_undo(&document, 0, &group) == DocumentUndoResult::Finished && document.size == 0);
-    CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::Finished && group == 1 && document.state_id == first_state_id);
+    CHECK(document.state_id == first_state_id);
     CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::NothingToDo);
+    // Beside an edit that is applied an empty one is left out too, and it does not discard what can be redone alone.
+    uint64_t record_count = document.undo_records.count;
+    CHECK(document_apply_edits(&document, &empty_edit, 1, 4) && document.undo_records.count == record_count);
+    CHECK(document_redo(&document, 1, &group) == DocumentUndoResult::Unfinished && group == 2 && document.size == 1);
+    CHECK(document_redo(&document, 1, &group) == DocumentUndoResult::Finished && document.size == 2);
+    DocumentEdit mixed_edits[3] = {{0, 0, {}}, {1, 0, string_literal("x")}, {2, 0, {}}};
+    uint64_t change_sequence = document.change_sequence;
+    CHECK(document_apply_edits(&document, mixed_edits, 3, 4));
+    CHECK(document.change_sequence == change_sequence + 1 && document.undo_records.count == 3 && document.size == 3);
+    CHECK(document_changes_since(&document, change_sequence, &changes, &change_count) && change_count == 1 && changes[0].offset == 1 &&
+          changes[0].inserted_size == 1);
+    CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::Finished && group == 4 && document.size == 2);
+    while (document_undo(&document, 5, &group) != DocumentUndoResult::NothingToDo) {
+    }
+    CHECK(document.size == 0 && document.state_id == first_state_id);
     check_tree(&document, true);
 
     arena_destroy(&arena);
@@ -1209,7 +1240,7 @@ static void test_only_newlines() {
     CHECK(line_range_equals(document_line_range(&test.document, newline_count), newline_count, newline_count, newline_count));
     CHECK(document_line_at_offset(&test.document, newline_count) == newline_count);
 
-    // A '\r' in front of every hundredth '\n' at first, then in front of whatever is there.
+    // At random offsets: a '\r', which most often lands in front of a '\n', removed ranges and line terminators.
     for (uint64_t round = 0; round < 400; round += 1) {
         uint64_t offset = random_next(&test.random_state) % (test.text.count + 1);
         uint64_t roll = random_next(&test.random_state) % 4;
@@ -1504,22 +1535,26 @@ static void edit_count_limit_apply(Document *document, Array<uint8_t> *text, Arr
     uint64_t piece_count_before = document->piece_count;
     CHECK(document_apply_edits(document, edits, edit_count, change_sequence_before));
     text_apply_edits(text_before, edits, edit_count, text_after);
-    CHECK(document->piece_count <= piece_count_before + 2 * edit_count);
+    uint64_t applied_count = edits_applied_count(edits, edit_count);
+    CHECK(document->piece_count <= piece_count_before + 2 * applied_count);
 
     const DocumentChange *changes = nullptr;
     uint64_t change_count = 0;
-    CHECK(document_changes_since(document, change_sequence_before, &changes, &change_count) && change_count == edit_count);
-    uint64_t mismatch_count = change_count == edit_count ? 0 : 1;
+    CHECK(document_changes_since(document, change_sequence_before, &changes, &change_count) && change_count == applied_count);
+    uint64_t mismatch_count = change_count == applied_count ? 0 : 1;
     uint64_t line = 0;
     uint64_t counted_offset = 0;
+    uint64_t applied_index = 0;
     for (uint64_t index = 0; index < edit_count && mismatch_count == 0; index += 1) {
+        const DocumentEdit *edit = &edits[index];
+        if (edit_is_empty(edit)) continue;
         // Changes run from the last edit to the first, and the text in front of an edit is still
         // the text before the call when the edit is applied.
-        const DocumentChange *change = &changes[edit_count - 1 - index];
-        const DocumentEdit *edit = &edits[index];
+        const DocumentChange *change = &changes[applied_count - 1 - applied_index];
         line += count_newlines(text_before.data + counted_offset, edit->offset - counted_offset);
         counted_offset = edit->offset;
-        if (change->change_sequence != change_sequence_before + edit_count - index || change->offset != edit->offset ||
+        applied_index += 1;
+        if (change->change_sequence != change_sequence_before + applied_count + 1 - applied_index || change->offset != edit->offset ||
             change->removed_size != edit->removed_size || change->inserted_size != edit->inserted.size || change->first_line != line ||
             change->removed_newline_count != count_newlines(text_before.data + edit->offset, edit->removed_size) ||
             change->inserted_newline_count != count_newlines(edit->inserted.data, edit->inserted.size)) {
@@ -1600,7 +1635,8 @@ static void test_edit_count_limit() {
         if (call_count == 3) check_tree(&document, true);
     }
     CHECK(result == DocumentUndoResult::Finished && call_count == (edit_count + 4999) / 5000);
-    CHECK(document.applied_undo_record_count == 3 * edit_count);
+    // The third call had edits that removed and inserted nothing, which were left out.
+    CHECK(document.applied_undo_record_count < 3 * edit_count && document.applied_undo_record_count > 2 * edit_count);
     undo_everything(&document, 1, 30000);
     CHECK(document.applied_undo_record_count == 0 && document.piece_count == 1 && document.tree_height == 0);
     check_tree(&document, true);
@@ -1833,7 +1869,8 @@ static void scattered_test_check_piece_limit(ScatteredTest *test) {
     fingerprint = document_fingerprint(document);
     DocumentEdit one_piece_removal = {offset, size, {}};
     DocumentEdit empty_edit = {0, 0, {}};
-    CHECK(!document_apply_edits(document, &one_piece_removal, 1, 0) && !document_apply_edits(document, &empty_edit, 1, 0));
+    // An edit that is left out needs no piece.
+    CHECK(!document_apply_edits(document, &one_piece_removal, 1, 0) && document_apply_edits(document, &empty_edit, 1, 0));
     CHECK(document_fingerprint(document) == fingerprint);
     // Two whole pieces replaced by one piece.
     uint8_t *byte = array_append(&test->inserted_bytes);
@@ -2136,15 +2173,17 @@ static void test_undo_edit_limit_one_group() {
     String original = string_literal("one\ntwo\n");
     Document document;
     CHECK(document_create(&document, original, 0, nullptr));
-    Array<DocumentEdit> edits = array_create<DocumentEdit>(DOCUMENT_EDITS_PER_CALL_LIMIT);
-    array_append(&edits, DOCUMENT_EDITS_PER_CALL_LIMIT);
-    // Edits that remove and insert nothing cost a record each and no pieces.
-    for (uint64_t index = 0; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1) edits.items[index] = {index % 2 * 4, 0, {}};
-    for (uint64_t index = 1; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1) edits.items[index].offset = maximum(edits.items[index].offset, edits.items[index - 1].offset);
-    uint64_t call_count = DOCUMENT_UNDO_EDIT_LIMIT / DOCUMENT_EDITS_PER_CALL_LIMIT;
-    for (uint64_t call = 0; call < call_count; call += 1) CHECK(document_apply_edits(&document, edits.items, DOCUMENT_EDITS_PER_CALL_LIMIT, 5));
-    CHECK(document.undo_records.count == DOCUMENT_UNDO_EDIT_LIMIT && document.undo_pieces.count == 0 && document.piece_count == 1);
+    // The same byte replaced over and over: a record and two pieces of history each, and no piece more.
+    uint64_t failure_count = 0;
+    for (uint64_t index = 0; index < DOCUMENT_UNDO_EDIT_LIMIT; index += 1) {
+        DocumentEdit replacement = {7, 1, index % 2 == 0 ? string_literal("\r") : string_literal("\n")};
+        if (!document_apply_edits(&document, &replacement, 1, 5)) failure_count += 1;
+    }
+    CHECK(failure_count == 0);
+    CHECK(document.undo_records.count == DOCUMENT_UNDO_EDIT_LIMIT && document.undo_pieces.count == 2 * DOCUMENT_UNDO_EDIT_LIMIT + 1 &&
+          document.piece_count == 2);
     check_stores_and_history(&document);
+    check_content(&document, original);
 
     uint64_t fingerprint = document_fingerprint(&document);
     DocumentEdit edit = {3, 0, string_literal("!")};
@@ -2171,7 +2210,6 @@ static void test_undo_edit_limit_one_group() {
     CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::NothingToDo);
     check_content(&document, original);
     document_destroy(&document);
-    array_destroy(&edits);
 }
 
 // DOCUMENT_ADDED_SIZE_LIMIT is 4 GB of inserted text. The test does not insert that much: it moves
