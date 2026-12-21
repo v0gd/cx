@@ -460,18 +460,27 @@ static bool clusters_follow_steps(String text) {
     return true;
 }
 
-// cluster_next promises to read at most CLUSTER_SIZE_LIMIT + 4 bytes: whether every cluster of
-// `text` comes out the same when only that many bytes from its start on lie in front of the fence.
-// `text` itself is outside the fenced memory.
+// cluster_next promises to read at most CLUSTER_SIZE_LIMIT + 4 bytes, and behind the cluster no more
+// than 4 bytes, or 7 when U+200D follows it: whether every cluster of `text` comes out the same
+// when only those bytes lie in front of the fence, and when the caller passes no more than the
+// first CLUSTER_SIZE_LIMIT + 4. `text` itself is outside the fenced memory.
 static bool clusters_need_no_more_bytes(String text) {
     constexpr uint64_t READ_SIZE_LIMIT = CLUSTER_SIZE_LIMIT + 4;
+    static const uint8_t JOINER[] = {0xE2, 0x80, 0x8D};
     uint64_t offset = 0;
     while (offset < text.size) {
         uint64_t left_size = text.size - offset;
         Cluster expected = cluster_next(text.data + offset, left_size);
+        bool is_before_joiner = left_size - expected.size >= sizeof(JOINER) &&
+                                memcmp(text.data + offset + expected.size, JOINER, sizeof(JOINER)) == 0;
+        uint64_t read_size = minimum<uint64_t>(expected.size + (is_before_joiner ? 7 : 4), READ_SIZE_LIMIT);
+        if (left_size > read_size) {
+            String readable = fenced_memory_place_at_end(&fence, String{text.data + offset, read_size});
+            if (!clusters_are_equal(cluster_next(readable.data, left_size), expected)) return false;
+        }
         if (left_size > READ_SIZE_LIMIT) {
             String readable = fenced_memory_place_at_end(&fence, String{text.data + offset, READ_SIZE_LIMIT});
-            if (!clusters_are_equal(cluster_next(readable.data, left_size), expected)) return false;
+            if (!clusters_are_equal(cluster_next(readable.data, READ_SIZE_LIMIT), expected)) return false;
         }
         offset += expected.size;
     }
@@ -1229,6 +1238,68 @@ static void test_clusters_against_reference() {
     CHECK(mismatch_count == 0);
 }
 
+// Whether the clusters of `code_points` are those of the reference and both cluster_start functions
+// agree with them at every offset.
+static bool code_points_match_reference(const uint32_t *code_points, uint64_t code_point_count) {
+    scratch_text.count = 0;
+    text_append_code_points(&scratch_text, code_points, code_point_count);
+    String text = fenced_memory_place_at_end(&fence, array_string(&scratch_text));
+    if (!clusters_follow_steps(text)) return false;
+    if (oracle_has_table_version && !clusters_match_reference(text)) return false;
+    return cluster_starts_count_mismatches(array_string(&scratch_text), 1) == 0;
+}
+
+// What the random texts reach only by chance: every text of two code points of the alphabet, and
+// every text of three of the code points that stand for one combination of the properties the
+// cluster rules and the exceptions for Invisible code points look at.
+static void test_every_short_text() {
+    constexpr uint32_t REPRESENTATIVE_LIMIT = 64;
+    uint32_t representatives[REPRESENTATIVE_LIMIT] = {};
+    uint64_t representative_keys[REPRESENTATIVE_LIMIT] = {};
+    uint32_t representative_count = 0;
+    for (uint32_t index = 0; index < alphabet.code_point_count; index += 1) {
+        uint32_t code_point = alphabet.code_points[index];
+        const OracleProperties *properties = oracle_get(code_point);
+        uint64_t key = alphabet_group_key(code_point) | (uint64_t)properties->is_emoji << 32 |
+                       (uint64_t)properties->is_other_script_letter << 33 |
+                       (uint64_t)properties->is_control_code << 34;
+        bool is_known = false;
+        for (uint32_t known = 0; known < representative_count; known += 1) {
+            if (representative_keys[known] == key) is_known = true;
+        }
+        if (is_known) continue;
+        ASSERT(representative_count < REPRESENTATIVE_LIMIT);
+        representatives[representative_count] = code_point;
+        representative_keys[representative_count] = key;
+        representative_count += 1;
+    }
+    CHECK(representative_count >= alphabet.group_count);
+
+    uint64_t mismatch_count = 0;
+    for (uint32_t first = 0; first < alphabet.code_point_count; first += 1) {
+        for (uint32_t second = 0; second < alphabet.code_point_count; second += 1) {
+            const uint32_t pair[] = {alphabet.code_points[first], alphabet.code_points[second]};
+            if (code_points_match_reference(pair, 2)) continue;
+            mismatch_count += 1;
+            text_report("test_every_short_text, pairs", 0, first * alphabet.code_point_count + second,
+                        array_string(&scratch_text));
+        }
+    }
+    for (uint32_t first = 0; first < representative_count; first += 1) {
+        for (uint32_t second = 0; second < representative_count; second += 1) {
+            for (uint32_t third = 0; third < representative_count; third += 1) {
+                const uint32_t triple[] = {representatives[first], representatives[second], representatives[third]};
+                if (code_points_match_reference(triple, 3)) continue;
+                mismatch_count += 1;
+                text_report("test_every_short_text, triples", 0,
+                            (first * representative_count + second) * representative_count + third,
+                            array_string(&scratch_text));
+            }
+        }
+    }
+    CHECK(mismatch_count == 0);
+}
+
 // Both cluster_start functions at every offset of random texts, including offsets inside UTF-8
 // sequences and inside invalid ones.
 static void test_cluster_starts_of_random_text() {
@@ -1657,6 +1728,32 @@ static void test_size_limit() {
     text_append_code_point(&scratch_text, 0x1F3FB);
     const ExpectedRun wide_cut_off[] = {{61, 1, 1, TEXT}, {4, 1, 2, TEXT}};
     CHECK(text_has_runs(array_string(&scratch_text), wide_cut_off, 2, 1));
+
+    // Neither does what only widens together with a code point in front of it. A joiner between two
+    // narrow pictographs stays with the first one although the second no longer fits, and the
+    // cluster is two cells only where the second one is in it.
+    constexpr uint32_t NARROW_PICTOGRAPH = 0x2764;
+    static const uint64_t MARK_COUNTS[] = {27, 28, 29};
+    for (uint64_t index = 0; index < sizeof(MARK_COUNTS) / sizeof(uint64_t); index += 1) {
+        uint64_t mark_count = MARK_COUNTS[index];
+        scratch_text.count = 0;
+        text_append_code_point(&scratch_text, NARROW_PICTOGRAPH);
+        text_append_repeated(&scratch_text, COMBINING_ACUTE, mark_count);
+        text_append_code_point(&scratch_text, ZERO_WIDTH_JOINER);
+        text_append_code_point(&scratch_text, NARROW_PICTOGRAPH);
+        uint32_t joined_size = (uint32_t)(3 + 2 * mark_count + 3);
+        const ExpectedRun whole[] = {{joined_size + 3, 1, 2, TEXT}};
+        const ExpectedRun cut[] = {{joined_size, 1, 1, TEXT}, {3, 1, 1, TEXT}};
+        bool is_whole = joined_size + 3 <= CLUSTER_SIZE_LIMIT;
+        CHECK(text_has_runs(array_string(&scratch_text), is_whole ? whole : cut, is_whole ? 1 : 2, 1));
+    }
+
+    scratch_text.count = 0;
+    text_append_repeated(&scratch_text, 0x0600, 30);
+    text_append_code_point(&scratch_text, NARROW_PICTOGRAPH);
+    text_append_code_point(&scratch_text, EMOJI_VARIATION_SELECTOR);
+    const ExpectedRun selector_cut_off[] = {{63, 1, 1, TEXT}, {3, 1, 4, ClusterKind::Invisible}};
+    CHECK(text_has_runs(array_string(&scratch_text), selector_cut_off, 2, 1));
 }
 
 static bool escape_has_digits(Cluster cluster, String expected_digits) {
@@ -1700,8 +1797,8 @@ static void test_escape_digits() {
         if (!is_matching) mismatch_count += 1;
     }
     CHECK(mismatch_count == 0);
-    // 31 C0 controls without the tab, DEL, 32 C1 controls, 128 byte values, and the Invisible code
-    // points on top.
+    // 31 C0 controls without the tab character, DEL, 32 C1 controls, 128 byte values, and the
+    // Invisible code points on top.
     CHECK(escape_count > 31 + 1 + 32 + 128);
 
     CHECK(escape_has_digits(Cluster{1, 0x0A, 2, ClusterKind::ControlCode}, string_literal("0A")));
@@ -1844,7 +1941,7 @@ static const uint8_t SOURCE_CODE_SAMPLE[] =
     "    return true;\n"
     "}\n"
     "\n"
-    "\t// Tabs occur as well, and so do \"strings\" with 'quotes' and numbers such as 0x9e3779b97f4a7c15ull.\n"
+    "\t// Tab characters occur too, and so do \"strings\" with 'quotes' and numbers such as 0x9e3779b97f4a7c15ull.\n"
     "\tfor (uint32_t bucket = 0; bucket < 256; bucket++) {\n"
     "\t\tuint64_t bucket_size = bucket_starts[bucket];\n"
     "\t\tbucket_starts[bucket] = start;\n"
@@ -2085,6 +2182,7 @@ int32_t main() {
     test_reference_against_icu();
     test_clusters_against_icu();
     test_clusters_against_reference();
+    test_every_short_text();
     test_cluster_starts_of_random_text();
     test_combining_mark_megabyte();
     test_regional_indicator_runs();

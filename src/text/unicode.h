@@ -32,8 +32,9 @@ constexpr uint32_t CLUSTER_SIZE_LIMIT = 64;
 
 // The cluster that starts at data[0]; `available_size` is at least 1. "\n" and "\r" are ControlCode
 // clusters like any other; code that lays out lines excludes the line terminator before iterating.
-// A call reads at most CLUSTER_SIZE_LIMIT + 4 bytes, the cluster and one code point behind it, and
-// that bounds its cost.
+// A call reads at most CLUSTER_SIZE_LIMIT + 4 bytes, and that bounds its cost: the cluster and up
+// to 4 bytes behind it, or 7 when U+200D follows it. A caller that passes only the first
+// CLUSTER_SIZE_LIMIT + 4 bytes of a longer text gets the same cluster.
 //
 // Invisible code points are: Default_Ignorable_Code_Point; general category Zl or Zp; general
 // category Cf unless Grapheme_Cluster_Break is Prepend; Noncharacter_Code_Point; general category Zs
