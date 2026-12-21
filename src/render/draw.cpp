@@ -178,7 +178,12 @@ void draw_list_add_cluster(DrawList *list, GlyphAtlas *atlas, float x, float y, 
                             cell_y < clip_bottom && cell_y + atlas->cell_height > clip.y;
     if (!is_reaching_clip) return;
 
-    AtlasGlyph glyph = glyph_atlas_get(atlas, cluster_text, cell_count, style);
+    // Neighbours mostly share their color.
+    if (memcmp(&color, &list->cluster_color, sizeof(Color)) != 0) {
+        list->cluster_color = color;
+        list->cluster_smoothing_level = text_color_smoothing_level(color.red, color.green, color.blue);
+    }
+    AtlasGlyph glyph = glyph_atlas_get_at_level(atlas, cluster_text, cell_count, style, list->cluster_smoothing_level);
     if (glyph.width == 0) return;
     float glyph_x = cell_x + (float)glyph.offset_x;
     float glyph_y = cell_y + (float)glyph.offset_y;

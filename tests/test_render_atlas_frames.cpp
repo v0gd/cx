@@ -767,10 +767,11 @@ static uint64_t hash_index_longest_run(const HashIndex *index) {
     return longest_run;
 }
 
-// Clusters that a key made of the text alone would all send to the same 256 of the 131072 slots of
-// cluster_index, where they would form one run that every lookup has to walk: found by trying
-// texts, as anybody can who wants a file that is slow to show. A letter with three combining marks
-// is one Text cluster of one cell.
+// Clusters whose keys a hash index without a secret would all send to the same 256 of the 131072
+// slots of cluster_index, where they would form one run that every lookup has to walk: found by
+// trying texts, as anybody can who wants a file that is slow to show. The placement secret of the
+// index (base/memory.h) spreads them. A letter with three combining marks is one Text cluster of
+// one cell.
 static void test_keys_cannot_be_crowded() {
     constexpr uint32_t CROWD_COUNT = 3000;
     constexpr uint32_t CROWD_TEXT_SIZE = 7;
@@ -819,7 +820,7 @@ static void test_keys_cannot_be_crowded() {
 
     // Two atlases do not place their keys alike.
     GlyphAtlas other = setup_atlas_create({6.0f, 1.0f});
-    CHECK(other.key_secret != atlas.key_secret);
+    CHECK(other.cluster_index.placement_secret != atlas.cluster_index.placement_secret);
     glyph_atlas_destroy(&other);
     glyph_atlas_destroy(&atlas);
     arena_destroy(&arena);
@@ -905,7 +906,7 @@ static const uint8_t *glyph_texel(const GlyphAtlas *atlas, AtlasGlyph glyph, uin
 // The fitting rules and the weight of glyph_atlas.h, texel by texel against Core Graphics: a
 // cluster as wide as its cells stands at their left edge, a narrower one in their middle, a wider
 // one is scaled to them (a color glyph uniformly), and the coverage is what Core Graphics gives
-// black text on white.
+// black text on white and, at the last smoothing level, white text on black.
 static void test_glyphs_against_core_graphics() {
     struct Case {
         const char *text;
@@ -991,10 +992,20 @@ static void test_glyphs_against_core_graphics() {
                            (unsigned long long)ink_count);
                 }
                 if (!test_case.is_color) {
+                    AtlasGlyph light =
+                        glyph_atlas_get_at_level(&atlas, string_from_c_string(test_case.text), test_case.cell_count,
+                                                 (FontStyle)style_index, GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT - 1);
                     oracle_draw(&atlas, font, test_case.text, origin_x, fit, 1.0, OracleGround::Black, width, height,
                                 texels);
-                    for (uint64_t index = 0; index < (uint64_t)width * height; index += 1)
-                        dark_weight += texels[index * 4 + 1];
+                    uint64_t light_differing_count = 0;
+                    for (uint32_t y = 0; y < height; y += 1) {
+                        for (uint32_t x = 0; x < width; x += 1) {
+                            uint8_t oracle = texels[((uint64_t)y * width + x) * 4 + 1];
+                            light_differing_count += glyph_texel(&atlas, light, x, y)[0] != oracle ? 1 : 0;
+                            dark_weight += oracle;
+                        }
+                    }
+                    CHECK(light.width > 0 && light_differing_count == 0);
                 }
             }
         }
@@ -1002,9 +1013,9 @@ static void test_glyphs_against_core_graphics() {
         glyph_atlas_destroy(&atlas);
     }
     CHECK(scaled_count >= 16 && centered_count >= 16);
-    // "Light text on a dark one is slightly lighter than there": never heavier, and by less than a quarter.
+    // Core Graphics thickens light text more than dark text, never less.
     CHECK(atlas_weight <= dark_weight && atlas_weight * 4 > dark_weight * 3);
-    printf("measure: the coverage of the atlas is %.1f%% of what Core Graphics gives white text on black\n",
+    printf("measure: the coverage of black text is %.1f%% of what Core Graphics gives white text on black\n",
            100.0 * (double)atlas_weight / (double)dark_weight);
 }
 

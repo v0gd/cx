@@ -45,6 +45,7 @@ constexpr uint32_t GLYPH_ATLAS_CLUSTER_SIZE_LIMIT = 64;      // bytes: CLUSTER_S
 // text made for it gives more, and must not make a lookup slow.
 constexpr uint32_t GLYPH_ATLAS_SAME_KEY_LIMIT = 4;
 constexpr uint32_t GLYPH_ATLAS_CELL_COUNT_LIMIT = 2;         // cells of one Text cluster (text/unicode.h)
+constexpr uint32_t GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT = 5;    // text_color_smoothing_level
 constexpr uint32_t GLYPH_ATLAS_CELL_WIDTH_LIMIT = 512;       // pixels
 constexpr uint32_t GLYPH_ATLAS_CELL_HEIGHT_LIMIT = 2048;
 constexpr float FONT_SIZE_MINIMUM = 6.0f;
@@ -70,9 +71,10 @@ struct AtlasTexture {
     // The texels changed since the renderer last copied them: columns [changed_start_x,
     // changed_end_x) of rows [changed_start_y, changed_end_y); empty when the starts equal the ends.
     // The renderer resets them after copying, and copies everything when `height` is not the height
-    // of its own texture. The rectangle is the smallest one around the glyphs written since, except
-    // that a discard, which clears every texel, adds the rows that held glyphs: at once those the
-    // texture keeps, and the others when the texture grows back over them.
+    // of its own texture, which it does not make before a glyph or a change is here. The rectangle
+    // is the smallest one around the glyphs written since, except that a discard, which clears
+    // every texel, adds the rows that held glyphs: at once those the texture keeps, and the others
+    // when the texture grows back over them.
     uint32_t changed_start_x;
     uint32_t changed_start_y;
     uint32_t changed_end_x;
@@ -81,11 +83,12 @@ struct AtlasTexture {
 };
 
 struct AtlasCluster {
-    uint64_t key;                // hash of the cluster bytes, cell count, style and GlyphAtlas.key_secret
+    uint64_t key;                // hash of the cluster bytes with the cell count, style and smoothing level
     AtlasGlyph glyph;
     uint32_t last_used_frame;
     uint8_t cell_count;
     FontStyle style;
+    uint8_t smoothing_level;
     uint8_t text_size;
     uint8_t text[GLYPH_ATLAS_CLUSTER_SIZE_LIMIT];
 };
@@ -106,12 +109,12 @@ struct GlyphAtlas {
 
     CTFontRef fonts[(uint32_t)FontStyle::Count];
 
-    // A texel of the coverage texture is the coverage of the pixel: what Core Graphics gives black
-    // text with font smoothing on, which thickens stems a little and follows the user's system
-    // setting, and without gamma correction. Dark text on a light background then has exactly the
-    // weight Core Graphics gives it; light text on a dark one is slightly lighter than there,
-    // because one texture serves every color. A texel of the color texture is BGRA, sRGB,
-    // premultiplied by its alpha.
+    // A texel of the coverage texture is the coverage of the pixel: what Core Graphics gives text
+    // with font smoothing on, which follows the user's system setting and thickens stems more the
+    // lighter the text is, in smoothing levels, and without gamma correction. A glyph is held
+    // once for every level it is drawn at, so text of any color on any background has the weight
+    // Core Graphics gives it, in every pixel to 2 of 255. A texel of the color texture is BGRA,
+    // sRGB, premultiplied by its alpha.
     AtlasTexture coverage;
     AtlasTexture color;
 
@@ -127,13 +130,11 @@ struct GlyphAtlas {
     uint32_t glyph_count;
     uint32_t made_glyph_count;   // glyphs rasterized during this frame
 
-    AtlasGlyph ascii_glyphs[(uint32_t)FontStyle::Count][128];
-    uint32_t ascii_last_used_frames[(uint32_t)FontStyle::Count][128];   // 0: the glyph has not been made
+    AtlasGlyph ascii_glyphs[GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT][(uint32_t)FontStyle::Count][128];
+    // 0: the glyph has not been made
+    uint32_t ascii_last_used_frames[GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT][(uint32_t)FontStyle::Count][128];
     Array<AtlasCluster> clusters;
     HashIndex cluster_index;     // AtlasCluster.key -> index in `clusters`
-    // Random for every atlas and part of every key: where a key lands in cluster_index cannot be
-    // told from the text, so no text can be made whose clusters crowd one place and slow lookups.
-    uint64_t key_secret;
 
     CGContextRef bitmap_context;   // glyphs are drawn into it before being copied to a texture
     uint8_t *bitmap_pixels;
@@ -170,9 +171,23 @@ void glyph_atlas_destroy(GlyphAtlas *atlas);
 // millisecond, and once in 2^32 frames the glyphs held are renumbered, O(glyph_count).
 void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_nanoseconds);
 
-// The glyph of a Text cluster that occupies `cell_count` cells. When the budget of the frame is
+// The smoothing level of text in an sRGB color: 0 for the darkest text up to
+// GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT - 1 for the lightest. It is the step by which Core Graphics
+// thickens smoothed text of that color: the linear luminance of the color (Rec. 709) in quarters,
+// rounded. Alpha does not count. How much a level thickens depends on the size of the text in
+// pixels; from about 50 pixels on the levels do not differ. O(1), a few table lookups.
+uint32_t text_color_smoothing_level(uint8_t red, uint8_t green, uint8_t blue);
+
+// The glyph of a Text cluster that occupies `cell_count` cells, for text of a color with the given
+// smoothing level; a level above the last one counts as the last. When the budget of the frame is
 // used up, or the glyph does not fit into its texture or `clusters` any more, returns a glyph
 // without ink and sets is_frame_incomplete or is_full.
+//
+// The levels of a cluster are glyphs of their own: each is made when it is first asked for, takes
+// its own room and counts in glyph_count, so text in colors of every level takes up to five times
+// the glyphs, texels and rasterizations of text in one color (printable ASCII in the four styles
+// at 13 points and scale 2: 28 rows of the coverage texture for each level). A color glyph is the
+// same picture at every level and is held once.
 //
 // A glyph that does not fit into its texture is held without ink (is_left_out) until the next
 // discard, so that it is rasterized once and not in every frame; asking for it sets is_full.
@@ -180,12 +195,15 @@ void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_na
 // `style` that is none of the four as Regular. Of text longer than CLUSTER_SIZE_LIMIT
 // (text/unicode.h) the code points that end within the limit are drawn; a byte that is not UTF-8 is
 // drawn as U+FFFD; empty text has no ink. Clusters are told apart by their bytes, cell count and
-// style, so no cluster ever gets the glyph of another one; a cluster whose key
-// GLYPH_ATLAS_SAME_KEY_LIMIT others already have does not fit into `clusters`.
+// style, and their glyphs by the level, so no cluster ever gets the glyph of another one; a glyph
+// whose key GLYPH_ATLAS_SAME_KEY_LIMIT others already have does not fit into `clusters`.
 //
 // Costs a comparison for one ASCII byte in one cell, which is not hashed, O(cluster_text.size) for
 // another glyph the atlas holds, and one rasterization for a new glyph: O(cluster_text.size) work
 // in Core Text plus the texels of four cells, which at the largest cell takes 1 to 2 ms.
+AtlasGlyph glyph_atlas_get_at_level(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style,
+                                    uint32_t smoothing_level);
+// The same at smoothing level 0, that of black text.
 AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style);
 
 // At the end of a frame: whether drawing the same content again at once would show more of it.

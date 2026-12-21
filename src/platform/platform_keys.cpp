@@ -99,10 +99,11 @@ static bool key_is_letter(Key key) {
     return key >= Key::A && key <= Key::Z;
 }
 
-Key platform_key_name(uint16_t key_code, uint32_t shift_character, uint32_t command_character, uint8_t *modifiers) {
+Key platform_key_name(uint16_t key_code, uint32_t plain_character, uint32_t shift_character, uint32_t command_character,
+                      uint8_t *modifiers) {
     Key key = key_from_code(key_code);
     if (key != Key::None) return key;
-    if ((*modifiers & MODIFIER_SHIFT) != 0) {
+    if ((*modifiers & MODIFIER_SHIFT) != 0 && shift_character != plain_character) {
         key = key_from_character(shift_character);
         if (key != Key::None && !key_is_letter(key)) {
             *modifiers = (uint8_t)(*modifiers & ~MODIFIER_SHIFT);

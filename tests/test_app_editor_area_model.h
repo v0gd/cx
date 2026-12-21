@@ -445,7 +445,8 @@ static inline void model_print_stack(const Fixture *fixture, const char *label, 
 // Adds the glyph the model expects for `text` at pixel (x, y) unless the cluster has no ink.
 static inline void model_expect_glyph(Model *model, uint32_t *glyph_count, float x, float y, String text,
                                       uint32_t cell_count, FontStyle style, Color color, bool is_required) {
-    AtlasGlyph glyph = glyph_atlas_get(&model->fixture->atlas, text, cell_count, style);
+    uint32_t smoothing_level = text_color_smoothing_level(color.red, color.green, color.blue);
+    AtlasGlyph glyph = glyph_atlas_get_at_level(&model->fixture->atlas, text, cell_count, style, smoothing_level);
     if (glyph.width == 0) return;
     ASSERT(*glyph_count < MODEL_GLYPH_CAPACITY);
     ModelGlyph *expected = &model->glyphs[*glyph_count];

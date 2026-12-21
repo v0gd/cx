@@ -80,8 +80,9 @@ enum struct PlatformEventKind : uint8_t {
     // A key that produces a character is named by the first of these rules that yields a Key (the
     // characters of keys are a-z, 0-9 and - = + [ ] \ ; ' , . / `):
     //   1. Shift is held and the character the keyboard layout produces with Shift alone belongs
-    //      to a Key that is not a letter: that Key, reported without MODIFIER_SHIFT, which was
-    //      spent on the character (German Shift+7 is Slash, US Shift+= is Plus).
+    //      to a Key that is not a letter, and is not what the key produces without Shift: that
+    //      Key, reported without MODIFIER_SHIFT, which was spent on the character (German Shift+7
+    //      is Slash, US Shift+= is Plus; Shift with 5 of the numeric keypad is Shift+Digit5).
     //   2. The character the layout produces with Command alone, ignoring case. Layouts for other
     //      scripts produce Latin letters there: the Russian key for "я" is Z.
     //   3. The key at the same place of the ANSI US layout (German "ü" is LeftBracket).

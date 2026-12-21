@@ -1,4 +1,7 @@
 #include <cstdio>
+#include <mach/mach.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "base/string.h"
 #include "platform/platform.h"
@@ -409,12 +412,73 @@ static void test_discard_and_full_atlas() {
     platform_destroy();
 }
 
+// The bytes of the pages of a texture's memory that the process has read or written.
+static uint64_t texture_touched_size(const AtlasTexture *texture) {
+    uint64_t page_size = (uint64_t)getpagesize();
+    uint64_t start = (uint64_t)texture->pixels / page_size * page_size;
+    uint64_t end = (uint64_t)texture->pixels + (uint64_t)texture->width * texture->height * texture->texel_size;
+    uint64_t touched_size = 0;
+    for (uint64_t address = start; address < end; address += page_size) {
+        char is_in_memory = 0;
+        if (mincore((void *)address, page_size, &is_in_memory) != 0 || (is_in_memory & MINCORE_INCORE) != 0)
+            touched_size += page_size;
+    }
+    return touched_size;
+}
+
+static double footprint_megabytes() {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0.0;
+    return (double)info.phys_footprint / 1048576.0;
+}
+
+// A texture that holds no glyph, the color texture of whoever writes no emoji, takes no memory:
+// the renderer makes no copy of it and reads none of it. Its copy comes with the first glyph, and
+// with a new renderer when the texture holds glyphs but nothing in it changed.
+static void test_texture_without_glyphs() {
+    double footprint_before = footprint_megabytes();
+    platform_begin();
+    glyph_atlas_create(&atlas, {}, 13.0f, 2.0f, 1.0f);
+    String plain_line = string_literal("A window with no document");
+    String emoji_line = string_literal("\xF0\x9F\x99\x82 and \xF0\x9F\x9A\x80");
+    scene_begin();
+    scene_add_line(atlas.cell_width, atlas.cell_height, plain_line, FontStyle::Regular, WHITE);
+    CHECK(scene_render() == 0);
+    CHECK(atlas.coverage.shelf_x > 0 && atlas.color.shelf_x == 0 && atlas.color.shelf_y == 0);
+    uint64_t color_size = (uint64_t)atlas.color.width * atlas.color.height * 4;
+    uint64_t touched_size = texture_touched_size(&atlas.color);
+    CHECK(touched_size == 0);
+    printf("measure: the first frame of %u x %u without a color glyph: footprint %.1f MB (%.1f MB before the renderer), "
+           "%.2f of %.2f MB of the color texture touched\n",
+           FRAME_WIDTH, FRAME_HEIGHT, footprint_megabytes(), footprint_before, (double)touched_size / 1048576.0,
+           (double)color_size / 1048576.0);
+    CHECK(textures_wrong_texel_count() == 0);
+
+    scene_begin();
+    scene_add_line(atlas.cell_width, atlas.cell_height, emoji_line, FontStyle::Regular, WHITE);
+    CHECK(atlas.color.shelf_x > 0);
+    CHECK(scene_render() == 0);
+    CHECK(textures_wrong_texel_count() == 0);
+
+    platform_destroy();
+    platform_begin();
+    scene_begin();
+    scene_add_line(atlas.cell_width, atlas.cell_height, emoji_line, FontStyle::Regular, WHITE);
+    CHECK(texture_changes_are_empty(&atlas.color) && texture_changes_are_empty(&atlas.coverage));
+    CHECK(scene_render() == 0);
+    CHECK(textures_wrong_texel_count() == 0);
+    glyph_atlas_destroy(&atlas);
+    platform_destroy();
+}
+
 int main() {
     arena = arena_create(1ull << 29);
     draw_list_create(&list);
     tile_list.instances = array_create<DrawInstance>(4);
     tile_list.batches = array_create<DrawBatch>(4);
 
+    test_texture_without_glyphs();
     test_text_frames();
     test_texture_growth();
     test_discard_and_full_atlas();

@@ -1338,6 +1338,9 @@ constexpr uint16_t KEY_CODE_ESCAPE = 0x35;
 constexpr uint16_t KEY_CODE_KEYPAD_PLUS = 0x45;
 constexpr uint16_t KEY_CODE_KEYPAD_ENTER = 0x4C;
 constexpr uint16_t KEY_CODE_KEYPAD_0 = 0x52;
+constexpr uint16_t KEY_CODE_KEYPAD_5 = 0x57;
+constexpr uint16_t KEY_CODE_KEYPAD_9 = 0x5C;
+constexpr uint16_t KEY_CODE_KEYPAD_MINUS = 0x4E;
 constexpr uint16_t KEY_CODE_F5 = 0x60;
 constexpr uint16_t KEY_CODE_F13 = 0x69;
 constexpr uint16_t KEY_CODE_F12 = 0x6F;
@@ -1373,7 +1376,8 @@ static void test_key_names() {
     KeyNameCase cases[] = {
         {US, KEY_CODE_A, 0, Key::A, 0},
         {US, KEY_CODE_A, SHIFT, Key::A, SHIFT},
-        {US, KEY_CODE_A, SHIFT | COMMAND | MODIFIER_OPTION | MODIFIER_CONTROL, Key::A, SHIFT | COMMAND | MODIFIER_OPTION | MODIFIER_CONTROL},
+        {US, KEY_CODE_A, SHIFT | COMMAND | MODIFIER_OPTION | MODIFIER_CONTROL, Key::A,
+         SHIFT | COMMAND | MODIFIER_OPTION | MODIFIER_CONTROL},
         {US, KEY_CODE_Z, COMMAND, Key::Z, COMMAND},
         {US, KEY_CODE_1, 0, Key::Digit1, 0},
         {US, KEY_CODE_7, COMMAND, Key::Digit7, COMMAND},
@@ -1421,6 +1425,16 @@ static void test_key_names() {
         {US, 0xFFFF, 0, Key::None, 0},
         {US, KEY_CODE_KEYPAD_0, COMMAND, Key::Digit0, COMMAND},
         {US, KEY_CODE_KEYPAD_PLUS, COMMAND, Key::Plus, COMMAND},
+        // The keys of the numeric keypad produce the same character with Shift: it is not spent.
+        {US, KEY_CODE_KEYPAD_0, SHIFT, Key::Digit0, SHIFT},
+        {US, KEY_CODE_KEYPAD_5, SHIFT, Key::Digit5, SHIFT},
+        {US, KEY_CODE_KEYPAD_9, SHIFT | COMMAND, Key::Digit9, SHIFT | COMMAND},
+        {US, KEY_CODE_KEYPAD_5, 0, Key::Digit5, 0},
+        {US, KEY_CODE_KEYPAD_PLUS, SHIFT, Key::Plus, SHIFT},
+        {US, KEY_CODE_KEYPAD_MINUS, SHIFT | COMMAND, Key::Minus, SHIFT | COMMAND},
+        {GERMAN, KEY_CODE_KEYPAD_5, SHIFT, Key::Digit5, SHIFT},
+        {FRENCH, KEY_CODE_KEYPAD_5, SHIFT | COMMAND, Key::Digit5, SHIFT | COMMAND},
+        {RUSSIAN, KEY_CODE_KEYPAD_0, SHIFT, Key::Digit0, SHIFT},
         // "German Shift+7 is Slash", "German 'ü' is LeftBracket".
         {GERMAN, KEY_CODE_7, SHIFT, Key::Slash, 0},
         {GERMAN, KEY_CODE_7, SHIFT | COMMAND, Key::Slash, COMMAND},
@@ -1538,8 +1552,9 @@ static Key key_name_by_rules(const UCKeyboardLayout *layout, uint16_t key_code, 
     }
     bool is_letter = false;
     if ((*modifiers & MODIFIER_SHIFT) != 0) {
-        Key key = key_of_character(layout_key_character(layout, key_code, shiftKey), &is_letter);
-        if (key != Key::None && !is_letter) {
+        uint16_t shift_character = layout_key_character(layout, key_code, shiftKey);
+        Key key = key_of_character(shift_character, &is_letter);
+        if (key != Key::None && !is_letter && shift_character != layout_key_character(layout, key_code, 0)) {
             *modifiers = (uint8_t)(*modifiers & ~MODIFIER_SHIFT);
             return key;
         }

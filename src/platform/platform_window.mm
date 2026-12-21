@@ -78,7 +78,8 @@ static uint32_t layout_character(const UCKeyboardLayout *layout, uint16_t key_co
 }
 
 static Key key_name_with_layout(const UCKeyboardLayout *layout, uint16_t key_code, uint8_t *modifiers) {
-    return platform_key_name(key_code, layout_character(layout, key_code, LAYOUT_STATE_SHIFT),
+    return platform_key_name(key_code, layout_character(layout, key_code, 0),
+                             layout_character(layout, key_code, LAYOUT_STATE_SHIFT),
                              layout_character(layout, key_code, LAYOUT_STATE_COMMAND), modifiers);
 }
 

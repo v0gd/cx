@@ -400,7 +400,8 @@ static inline String mask_expect(const char *cells, Arena *arena) {
 // Whether the glyph of `cluster` in `style` is drawn in `color` at the cell (x, y).
 static inline bool fixture_has_glyph(Fixture *fixture, float x, float y, String cluster, uint32_t cell_count,
                                      FontStyle style, Color color) {
-    AtlasGlyph glyph = glyph_atlas_get(&fixture->atlas, cluster, cell_count, style);
+    uint32_t smoothing_level = text_color_smoothing_level(color.red, color.green, color.blue);
+    AtlasGlyph glyph = glyph_atlas_get_at_level(&fixture->atlas, cluster, cell_count, style, smoothing_level);
     ASSERT(glyph.width > 0);
     for (uint64_t index = 0; index < fixture->list.instances.count; index += 1) {
         const DrawInstance *instance = &fixture->list.instances.items[index];

@@ -149,6 +149,12 @@ static void fixture_destroy(Fixture *fixture) {
     glyph_atlas_destroy(&fixture->atlas);
 }
 
+// The glyph draw_list_add_cluster draws for a one-cell cluster in `color`.
+static AtlasGlyph glyph_of_color(GlyphAtlas *atlas, String cluster_text, FontStyle style, Color color) {
+    return glyph_atlas_get_at_level(atlas, cluster_text, 1, style,
+                                    text_color_smoothing_level(color.red, color.green, color.blue));
+}
+
 static void fixture_begin(Fixture *fixture, float width, float height) {
     draw_list_begin(&fixture->list, width, height);
     draw_list_begin(&fixture->expected, width, height);
@@ -201,7 +207,8 @@ static void test_text_instances() {
     if (fixture.list.instances.count == 4) {
         const char *letters = "Save";
         for (uint32_t index = 0; index < 4; index += 1) {
-            AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, {(const uint8_t *)letters + index, 1}, 1, FontStyle::Regular);
+            AtlasGlyph glyph =
+                glyph_of_color(&fixture.atlas, {(const uint8_t *)letters + index, 1}, FontStyle::Regular, TEXT_COLOR);
             DrawInstance instance = fixture.list.instances.items[index];
             CHECK(instance.kind == DrawKind::Glyph);
             CHECK(instance.x == 40.0f + (float)index * cell_width + (float)glyph.offset_x);
@@ -222,11 +229,12 @@ static void test_text_instances() {
     if (fixture.list.instances.count == 4) {
         const char *shown = "a1Bb";
         for (uint32_t index = 0; index < 4; index += 1) {
-            AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, {(const uint8_t *)shown + index, 1}, 1, FontStyle::Bold);
+            Color expected_color = index == 1 || index == 2 ? ESCAPE_COLOR : TEXT_COLOR;
+            AtlasGlyph glyph =
+                glyph_of_color(&fixture.atlas, {(const uint8_t *)shown + index, 1}, FontStyle::Bold, expected_color);
             DrawInstance instance = fixture.list.instances.items[index];
             CHECK(instance.x == 40.0f + (float)index * cell_width + (float)glyph.offset_x);
             CHECK(instance.atlas_x == (float)glyph.atlas_x && instance.atlas_y == (float)glyph.atlas_y);
-            Color expected_color = index == 1 || index == 2 ? ESCAPE_COLOR : TEXT_COLOR;
             CHECK(memcmp(&instance.color, &expected_color, sizeof(Color)) == 0);
         }
     }
@@ -238,7 +246,7 @@ static void test_text_instances() {
     CHECK(cell_count == 3);
     CHECK(fixture.list.instances.count == 2);
     if (fixture.list.instances.count == 2) {
-        AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, string_literal("b"), 1, FontStyle::Regular);
+        AtlasGlyph glyph = glyph_of_color(&fixture.atlas, string_literal("b"), FontStyle::Regular, TEXT_COLOR);
         CHECK(fixture.list.instances.items[1].x == 40.0f + 2.0f * cell_width + (float)glyph.offset_x);
     }
 
@@ -252,7 +260,7 @@ static void test_text_instances() {
     if (fixture.list.instances.count == 3) {
         CHECK(fixture.list.instances.items[0].kind == DrawKind::Glyph);
         CHECK(fixture.list.instances.items[1].kind == DrawKind::ColorGlyph);
-        AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, string_literal("x"), 1, FontStyle::Regular);
+        AtlasGlyph glyph = glyph_of_color(&fixture.atlas, string_literal("x"), FontStyle::Regular, TEXT_COLOR);
         CHECK(fixture.list.instances.items[2].x == 40.0f + 4.0f * cell_width + (float)glyph.offset_x);
     }
 

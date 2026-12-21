@@ -259,6 +259,12 @@ static Color theme_color(const Fixture *fixture, ThemeColor color) {
     return fixture->theme.colors[(uint32_t)color];
 }
 
+// The regular glyph of a one-cell cluster as text of `color` is drawn with it.
+static AtlasGlyph glyph_of_color(Fixture *fixture, String cluster_text, Color color) {
+    uint32_t smoothing_level = text_color_smoothing_level(color.red, color.green, color.blue);
+    return glyph_atlas_get_at_level(&fixture->atlas, cluster_text, 1, FontStyle::Regular, smoothing_level);
+}
+
 // A scene of plain items, registered in order every frame: what most input tests need.
 constexpr uint32_t SCENE_ITEM_LIMIT = 8;
 
@@ -1193,7 +1199,7 @@ static bool text_origin_find(const Fixture *fixture, uint64_t first_instance, ui
     for (uint64_t index = first_instance; index < fixture->list.instances.count; index += 1) {
         const DrawInstance *instance = &fixture->list.instances.items[index];
         if (instance->kind != DrawKind::Glyph) continue;
-        AtlasGlyph glyph = glyph_atlas_get(&writable->atlas, {&first_letter, 1}, 1, FontStyle::Regular);
+        AtlasGlyph glyph = glyph_of_color(writable, {&first_letter, 1}, instance->color);
         *x = instance->x - (float)glyph.offset_x;
         *y = instance->y - (float)glyph.offset_y;
         return true;
@@ -1412,7 +1418,8 @@ static void test_button_label_cut() {
 
     // One that does not fit is cut to the cells that leave the padding free, the last of them an
     // ellipsis: every width from nothing to more than enough.
-    AtlasGlyph ellipsis = glyph_atlas_get(&fixture.atlas, string_literal("\xE2\x80\xA6"), 1, FontStyle::Regular);
+    AtlasGlyph ellipsis =
+        glyph_of_color(&fixture, string_literal("\xE2\x80\xA6"), theme_color(&fixture, ThemeColor::ControlText));
     for (float width = 0.0f; width <= 16.0f * metrics.cell_width; width += 3.0f) {
         Rectangle rectangle = {100.0f, 100.0f, width, metrics.row_height};
         CHECK(!button_frame(&fixture, rectangle, label, {}, nullptr, 0, nullptr));
@@ -2881,7 +2888,7 @@ static void test_text_field_looks() {
         DrawInstance instance = fixture.list.instances.items[index];
         if (instance.kind != DrawKind::Glyph) continue;
         uint32_t cell = shown[glyph_index] == 'a' ? 0 : shown[glyph_index] == 'x' ? 1 : shown[glyph_index] == 'y' ? 2 : 3;
-        AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, {(const uint8_t *)shown + glyph_index, 1}, 1, FontStyle::Regular);
+        AtlasGlyph glyph = glyph_of_color(&fixture, {(const uint8_t *)shown + glyph_index, 1}, text_color);
         CHECK(instance.atlas_x == (float)glyph.atlas_x && instance.atlas_y == (float)glyph.atlas_y);
         CHECK(instance.x == text_x + (float)cell * cell_width + (float)glyph.offset_x);
         glyph_index += 1;
@@ -3061,7 +3068,7 @@ static void test_text_field_cluster_cut_before_joiner() {
     CHECK(ui_text_field_handle_key(&harness.field, Key::Home, 0));
     CHECK(harness_frame(&harness, nullptr, 0, nullptr) && harness.field.first_cell == 0);
     uint64_t whole_instance_count = fixture.list.instances.count;
-    AtlasGlyph letter = glyph_atlas_get(&fixture.atlas, string_literal("x"), 1, FontStyle::Regular);
+    AtlasGlyph letter = glyph_of_color(&fixture, string_literal("x"), theme_color(&fixture, ThemeColor::Text));
 
     for (uint32_t index = 0; index < BOUNDARY_COUNT; index += 1) {
         float boundary_x = text_x + (float)BOUNDARY_CELLS[index] * cell_width;

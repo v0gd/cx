@@ -192,11 +192,13 @@ void platform_text_utf16_to_utf8(const uint16_t *units, uint64_t unit_count, uin
 uint64_t platform_text_cut_size(String text, uint64_t size);
 
 // platform_keys.cpp
-// Names a key by the three rules of PlatformEventKind::KeyPress. `shift_character` and
-// `command_character` are what the keyboard layout produces for the key with Shift alone and with
-// Command alone (0: nothing, or more than one UTF-16 code unit). Returns Key::None for a key
-// without a name; `modifiers` loses MODIFIER_SHIFT when rule 1 applied.
-Key platform_key_name(uint16_t key_code, uint32_t shift_character, uint32_t command_character, uint8_t *modifiers);
+// Names a key by the three rules of PlatformEventKind::KeyPress. `plain_character`,
+// `shift_character` and `command_character` are what the keyboard layout produces for the key
+// without a modifier, with Shift alone and with Command alone (0: nothing, or more than one UTF-16
+// code unit). Returns Key::None for a key without a name; `modifiers` loses MODIFIER_SHIFT when
+// rule 1 applied.
+Key platform_key_name(uint16_t key_code, uint32_t plain_character, uint32_t shift_character, uint32_t command_character,
+                      uint8_t *modifiers);
 
 // platform_render.mm
 // `metal_layer` is the CAMetalLayer of the window's view; null in headless mode.

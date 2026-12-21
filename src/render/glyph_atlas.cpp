@@ -4,7 +4,6 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <math.h>
-#include <stdlib.h>
 
 #include "text/unicode.h"
 #include "text/utf8.h"
@@ -39,6 +38,52 @@ constexpr double FIT_SLACK_PER_CELL = 0.5;
 constexpr double FIT_MINIMUM = 1.0 / 4096.0;
 // Text inside a color glyph cannot be tinted later; a middle gray stays visible on dark and on light.
 constexpr double COLOR_GLYPH_TEXT_GRAY = 0.5;
+
+// A text color of each smoothing level: grays in the middle of the level.
+constexpr double SMOOTHING_LEVEL_GRAYS[GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT] = {0.0, 132.0 / 255.0, 186.0 / 255.0,
+                                                                             224.0 / 255.0, 1.0};
+// The linear value of every sRGB byte, 2^31 for 1.
+constexpr uint32_t LINEAR_VALUES[256] = {
+    0,          651819,     1303638,    1955458,    2607277,    3259096,    3910915,    4562735,    5214554,    5866373,
+    6518192,    7186631,    7895239,    8643014,    9430550,    10258429,   11127222,   12037487,   12989770,   13984608,
+    15022529,   16104049,   17229676,   18399910,   19615242,   20876155,   22183126,   23536623,   24937107,   26385033,
+    27880850,   29424999,   31017918,   32660036,   34351778,   36093565,   37885809,   39728920,   41623303,   43569357,
+    45567478,   47618055,   49721475,   51878121,   54088369,   56352595,   58671168,   61044455,   63472819,   65956618,
+    68496209,   71091945,   73744174,   76453242,   79219492,   82043263,   84924894,   87864716,   90863062,   93920260,
+    97036635,   100212510,  103448205,  106744038,  110100324,  113517375,  116995503,  120535015,  124136216,  127799411,
+    131524900,  135312983,  139163956,  143078114,  147055750,  151097155,  155202618,  159372425,  163606861,  167906210,
+    172270752,  176700768,  181196535,  185758328,  190386422,  195081089,  199842601,  204671226,  209567232,  214530885,
+    219562450,  224662189,  229830364,  235067234,  240373058,  245748094,  251192596,  256706819,  262291016,  267945438,
+    273670335,  279465956,  285332548,  291270358,  297279630,  303360608,  309513534,  315738651,  322036196,  328406411,
+    334849531,  341365794,  347955435,  354618687,  361355785,  368166960,  375052444,  382012464,  389047252,  396157034,
+    403342037,  410602487,  417938608,  425350625,  432838759,  440403233,  448044267,  455762081,  463556894,  471428924,
+    479378388,  487405502,  495510481,  503693540,  511954891,  520294749,  528713323,  537210826,  545787467,  554443455,
+    563178999,  571994306,  580889583,  589865036,  598920870,  608057290,  617274499,  626572699,  635952094,  645412884,
+    654955270,  664579451,  674285628,  684073997,  693944758,  703898106,  713934238,  724053350,  734255637,  744541292,
+    754910509,  765363482,  775900401,  786521460,  797226848,  808016756,  818891374,  829850890,  840895493,  852025370,
+    863240709,  874541696,  885928517,  897401356,  908960400,  920605832,  932337834,  944156592,  956062285,  968055097,
+    980135209,  992302801,  1004558053, 1016901145, 1029332255, 1041851563, 1054459246, 1067155481, 1079940445, 1092814315,
+    1105777266, 1118829474, 1131971113, 1145202357, 1158523381, 1171934357, 1185435458, 1199026857, 1212708724, 1226481232,
+    1240344551, 1254298852, 1268344303, 1282481075, 1296709336, 1311029255, 1325441000, 1339944738, 1354540636, 1369228861,
+    1384009579, 1398882955, 1413849154, 1428908343, 1444060684, 1459306342, 1474645480, 1490078261, 1505604849, 1521225404,
+    1536940089, 1552749066, 1568652495, 1584650537, 1600743351, 1616931098, 1633213938, 1649592028, 1666065528, 1682634595,
+    1699299388, 1716060063, 1732916778, 1749869689, 1766918953, 1784064726, 1801307162, 1818646417, 1836082645, 1853616002,
+    1871246640, 1888974714, 1906800376, 1924723781, 1942745079, 1960864424, 1979081967, 1997397859, 2015812252, 2034325297,
+    2052937144, 2071647943, 2090457843, 2109366995, 2128375547, 2147483648,
+};
+constexpr uint64_t LUMINANCE_RED = 2126;
+constexpr uint64_t LUMINANCE_GREEN = 7152;
+constexpr uint64_t LUMINANCE_BLUE = 722;
+constexpr uint64_t LUMINANCE_QUARTER = (LUMINANCE_RED + LUMINANCE_GREEN + LUMINANCE_BLUE) << 29;
+// Core Graphics rounds a luminance 1e-8 of a quarter above the middle between two levels down
+// (#7CB52A) and one 1e-7 above it up (#1167A4): the step lies between them.
+constexpr uint64_t LUMINANCE_ROUNDING = LUMINANCE_QUARTER / 2 - LUMINANCE_QUARTER / 20000000;
+
+uint32_t text_color_smoothing_level(uint8_t red, uint8_t green, uint8_t blue) {
+    uint64_t luminance =
+        LUMINANCE_RED * LINEAR_VALUES[red] + LUMINANCE_GREEN * LINEAR_VALUES[green] + LUMINANCE_BLUE * LINEAR_VALUES[blue];
+    return (uint32_t)((luminance + LUMINANCE_ROUNDING) / LUMINANCE_QUARTER);
+}
 
 static float number_clamp(float value, float low, float high) {
     // Not clamp(): a NaN must become `low`.
@@ -328,7 +373,6 @@ void glyph_atlas_create(GlyphAtlas *atlas, String font_family, float font_size, 
     atlas_texture_create(&atlas->color, GLYPH_ATLAS_COLOR_WIDTH, GLYPH_ATLAS_COLOR_HEIGHT_LIMIT, BITMAP_TEXEL_SIZE);
     atlas->clusters = array_create<AtlasCluster>(GLYPH_ATLAS_CLUSTER_LIMIT);
     atlas->cluster_index = hash_index_create(GLYPH_ATLAS_CLUSTER_LIMIT);
-    arc4random_buf(&atlas->key_secret, sizeof(atlas->key_secret));
 
     atlas->bitmap_width = BITMAP_CELL_COUNT * (uint32_t)atlas->cell_width;
     atlas->bitmap_height = (uint32_t)atlas->cell_height;
@@ -374,10 +418,12 @@ void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_na
     if (atlas->frame_index == UINT32_MAX) {
         // The counter is about to wrap. Every glyph held moves to frame 1, which keeps "made" apart
         // from 0 and "used in an earlier frame" apart from the frames that follow.
-        for (uint32_t style_index = 0; style_index < (uint32_t)FontStyle::Count; style_index += 1) {
-            for (uint32_t byte = 0; byte < 128; byte += 1) {
-                uint32_t *last_used_frame = &atlas->ascii_last_used_frames[style_index][byte];
-                if (*last_used_frame != 0) *last_used_frame = 1;
+        for (uint32_t level = 0; level < GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT; level += 1) {
+            for (uint32_t style_index = 0; style_index < (uint32_t)FontStyle::Count; style_index += 1) {
+                for (uint32_t byte = 0; byte < 128; byte += 1) {
+                    uint32_t *last_used_frame = &atlas->ascii_last_used_frames[level][style_index][byte];
+                    if (*last_used_frame != 0) *last_used_frame = 1;
+                }
             }
         }
         for (uint64_t index = 0; index < atlas->clusters.count; index += 1) atlas->clusters.items[index].last_used_frame = 1;
@@ -480,7 +526,7 @@ static bool bitmap_find_ink(const GlyphAtlas *atlas, uint32_t column_count, InkB
 // Otherwise `glyph` is what the atlas holds for the cluster from now on: its image, no ink, or a
 // glyph that is left out because its texture has no room for the image.
 static bool glyph_atlas_make(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, uint32_t style_index,
-                             AtlasGlyph *glyph) {
+                             uint32_t smoothing_level, AtlasGlyph *glyph) {
     if (atlas->is_frame_incomplete) return false;
     // The first glyph of a frame is made whatever the time, or a frame that reaches its first new
     // cluster late would be repeated for ever without showing more.
@@ -519,7 +565,8 @@ static bool glyph_atlas_make(GlyphAtlas *atlas, String cluster_text, uint32_t ce
 
     memset(atlas->bitmap_pixels, 0, (uint64_t)atlas->bitmap_width * atlas->bitmap_height * BITMAP_TEXEL_SIZE);
     CGContextRef context = atlas->bitmap_context;
-    double gray = is_color ? COLOR_GLYPH_TEXT_GRAY : 0.0;
+    // The alpha left behind is the coverage, whatever the color; the color only chooses the level.
+    double gray = is_color ? COLOR_GLYPH_TEXT_GRAY : SMOOTHING_LEVEL_GRAYS[smoothing_level];
     CGContextSaveGState(context);
     CGContextSetRGBFillColor(context, gray, gray, gray, 1.0);
     CGContextSetRGBStrokeColor(context, gray, gray, gray, 1.0);
@@ -575,24 +622,43 @@ static void glyph_atlas_count_use(GlyphAtlas *atlas, const AtlasGlyph *glyph) {
     if (glyph->is_left_out) atlas->is_full = true;
 }
 
-static bool atlas_cluster_equals(const AtlasCluster *cluster, String cluster_text, uint32_t cell_count,
-                                 uint32_t style_index) {
-    return cluster->text_size == cluster_text.size && cluster->cell_count == cell_count &&
-           (uint32_t)cluster->style == style_index && memcmp(cluster->text, cluster_text.data, cluster_text.size) == 0;
+static uint64_t atlas_cluster_key(uint64_t text_hash, uint32_t cell_count, uint32_t style_index, uint32_t smoothing_level) {
+    return text_hash ^ ((uint64_t)smoothing_level << 16 | (uint64_t)cell_count << 8 | style_index);
 }
 
-AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style) {
+// The index of a cluster in `clusters`, or INVALID_INDEX. `same_key_count` receives the number of
+// other clusters that have its key.
+static uint32_t glyph_atlas_find(const GlyphAtlas *atlas, uint64_t key, String cluster_text, uint32_t cell_count,
+                                 uint32_t style_index, uint32_t smoothing_level, uint32_t *same_key_count) {
+    HashProbe probe = {};
+    uint32_t cluster_index = hash_index_first(&atlas->cluster_index, key, &probe);
+    *same_key_count = 0;
+    while (cluster_index != INVALID_INDEX) {
+        const AtlasCluster *cluster = &atlas->clusters.items[cluster_index];
+        bool is_equal = cluster->text_size == cluster_text.size && cluster->cell_count == cell_count &&
+                        (uint32_t)cluster->style == style_index && cluster->smoothing_level == smoothing_level &&
+                        memcmp(cluster->text, cluster_text.data, cluster_text.size) == 0;
+        if (is_equal) break;
+        *same_key_count += 1;
+        cluster_index = hash_index_next(&atlas->cluster_index, key, &probe);
+    }
+    return cluster_index;
+}
+
+AtlasGlyph glyph_atlas_get_at_level(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style,
+                                    uint32_t smoothing_level) {
     uint32_t style_index = (uint32_t)style < (uint32_t)FontStyle::Count ? (uint32_t)style : (uint32_t)FontStyle::Regular;
     AtlasGlyph left_out = {};
     left_out.is_left_out = true;
     cell_count = clamp<uint32_t>(cell_count, 1, GLYPH_ATLAS_CELL_COUNT_LIMIT);
+    smoothing_level = minimum(smoothing_level, GLYPH_ATLAS_SMOOTHING_LEVEL_COUNT - 1);
 
     if (cluster_text.size == 1 && cluster_text.data[0] < 128 && cell_count == 1) {
-        AtlasGlyph *glyph = &atlas->ascii_glyphs[style_index][cluster_text.data[0]];
-        uint32_t *last_used_frame = &atlas->ascii_last_used_frames[style_index][cluster_text.data[0]];
+        AtlasGlyph *glyph = &atlas->ascii_glyphs[smoothing_level][style_index][cluster_text.data[0]];
+        uint32_t *last_used_frame = &atlas->ascii_last_used_frames[smoothing_level][style_index][cluster_text.data[0]];
         if (*last_used_frame == atlas->frame_index) return *glyph;
         if (*last_used_frame == 0) {
-            if (!glyph_atlas_make(atlas, cluster_text, 1, style_index, glyph)) return left_out;
+            if (!glyph_atlas_make(atlas, cluster_text, 1, style_index, smoothing_level, glyph)) return left_out;
             atlas->glyph_count += 1;
         }
         *last_used_frame = atlas->frame_index;
@@ -602,18 +668,21 @@ AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell
 
     if (cluster_text.size == 0) return {};
     if (cluster_text.size > CLUSTER_SIZE_LIMIT) cluster_text.size = utf8_step_start(cluster_text, CLUSTER_SIZE_LIMIT);
-    // Mixed here with the secret, and by HashIndex once more: neither the text nor the low bits in
-    // which cell count and style differ decide where the key lands.
-    uint64_t text_key = hash_bytes(cluster_text.data, cluster_text.size) ^ ((uint64_t)cell_count << 8 | style_index);
-    uint64_t key = hash_uint64(text_key ^ atlas->key_secret);
-
-    HashProbe probe = {};
-    uint32_t cluster_index = hash_index_first(&atlas->cluster_index, key, &probe);
+    uint64_t text_hash = hash_bytes(cluster_text.data, cluster_text.size);
+    uint64_t key = atlas_cluster_key(text_hash, cell_count, style_index, smoothing_level);
     uint32_t same_key_count = 0;
-    while (cluster_index != INVALID_INDEX &&
-           !atlas_cluster_equals(&atlas->clusters.items[cluster_index], cluster_text, cell_count, style_index)) {
-        same_key_count += 1;
-        cluster_index = hash_index_next(&atlas->cluster_index, key, &probe);
+    uint32_t cluster_index =
+        glyph_atlas_find(atlas, key, cluster_text, cell_count, style_index, smoothing_level, &same_key_count);
+    // A color glyph is held at level 0 for every level.
+    uint64_t dark_key = key;
+    uint32_t dark_same_key_count = same_key_count;
+    bool has_dark_cluster = false;
+    if (cluster_index == INVALID_INDEX && smoothing_level != 0) {
+        dark_key = atlas_cluster_key(text_hash, cell_count, style_index, 0);
+        uint32_t dark_index =
+            glyph_atlas_find(atlas, dark_key, cluster_text, cell_count, style_index, 0, &dark_same_key_count);
+        has_dark_cluster = dark_index != INVALID_INDEX;
+        if (has_dark_cluster && atlas->clusters.items[dark_index].glyph.is_color) cluster_index = dark_index;
     }
     if (cluster_index == INVALID_INDEX) {
         if (atlas->clusters.count == atlas->clusters.capacity || same_key_count == GLYPH_ATLAS_SAME_KEY_LIMIT) {
@@ -621,13 +690,18 @@ AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell
             return left_out;
         }
         AtlasGlyph glyph = {};
-        if (!glyph_atlas_make(atlas, cluster_text, cell_count, style_index, &glyph)) return left_out;
+        if (!glyph_atlas_make(atlas, cluster_text, cell_count, style_index, smoothing_level, &glyph)) return left_out;
+        if (glyph.is_color && !has_dark_cluster && dark_same_key_count < GLYPH_ATLAS_SAME_KEY_LIMIT) {
+            key = dark_key;
+            smoothing_level = 0;
+        }
         cluster_index = (uint32_t)atlas->clusters.count;
         AtlasCluster *made_cluster = array_append(&atlas->clusters);
         made_cluster->key = key;
         made_cluster->glyph = glyph;
         made_cluster->cell_count = (uint8_t)cell_count;
         made_cluster->style = (FontStyle)style_index;
+        made_cluster->smoothing_level = (uint8_t)smoothing_level;
         made_cluster->text_size = (uint8_t)cluster_text.size;
         memcpy(made_cluster->text, cluster_text.data, cluster_text.size);
         bool is_inserted = hash_index_insert(&atlas->cluster_index, key, cluster_index);
@@ -640,6 +714,10 @@ AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell
         glyph_atlas_count_use(atlas, &cluster->glyph);
     }
     return cluster->glyph;
+}
+
+AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style) {
+    return glyph_atlas_get_at_level(atlas, cluster_text, cell_count, style, 0);
 }
 
 bool glyph_atlas_needs_another_frame(const GlyphAtlas *atlas) {

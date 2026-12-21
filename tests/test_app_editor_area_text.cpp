@@ -410,7 +410,9 @@ static void test_composition() {
             background_index = index;
         }
     }
-    AtlasGlyph glyph = glyph_atlas_get(&fixture.atlas, string_literal("w"), 1, FontStyle::Regular);
+    AtlasGlyph glyph =
+        glyph_atlas_get_at_level(&fixture.atlas, string_literal("w"), 1, FontStyle::Regular,
+                                 text_color_smoothing_level(text_color.red, text_color.green, text_color.blue));
     for (uint64_t index = 0; index < fixture.list.instances.count; index += 1) {
         const DrawInstance *instance = &fixture.list.instances.items[index];
         if (instance->kind != DrawKind::Rectangle && instance->atlas_x == (float)glyph.atlas_x &&

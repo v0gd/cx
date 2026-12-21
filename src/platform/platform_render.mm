@@ -250,6 +250,12 @@ static void atlas_texture_upload(AtlasTexture *texture, uint32_t texture_index) 
     uint32_t end_x = texture->width;
     uint32_t end_y = texture->height;
     id<MTLTexture> gpu_texture = atlas_textures[texture_index];
+    bool has_changes =
+        texture->changed_start_x < texture->changed_end_x && texture->changed_start_y < texture->changed_end_y;
+    // The single empty texel stands for a texture that holds no glyph: a copy would take the
+    // memory of the whole texture twice, here and on the GPU, for texels that nothing reads.
+    if (gpu_texture.width == 1 && gpu_texture.height == 1 && texture->shelf_x == 0 && texture->shelf_y == 0 && !has_changes)
+        return;
     if (gpu_texture.width != texture->width || gpu_texture.height != texture->height) {
         MTLPixelFormat format = texture_index == 0 ? MTLPixelFormatR8Unorm : MTLPixelFormatBGRA8Unorm;
         MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format

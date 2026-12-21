@@ -87,6 +87,9 @@ struct DrawList {
     uint32_t ignored_clip_push_count;
     float width;
     float height;
+    // The color of the cluster added last and its smoothing level (render/glyph_atlas.h).
+    Color cluster_color;
+    uint32_t cluster_smoothing_level;
     // An instance, a batch or a clip did not fit and was left out: the frame is incomplete but valid.
     bool is_truncated;
 };
@@ -100,7 +103,7 @@ void draw_list_destroy(DrawList *list);
 void draw_list_begin(DrawList *list, float width, float height);
 
 // Pushing and popping a clip and adding a rectangle, a border or a cluster cost O(1) each, apart
-// from the glyph that draw_list_add_cluster may have to make (glyph_atlas_get).
+// from the glyph that draw_list_add_cluster may have to make (glyph_atlas_get_at_level).
 
 // Restricts drawing to the overlap of `clip` and the current clip until the matching
 // draw_list_pop_clip. A pop without a push does nothing.
@@ -116,7 +119,8 @@ void draw_list_add_border(DrawList *list, Rectangle rectangle, float thickness, 
 // One Text cluster whose first cell has its top-left corner at (x, y), which are whole pixels (a
 // corner between pixels is taken as the pixel where a rectangle with that corner starts). The atlas
 // is asked for the glyph only when the area a glyph can cover, the cluster's cells and one cell to
-// either side, overlaps the clip. A glyph without ink is not an instance.
+// either side, overlaps the clip, and for the one of the smoothing level of `color`
+// (text_color_smoothing_level). A glyph without ink is not an instance.
 void draw_list_add_cluster(DrawList *list, GlyphAtlas *atlas, float x, float y, String cluster_text, uint32_t cell_count,
                            FontStyle style, Color color);
 

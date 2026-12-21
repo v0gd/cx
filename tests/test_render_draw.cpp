@@ -292,7 +292,8 @@ static void model_add_border(Model *model, Rectangle rectangle, float thickness,
 // `x` and `y` are finite.
 static void model_add_cluster(Model *model, GlyphAtlas *atlas, float x, float y, String cluster_text, uint32_t cell_count,
                               FontStyle style, Color color) {
-    AtlasGlyph glyph = glyph_atlas_get(atlas, cluster_text, cell_count, style);
+    AtlasGlyph glyph = glyph_atlas_get_at_level(atlas, cluster_text, cell_count, style,
+                                                text_color_smoothing_level(color.red, color.green, color.blue));
     if (glyph.width == 0) return;
     // The first pixel whose center is not before the corner, in more precision than the list has.
     int64_t glyph_x = (int64_t)ceil((double)x - 0.5) + glyph.offset_x;
@@ -1724,20 +1725,21 @@ static FontStyle measured_style(uint32_t index) {
     return index % 8 == 0 ? FontStyle::Bold : FontStyle::Regular;
 }
 
+constexpr Color MEASURED_COLOR = {223, 225, 229, 255};
+
 // A screen of MEASURED_CLUSTER_COUNT one-cell clusters, the bytes of each at its index in `texts`.
 // Returns the nanoseconds it took.
 static uint64_t measured_screen_build(DrawList *list, GlyphAtlas *atlas, const uint8_t *texts, uint32_t text_size) {
     uint64_t start = time_now_nanoseconds();
     glyph_atlas_begin_frame(atlas, UINT64_MAX);
     draw_list_begin(list, (float)MEASURED_COLUMN_COUNT * atlas->cell_width, (float)MEASURED_ROW_COUNT * atlas->cell_height);
-    Color color = {223, 225, 229, 255};
     for (uint32_t row = 0; row < MEASURED_ROW_COUNT; row += 1) {
         float y = (float)row * atlas->cell_height;
         for (uint32_t column = 0; column < MEASURED_COLUMN_COUNT; column += 1) {
             uint32_t index = row * MEASURED_COLUMN_COUNT + column;
             draw_list_add_cluster(list, atlas, (float)column * atlas->cell_width, y,
                                   {texts + (uint64_t)index * MEASURED_TEXT_SIZE, text_size}, 1, measured_style(index),
-                                  color);
+                                  MEASURED_COLOR);
         }
     }
     return time_now_nanoseconds() - start;
@@ -1762,8 +1764,9 @@ static void test_measure_cluster_instances() {
         uint32_t made_glyph_count = atlas.glyph_count;
         uint64_t expected_instance_count = 0;
         for (uint32_t index = 0; index < MEASURED_CLUSTER_COUNT; index += 1) {
-            AtlasGlyph glyph =
-                glyph_atlas_get(&atlas, {texts + (uint64_t)index * MEASURED_TEXT_SIZE, text_size}, 1, measured_style(index));
+            AtlasGlyph glyph = glyph_atlas_get_at_level(
+                &atlas, {texts + (uint64_t)index * MEASURED_TEXT_SIZE, text_size}, 1, measured_style(index),
+                text_color_smoothing_level(MEASURED_COLOR.red, MEASURED_COLOR.green, MEASURED_COLOR.blue));
             if (glyph.width > 0) expected_instance_count += 1;
         }
         CHECK(list.instances.count == expected_instance_count && atlas.glyph_count == made_glyph_count);
