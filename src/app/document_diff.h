@@ -20,8 +20,11 @@
 //            result replaces the hunks once the changes made since the snapshot were applied to
 //            it. This is what finds the best alignment after large changes.
 //
-// The application calls follow and refine every frame for the documents it shows and starts a
-// compute job when needs_compute is set and no such job is running for the document.
+// The application calls follow after every change of a document, before a Layout built on the
+// hunks is used again: between a change and its follow a hunk can reach behind the last line of
+// the document, which view/layout.h does not check. Once per frame is therefore not enough for a
+// frame that applies several changes. It calls refine every frame for the documents it shows, and
+// starts a compute job when needs_compute is set and no such job is running for the document.
 
 // Files with more lines on either side are not compared: the hashes and the scratch memory of
 // diff_lines would not be bounded otherwise. The application says so in the status line.
@@ -75,7 +78,8 @@ struct DocumentLineRange {
 };
 
 struct DocumentDiff {
-    // Ascending, never touching, every hunk inside both documents: what view/layout.h expects.
+    // Ascending, never touching, and once follow has caught up with the document every hunk inside
+    // both documents: what view/layout.h expects.
     Array<DiffHunk> hunks;
     DiffBaseKind base_kind;
     // False while there is nothing to show: the base kind is None, or it is Present and the hunks
