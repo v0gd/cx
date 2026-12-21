@@ -95,7 +95,7 @@ static uint64_t frame_count;
 static uint64_t last_render_end_nanoseconds;
 static bool has_headless_frame;
 static bool is_window_shown;
-uint64_t platform_renderer_encode_nanoseconds;
+static uint64_t encode_nanoseconds;
 
 static void *drawable_thread_run(void *) {
     PlatformShared *shared = &platform_shared;
@@ -206,8 +206,9 @@ void platform_renderer_destroy() {
             instance_buffers[index] = nil;
             instance_buffer_frames[index] = 0;
         }
-        pthread_mutex_lock(&shared->mutex);
+        // Its only other users, the drawable thread and the main loop thread, have ended.
         held_drawable = nil;
+        pthread_mutex_lock(&shared->mutex);
         shared->has_drawable = false;
         shared->is_drawable_requested = false;
         shared->is_present_requested = false;
@@ -315,8 +316,10 @@ static bool instance_buffer_fill(uint32_t buffer_index, const DrawInstance *inst
 static bool scissor_from_clip(Rectangle clip, uint32_t width, uint32_t height, MTLScissorRect *scissor) {
     double start_x = __builtin_ceil((double)clip.x - 0.5);
     double start_y = __builtin_ceil((double)clip.y - 0.5);
-    double end_x = __builtin_ceil((double)clip.x + (double)clip.width - 0.5);
-    double end_y = __builtin_ceil((double)clip.y + (double)clip.height - 0.5);
+    // The ends are float sums (render/draw.h): a more exact sum can lie on the other side of a
+    // pixel center.
+    double end_x = __builtin_ceil((double)(clip.x + clip.width) - 0.5);
+    double end_y = __builtin_ceil((double)(clip.y + clip.height) - 0.5);
     // Written so that a clip with a NaN is empty; it has to be found before the comparisons below
     // replace it by a bound of the target.
     if (!(start_x < end_x && start_y < end_y)) return false;
@@ -376,16 +379,18 @@ static id<MTLCommandBuffer> frame_encode(id<MTLTexture> target, id<CAMetalDrawab
 // for one and waits for it until the deadline. Null when none came.
 static id<CAMetalDrawable> drawable_take(uint64_t deadline_nanoseconds) {
     PlatformShared *shared = &platform_shared;
-    id<CAMetalDrawable> drawable = nil;
     pthread_mutex_lock(&shared->mutex);
     for (;;) {
         if (shared->has_drawable) {
-            drawable = held_drawable;
+            id<CAMetalDrawable> drawable = held_drawable;
             held_drawable = nil;
             shared->has_drawable = false;
-            if (drawable.texture.width == shared->drawable_width && drawable.texture.height == shared->drawable_height) break;
-            // Fetched before the window changed its size.
+            uint32_t width = shared->drawable_width;
+            uint32_t height = shared->drawable_height;
+            // The drawable is asked for its size, and let go when it was fetched before the window
+            // changed its size, without the mutex.
             pthread_mutex_unlock(&shared->mutex);
+            if (drawable.texture.width == width && drawable.texture.height == height) return drawable;
             drawable = nil;
             pthread_mutex_lock(&shared->mutex);
             continue;
@@ -395,7 +400,7 @@ static id<CAMetalDrawable> drawable_take(uint64_t deadline_nanoseconds) {
         if (!platform_condition_wait(deadline_nanoseconds)) break;
     }
     pthread_mutex_unlock(&shared->mutex);
-    return drawable;
+    return nil;
 }
 
 static void drawable_request(uint64_t deadline_nanoseconds) {
@@ -431,7 +436,7 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
 
         if (headless_texture != nil) {
             id<MTLCommandBuffer> command_buffer = frame_encode(headless_texture, nil);
-            platform_renderer_encode_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+            encode_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
             [command_buffer waitUntilCompleted];
             last_frame.is_pending = false;
             has_headless_frame = true;
@@ -448,7 +453,7 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
         id<CAMetalDrawable> drawable = should_draw ? drawable_take(deadline_nanoseconds) : nil;
         if (drawable != nil) {
             frame_encode(drawable.texture, drawable);
-            platform_renderer_encode_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+            encode_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
             last_frame.is_pending = false;
             // The next drawable is free when the display has taken this frame. Should it not come
             // in time, the next call waits for it.
@@ -511,7 +516,7 @@ bool platform_read_frame(Arena *arena, uint8_t **pixels, uint32_t *width, uint32
 }
 
 uint64_t platform_test_render_encode_nanoseconds() {
-    return platform_renderer_encode_nanoseconds;
+    return encode_nanoseconds;
 }
 
 uint64_t platform_test_drawn_frame_count() {

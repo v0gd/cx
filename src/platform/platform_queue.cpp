@@ -131,15 +131,36 @@ bool platform_test_push_event(const PlatformEvent *event) {
     return platform_queue_push(event, event->text);
 }
 
+// Lets the events that are held back into the queue as far as there is room; they have no text.
+static void queue_admit_held_events() {
+    PlatformShared *shared = &platform_shared;
+    for (uint32_t index = 0; index < PLATFORM_OVERFLOW_EVENT_COUNT; index += 1) {
+        if (!shared->has_overflow_events[index] || shared->event_count == PLATFORM_EVENT_LIMIT) continue;
+        shared->events[shared->event_count] = {shared->overflow_events[index], 0};
+        shared->event_count += 1;
+        shared->has_overflow_events[index] = false;
+    }
+}
+
 void platform_queue_remove_kind(PlatformEventKind kind) {
     PlatformShared *shared = &platform_shared;
     uint32_t kept_count = 0;
+    uint64_t text_end = shared->queue_text_start;
     for (uint32_t index = 0; index < shared->event_count; index += 1) {
-        if (shared->events[index].event.kind == kind) continue;
-        shared->events[kept_count] = shared->events[index];
+        QueuedEvent queued = shared->events[index];
+        if (queued.event.kind == kind) continue;
+        if (queued.text_offset != text_end && queued.event.text.size > 0) {
+            memmove(shared->queue_text + text_end, shared->queue_text + queued.text_offset, queued.event.text.size);
+            queued.text_offset = text_end;
+        }
+        text_end += queued.event.text.size;
+        shared->events[kept_count] = queued;
         kept_count += 1;
     }
     shared->event_count = kept_count;
+    shared->queue_text_end = text_end;
+    // Now, or a newer event of their kind could be queued ahead of them.
+    queue_admit_held_events();
 }
 
 static uint8_t *watch_text(uint32_t watch_id) {
@@ -266,12 +287,7 @@ static uint32_t queue_deliver(PlatformEvent *events, uint32_t event_capacity) {
         }
     }
 
-    for (uint32_t index = 0; index < PLATFORM_OVERFLOW_EVENT_COUNT; index += 1) {
-        if (!shared->has_overflow_events[index] || shared->event_count == PLATFORM_EVENT_LIMIT) continue;
-        shared->events[shared->event_count] = {shared->overflow_events[index], 0};
-        shared->event_count += 1;
-        shared->has_overflow_events[index] = false;
-    }
+    queue_admit_held_events();
     // Only events without text can have entered just now, and only behind everything else.
     while (remaining_count == 0 && shared->event_count > 0 && delivered_count < event_capacity) {
         events[delivered_count] = shared->events[0].event;

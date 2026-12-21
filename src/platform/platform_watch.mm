@@ -61,6 +61,26 @@ static void watch_stream_receive(ConstFSEventStreamRef, void *info, size_t event
 static void watch_queue_reach(void *) {
 }
 
+// Ends the stream of a watch and frees its id. The system allows only a stream that was started
+// to be stopped.
+static void watch_stream_remove(uint32_t watch_id, bool is_started) {
+    PlatformShared *shared = &platform_shared;
+    FSEventStreamRef stream = watch_streams[watch_id].stream;
+    if (is_started) FSEventStreamStop(stream);
+    FSEventStreamInvalidate(stream);
+    // A callback that was already on the queue finishes before this returns, and none follows.
+    dispatch_sync_f(watch_queue, nullptr, watch_queue_reach);
+    FSEventStreamRelease(stream);
+    watch_streams[watch_id].stream = nullptr;
+    watch_streams[watch_id].root_size = 0;
+
+    pthread_mutex_lock(&shared->mutex);
+    Watch *watch = &shared->watches[watch_id];
+    shared->pending_change_count -= watch->change_count - watch->delivered_change_count;
+    *watch = {};
+    pthread_mutex_unlock(&shared->mutex);
+}
+
 uint32_t platform_watch_directory(String path) {
     PlatformShared *shared = &platform_shared;
     path = path_without_trailing_separators(path);
@@ -94,29 +114,15 @@ uint32_t platform_watch_directory(String path) {
     pthread_mutex_unlock(&shared->mutex);
     watch_stream->stream = stream;
     if (!FSEventStreamStart(stream)) {
-        platform_unwatch_directory(watch_id);
+        watch_stream_remove(watch_id, false);
         return INVALID_INDEX;
     }
     return watch_id;
 }
 
 void platform_unwatch_directory(uint32_t watch_id) {
-    PlatformShared *shared = &platform_shared;
     if (watch_id >= PLATFORM_WATCH_LIMIT || watch_streams[watch_id].stream == nullptr) return;
-    FSEventStreamRef stream = watch_streams[watch_id].stream;
-    FSEventStreamStop(stream);
-    FSEventStreamInvalidate(stream);
-    // A callback that was already on the queue finishes before this returns, and none follows.
-    dispatch_sync_f(watch_queue, nullptr, watch_queue_reach);
-    FSEventStreamRelease(stream);
-    watch_streams[watch_id].stream = nullptr;
-    watch_streams[watch_id].root_size = 0;
-
-    pthread_mutex_lock(&shared->mutex);
-    Watch *watch = &shared->watches[watch_id];
-    shared->pending_change_count -= watch->change_count - watch->delivered_change_count;
-    *watch = {};
-    pthread_mutex_unlock(&shared->mutex);
+    watch_stream_remove(watch_id, true);
 }
 
 void platform_watches_destroy() {

@@ -172,7 +172,7 @@ struct PlatformEvent {
 };
 
 struct PlatformOptions {
-    String window_title;
+    String window_title;   // cut like the title of platform_set_window_title
     // No window, no input and no system loop: every function is called from one thread and
     // platform_run_system_loop is not called. Frames are rendered into an offscreen texture of the
     // given size and platform_render returns when the frame is complete. The clipboard is a
@@ -267,9 +267,10 @@ enum struct ClipboardResult : uint8_t {
 };
 
 // `text` is arbitrary bytes. Other applications receive it as UTF-8 in which every byte that is
-// not part of valid UTF-8 is replaced by U+FFFD. Anything but Ok leaves the clipboard unchanged,
-// and the caller must not delete what it meant to cut. Both functions cost O(text.size) and wait
-// for the first thread, which copies the text.
+// not part of valid UTF-8 is replaced by U+FFFD. TooLarge leaves the clipboard unchanged; Failed
+// leaves it unchanged or, when the system refused the text only after it had made room for it,
+// empty. After anything but Ok the caller must not delete what it meant to cut. Both functions
+// cost O(text.size) and wait for the first thread, which copies the text.
 ClipboardResult platform_write_clipboard_text(String text);
 // For as long as the clipboard still holds what cx put there, exactly those bytes (they travel in
 // a second clipboard type that only cx reads). Otherwise the text of the clipboard as valid UTF-8,

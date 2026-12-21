@@ -35,6 +35,8 @@ static NSString *const CLIPBOARD_BYTES_TYPE = @"dev.cx-editor.cx.clipboard-bytes
 @end
 
 static PlatformApplicationDelegate *application_delegate;
+// AppKit finishes launching once in a process, however often a platform is created in it.
+static bool has_application_launched;
 static CFRunLoopSourceRef request_source;
 static NSPasteboard *clipboard_pasteboard;
 // The change count of the pasteboard after cx wrote to it last; -1 when it never did.
@@ -295,6 +297,7 @@ void platform_window_request_changes() {
     PlatformShared *shared = &platform_shared;
     // Once more, in case AppKit installed its own handler while it finished launching.
     [self installQuitEventHandler];
+    has_application_launched = true;
     pthread_mutex_lock(&shared->mutex);
     shared->is_launched = true;
     pthread_cond_broadcast(&shared->condition);
@@ -387,7 +390,7 @@ static void shared_reset(bool is_headless) {
     pthread_mutex_lock(&shared->mutex);
     shared->is_created = true;
     shared->is_headless = is_headless;
-    shared->is_launched = is_headless;
+    shared->is_launched = is_headless || has_application_launched;
     shared->is_first_thread_available = !is_headless;
     shared->window_state = {};
     shared->drawable_width = 0;
@@ -446,6 +449,7 @@ bool platform_create(const PlatformOptions *options) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         application_delegate = [PlatformApplicationDelegate new];
         NSApp.delegate = application_delegate;
+        if (has_application_launched) [application_delegate installQuitEventHandler];
         menu_bar_create();
         CFRunLoopSourceContext context = {};
         context.perform = first_thread_requests_run;
@@ -455,7 +459,13 @@ bool platform_create(const PlatformOptions *options) {
         clipboard_change_count = -1;
         platform_queue_create();
         shared_reset(false);
-        void *metal_layer = platform_window_create(options->window_title);
+        String title = options->window_title;
+        title.size = platform_text_cut_size(title, PLATFORM_TITLE_SIZE_LIMIT);
+        pthread_mutex_lock(&shared->mutex);
+        if (title.size > 0) memcpy(shared->title, title.data, title.size);
+        shared->title_size = title.size;
+        pthread_mutex_unlock(&shared->mutex);
+        void *metal_layer = platform_window_create(title);
         if (metal_layer == nullptr || !platform_renderer_create(options, metal_layer)) {
             platform_destroy();
             return false;
@@ -479,6 +489,8 @@ void platform_destroy() {
             if (is_clipboard_private) [clipboard_pasteboard releaseGlobally];
             is_clipboard_private = false;
             clipboard_pasteboard = nil;
+            // The handler is the delegate, which is let go here.
+            [[NSAppleEventManager sharedAppleEventManager] removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEQuitApplication];
             NSApp.delegate = nil;
             application_delegate = nil;
         }
@@ -605,6 +617,13 @@ bool platform_choose_save_path(String suggested_directory, String suggested_name
 }
 
 void platform_end_text_composition() {
+    PlatformShared *shared = &platform_shared;
+    if (shared->is_created && shared->is_headless) {
+        pthread_mutex_lock(&shared->mutex);
+        platform_queue_remove_kind(PlatformEventKind::TextComposition);
+        pthread_mutex_unlock(&shared->mutex);
+        return;
+    }
     FirstThreadRequest request = {};
     request.kind = FirstThreadRequestKind::EndTextComposition;
     platform_first_thread_request(&request, true);

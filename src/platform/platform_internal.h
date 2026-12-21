@@ -94,9 +94,8 @@ struct PlatformShared {
     QueuedEvent *events;
     uint32_t event_count;
     // The text of the queued events lies in queue_text[queue_text_start, queue_text_end) in their
-    // order, at most PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes; below queue_text_start lies text that was
-    // delivered and is still read. The text of an event that was removed counts until what
-    // surrounds it is delivered.
+    // order and without gaps, at most PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes; below queue_text_start
+    // lies text that was delivered and is still read.
     uint8_t *queue_text;           // PLATFORM_QUEUE_TEXT_SIZE
     uint64_t queue_text_start;
     uint64_t queue_text_end;
@@ -106,7 +105,8 @@ struct PlatformShared {
     uint8_t *watch_delivered_text; // PLATFORM_WATCH_DELIVERED_TEXT_SIZE; the directories of the last call
     uint64_t watch_delivered_text_size;
     // WindowResize, WindowFocus and QuitRequest are never lost: one that finds the queue full and
-    // none of its kind in it waits here and enters the queue when the next call makes room.
+    // none of its kind in it waits here and enters the queue as soon as there is room, so one waits
+    // only while the queue is full.
     PlatformEvent overflow_events[PLATFORM_OVERFLOW_EVENT_COUNT];
     bool has_overflow_events[PLATFORM_OVERFLOW_EVENT_COUNT];
 
@@ -167,7 +167,9 @@ void platform_queue_destroy();
 // Queues an event under the rules of platform_wait_events and wakes the main loop thread. `text`
 // is copied. False when the event was dropped. Takes the mutex.
 bool platform_queue_push(const PlatformEvent *event, String text);
-// Removes every queued event of `kind`. The mutex must be held.
+// Removes every queued event of `kind`; events that waited for room enter the queue. The mutex
+// must be held. O(queued events), and the queued text behind the first removed event that has text
+// is moved.
 void platform_queue_remove_kind(PlatformEventKind kind);
 // Notes that the directory `relative_path` of a watch changed. The mutex must be held; the caller
 // signals `condition` afterwards. O(PLATFORM_WATCH_CHANGE_LIMIT).
@@ -210,9 +212,6 @@ void platform_renderer_present_pending();
 
 // platform_watch.mm
 void platform_watches_destroy();
-
-// The time platform_render last spent from its call until the frame was committed to the GPU.
-extern uint64_t platform_renderer_encode_nanoseconds;
 
 // platform.mm
 // Hands a request to the first thread and wakes its run loop. Waits for room when

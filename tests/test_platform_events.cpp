@@ -1,6 +1,9 @@
+#include <Carbon/Carbon.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -1243,6 +1246,70 @@ static void test_watch_limit() {
     arena_rewind(&arena, arena_mark);
 }
 
+// Watches are removed while the system is delivering their changes, and their ids go at once to
+// watches of a directory in which nothing changes: whatever arrives then was meant for a watch
+// that no longer exists.
+static void test_watch_reuse() {
+    uint64_t arena_mark = arena.used_size;
+    platform_begin();
+    String busy_root = test_directory_create(&arena);
+    String quiet_root = test_directory_create(&arena);
+    constexpr uint32_t WATCH_COUNT = 24;
+    constexpr uint32_t ROUND_COUNT = 3;
+    uint32_t stale_count = 0;
+    uint32_t reported_count = 0;
+    bool is_id_reused = true;
+    for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
+        uint64_t round_mark = arena.used_size;
+        uint32_t watch_ids[WATCH_COUNT];
+        for (uint32_t index = 0; index < WATCH_COUNT; index += 1) {
+            watch_ids[index] = platform_watch_directory(busy_root);
+            CHECK(watch_ids[index] != INVALID_INDEX);
+        }
+        // Changes all the while. The system groups them over a quarter of a second, so the removals
+        // below begin when the first reports are due, a little later in every round.
+        uint64_t start = time_now_nanoseconds();
+        uint32_t file_index = 0;
+        while (seconds_since(start) < 0.22 + 0.02 * round) {
+            file_write(busy_root, file_index % 2 == 0 ? "even" : "odd", "x");
+            file_index += 1;
+            sleep_nanoseconds(1000000);
+        }
+        for (uint32_t index = 0; index < WATCH_COUNT; index += 1) {
+            file_write(busy_root, "even", "y");
+            platform_unwatch_directory(watch_ids[index]);
+            uint32_t watch_id = platform_watch_directory(quiet_root);
+            is_id_reused = is_id_reused && watch_id == watch_ids[index];
+        }
+        // What the removed watches had collected went with them, and nothing changes below the new ones.
+        uint64_t wait_start = time_now_nanoseconds();
+        while (seconds_since(wait_start) < 0.35) {
+            uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.05);
+            for (uint32_t index = 0; index < event_count; index += 1) {
+                if (events[index].kind != PlatformEventKind::DirectoryChange) continue;
+                stale_count += 1;
+                if (stale_count <= 8) watch_event_print(&events[index]);
+            }
+        }
+        for (uint32_t index = 0; index < WATCH_COUNT; index += 1) platform_unwatch_directory(watch_ids[index]);
+        arena_rewind(&arena, round_mark);
+    }
+    // The same without the removals shows that the changes above were being reported.
+    uint32_t watch_id = platform_watch_directory(busy_root);
+    uint64_t start = time_now_nanoseconds();
+    while (reported_count == 0 && seconds_since(start) < PATIENCE_SECONDS) {
+        file_write(busy_root, "even", "z");
+        reported_count += watch_event_count(watch_id, 0.1);
+    }
+    CHECK(reported_count > 0);
+    CHECK(is_id_reused);
+    CHECK(stale_count == 0);
+    platform_destroy();
+    test_directory_remove(busy_root);
+    test_directory_remove(quiet_root);
+    arena_rewind(&arena, arena_mark);
+}
+
 // Virtual key codes of the system (kVK_... in HIToolbox/Events.h).
 constexpr uint16_t KEY_CODE_A = 0x00;
 constexpr uint16_t KEY_CODE_S = 0x01;
@@ -1402,6 +1469,128 @@ static void test_key_names() {
     uint8_t named_modifiers = 0;
     CHECK(!platform_test_name_key(string_literal("com.apple.keylayout.NoSuchLayout"), KEY_CODE_A, 0, &key, &named_modifiers));
     CHECK(!platform_test_name_key(string_literal("\xFF\xFE"), KEY_CODE_A, 0, &key, &named_modifiers));
+}
+
+// The rules of KeyPress written anew, on what the layout itself says: every key of several layouts,
+// with and without Shift.
+static const char *const KEY_CHARACTERS = "-=+[]\\;',./`";
+static const Key CHARACTER_KEYS[] = {Key::Minus,     Key::Equal, Key::Plus,  Key::LeftBracket, Key::RightBracket, Key::Backslash,
+                                     Key::Semicolon, Key::Quote, Key::Comma, Key::Period,      Key::Slash,        Key::Grave};
+
+static Key key_of_character(uint16_t character, bool *is_letter) {
+    *is_letter = false;
+    if (character >= 'A' && character <= 'Z') character = (uint16_t)(character - 'A' + 'a');
+    if (character >= 'a' && character <= 'z') {
+        *is_letter = true;
+        return (Key)((uint32_t)Key::A + character - 'a');
+    }
+    if (character >= '0' && character <= '9') return (Key)((uint32_t)Key::Digit0 + character - '0');
+    for (uint32_t index = 0; KEY_CHARACTERS[index] != 0; index += 1) {
+        if (character == (uint16_t)KEY_CHARACTERS[index]) return CHARACTER_KEYS[index];
+    }
+    return Key::None;
+}
+
+// The one character a key produces with the given modifiers of the system; a dead key gives what
+// it leaves when a space follows it. 0 when there is none or more than one.
+static uint16_t layout_key_character(const UCKeyboardLayout *layout, uint16_t key_code, uint32_t system_modifiers) {
+    UInt32 dead_key_state = 0;
+    UniChar characters[8] = {};
+    UniCharCount character_count = 0;
+    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, (system_modifiers >> 8) & 0xFF, LMGetKbdType(), 0, &dead_key_state, 8,
+                                     &character_count, characters);
+    if (status == noErr && dead_key_state != 0) {
+        status = UCKeyTranslate(layout, kVK_Space, kUCKeyActionDown, 0, LMGetKbdType(), 0, &dead_key_state, 8, &character_count, characters);
+    }
+    return status == noErr && character_count == 1 ? characters[0] : 0;
+}
+
+struct KeyPlace {
+    uint16_t key_code;
+    Key key;
+};
+
+static Key key_name_by_rules(const UCKeyboardLayout *layout, uint16_t key_code, uint8_t *modifiers) {
+    static const KeyPlace KEYS_WITHOUT_CHARACTER[] = {
+        {kVK_Return, Key::Return}, {kVK_ANSI_KeypadEnter, Key::Return}, {kVK_Tab, Key::Tab},       {kVK_Space, Key::Space},
+        {kVK_Delete, Key::Backspace}, {kVK_ForwardDelete, Key::Delete}, {kVK_Escape, Key::Escape}, {kVK_LeftArrow, Key::Left},
+        {kVK_RightArrow, Key::Right}, {kVK_UpArrow, Key::Up},           {kVK_DownArrow, Key::Down}, {kVK_Home, Key::Home},
+        {kVK_End, Key::End},       {kVK_PageUp, Key::PageUp},           {kVK_PageDown, Key::PageDown}, {kVK_F1, Key::F1},
+        {kVK_F2, Key::F2},         {kVK_F3, Key::F3},                   {kVK_F4, Key::F4},         {kVK_F5, Key::F5},
+        {kVK_F6, Key::F6},         {kVK_F7, Key::F7},                   {kVK_F8, Key::F8},         {kVK_F9, Key::F9},
+        {kVK_F10, Key::F10},       {kVK_F11, Key::F11},                 {kVK_F12, Key::F12}};
+    static const KeyPlace ANSI_PLACES[] = {
+        {kVK_ANSI_A, Key::A},           {kVK_ANSI_B, Key::B},      {kVK_ANSI_C, Key::C},      {kVK_ANSI_D, Key::D},
+        {kVK_ANSI_E, Key::E},           {kVK_ANSI_F, Key::F},      {kVK_ANSI_G, Key::G},      {kVK_ANSI_H, Key::H},
+        {kVK_ANSI_I, Key::I},           {kVK_ANSI_J, Key::J},      {kVK_ANSI_K, Key::K},      {kVK_ANSI_L, Key::L},
+        {kVK_ANSI_M, Key::M},           {kVK_ANSI_N, Key::N},      {kVK_ANSI_O, Key::O},      {kVK_ANSI_P, Key::P},
+        {kVK_ANSI_Q, Key::Q},           {kVK_ANSI_R, Key::R},      {kVK_ANSI_S, Key::S},      {kVK_ANSI_T, Key::T},
+        {kVK_ANSI_U, Key::U},           {kVK_ANSI_V, Key::V},      {kVK_ANSI_W, Key::W},      {kVK_ANSI_X, Key::X},
+        {kVK_ANSI_Y, Key::Y},           {kVK_ANSI_Z, Key::Z},      {kVK_ANSI_0, Key::Digit0}, {kVK_ANSI_1, Key::Digit1},
+        {kVK_ANSI_2, Key::Digit2},      {kVK_ANSI_3, Key::Digit3}, {kVK_ANSI_4, Key::Digit4}, {kVK_ANSI_5, Key::Digit5},
+        {kVK_ANSI_6, Key::Digit6},      {kVK_ANSI_7, Key::Digit7}, {kVK_ANSI_8, Key::Digit8}, {kVK_ANSI_9, Key::Digit9},
+        {kVK_ANSI_Minus, Key::Minus},   {kVK_ANSI_Equal, Key::Equal},         {kVK_ANSI_LeftBracket, Key::LeftBracket},
+        {kVK_ANSI_RightBracket, Key::RightBracket}, {kVK_ANSI_Backslash, Key::Backslash}, {kVK_ANSI_Semicolon, Key::Semicolon},
+        {kVK_ANSI_Quote, Key::Quote},   {kVK_ANSI_Comma, Key::Comma},         {kVK_ANSI_Period, Key::Period},
+        {kVK_ANSI_Slash, Key::Slash},   {kVK_ANSI_Grave, Key::Grave}};
+    for (const KeyPlace &place : KEYS_WITHOUT_CHARACTER) {
+        if (place.key_code == key_code) return place.key;
+    }
+    bool is_letter = false;
+    if ((*modifiers & MODIFIER_SHIFT) != 0) {
+        Key key = key_of_character(layout_key_character(layout, key_code, shiftKey), &is_letter);
+        if (key != Key::None && !is_letter) {
+            *modifiers = (uint8_t)(*modifiers & ~MODIFIER_SHIFT);
+            return key;
+        }
+    }
+    Key key = key_of_character(layout_key_character(layout, key_code, cmdKey), &is_letter);
+    if (key != Key::None) return key;
+    for (const KeyPlace &place : ANSI_PLACES) {
+        if (place.key_code == key_code) return place.key;
+    }
+    return Key::None;
+}
+
+static void test_key_names_by_rules() {
+    const char *layouts[] = {"com.apple.keylayout.US",    "com.apple.keylayout.German", "com.apple.keylayout.French", "com.apple.keylayout.Russian",
+                             "com.apple.keylayout.Greek", "com.apple.keylayout.Dvorak", "com.apple.keylayout.Turkish", "com.apple.keylayout.Hebrew"};
+    uint8_t modifier_sets[] = {0, MODIFIER_SHIFT, MODIFIER_SHIFT | MODIFIER_COMMAND};
+    uint32_t layout_count = 0;
+    uint32_t wrong_count = 0;
+    for (const char *layout_name : layouts) {
+        CFStringRef identifier = CFStringCreateWithCString(nullptr, layout_name, kCFStringEncodingUTF8);
+        CFStringRef property = kTISPropertyInputSourceID;
+        CFDictionaryRef filter = CFDictionaryCreate(nullptr, (const void **)&property, (const void **)&identifier, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
+        CFArrayRef sources = TISCreateInputSourceList(filter, true);
+        CFDataRef layout_data = nullptr;
+        if (sources != nullptr && CFArrayGetCount(sources) > 0) {
+            layout_data = (CFDataRef)TISGetInputSourceProperty((TISInputSourceRef)CFArrayGetValueAtIndex(sources, 0), kTISPropertyUnicodeKeyLayoutData);
+        }
+        if (layout_data != nullptr) {
+            layout_count += 1;
+            const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data);
+            for (uint16_t key_code = 0; key_code < 128; key_code += 1) {
+                for (uint8_t modifiers : modifier_sets) {
+                    Key key = Key::None;
+                    uint8_t named_modifiers = 0xFF;
+                    uint8_t expected_modifiers = modifiers;
+                    Key expected_key = key_name_by_rules(layout, key_code, &expected_modifiers);
+                    bool is_named = platform_test_name_key(string_from_c_string(layout_name), key_code, modifiers, &key, &named_modifiers);
+                    if (is_named && key == expected_key && named_modifiers == expected_modifiers) continue;
+                    wrong_count += 1;
+                    if (wrong_count > 8) continue;
+                    printf("test_key_names_by_rules: %s key code 0x%02X modifiers %u is key %u modifiers %u, by the rules key %u modifiers %u\n", layout_name,
+                           key_code, modifiers, (uint32_t)key, named_modifiers, (uint32_t)expected_key, expected_modifiers);
+                }
+            }
+        }
+        if (sources != nullptr) CFRelease(sources);
+        CFRelease(filter);
+        CFRelease(identifier);
+    }
+    CHECK(layout_count >= 1 && wrong_count == 0);
 }
 
 static const char *const EVENT_KIND_NAMES[] = {"None",        "KeyPress",     "TextInput", "TextComposition", "PointerPress",
@@ -1950,6 +2139,166 @@ static void *window_loop_run(void *) {
     return nullptr;
 }
 
+// Whether the system lists a window of this process with the title `title`, on the screen or not.
+static bool window_has_title(String title) {
+    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+    if (windows == nullptr) return false;
+    bool is_found = false;
+    for (CFIndex index = 0; index < CFArrayGetCount(windows) && !is_found; index += 1) {
+        CFDictionaryRef window = (CFDictionaryRef)CFArrayGetValueAtIndex(windows, index);
+        CFNumberRef owner = (CFNumberRef)CFDictionaryGetValue(window, kCGWindowOwnerPID);
+        CFStringRef name = (CFStringRef)CFDictionaryGetValue(window, kCGWindowName);
+        int32_t process_id = 0;
+        if (owner == nullptr || name == nullptr || !CFNumberGetValue(owner, kCFNumberSInt32Type, &process_id) || process_id != getpid()) continue;
+        uint8_t bytes[4 * PLATFORM_TITLE_SIZE_LIMIT];
+        CFIndex size = 0;
+        CFIndex length = CFStringGetLength(name);
+        if (CFStringGetBytes(name, CFRangeMake(0, length), kCFStringEncodingUTF8, 0, false, bytes, sizeof(bytes), &size) != length) continue;
+        is_found = string_equals(title, {bytes, (uint64_t)size});
+    }
+    CFRelease(windows);
+    return is_found;
+}
+
+// A title reaches the window on the first thread some time after the call that set it.
+static bool window_title_becomes(String title, bool should_exist) {
+    uint64_t start = time_now_nanoseconds();
+    while (window_has_title(title) != should_exist && seconds_since(start) < PATIENCE_SECONDS) sleep_nanoseconds(5000000);
+    return window_has_title(title) == should_exist;
+}
+
+static uint32_t thread_count_named(const char *name) {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t thread_count = 0;
+    if (task_threads(mach_task_self(), &threads, &thread_count) != KERN_SUCCESS) return UINT32_MAX;
+    uint32_t named_count = 0;
+    for (mach_msg_type_number_t index = 0; index < thread_count; index += 1) {
+        char thread_name[64] = "";
+        pthread_t thread = pthread_from_mach_thread_np(threads[index]);
+        if (thread != nullptr && pthread_getname_np(thread, thread_name, sizeof(thread_name)) == 0 && strcmp(thread_name, name) == 0) named_count += 1;
+        mach_port_deallocate(mach_task_self(), threads[index]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, thread_count * sizeof(thread_act_t));
+    return named_count;
+}
+
+static uint64_t memory_footprint_size() {
+    task_vm_info_data_t info = {};
+    mach_msg_type_number_t info_count = TASK_VM_INFO_COUNT;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &info_count) == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+
+static uint32_t descriptor_count() {
+    uint32_t count = 0;
+    int32_t descriptor_limit = getdtablesize();
+    for (int32_t descriptor = 0; descriptor < descriptor_limit; descriptor += 1) {
+        if (fcntl(descriptor, F_GETFD) != -1) count += 1;
+    }
+    return count;
+}
+
+static std::atomic<bool> has_second_window_events;
+
+// Ends the test when the second platform never delivers its first events, which no timeout of
+// platform_wait_events would end.
+static void *window_second_watchdog_run(void *) {
+    uint64_t start = time_now_nanoseconds();
+    while (!has_second_window_events.load() && seconds_since(start) < PATIENCE_SECONDS) sleep_nanoseconds(10000000);
+    if (has_second_window_events.load()) return nullptr;
+    printf("window check: NOT reached: the first events of a second platform in the same process\n");
+    fflush(stdout);
+    _exit(1);
+}
+
+// The main loop of a second platform with a window in the same process. It draws nothing, so its
+// window never comes to the screen.
+static void *window_second_loop_run(void *) {
+    pthread_setname_np("cx main loop");
+    uint64_t start = time_now_nanoseconds();
+    printf("window check: a second platform in the same process\n");
+    // AppKit finished launching during the first platform and does not say so again.
+    uint32_t event_count = window_collect_events(start, -1.0);
+    has_second_window_events.store(true);
+    WindowState state = platform_window_state();
+    CHECK(event_count >= 1 && events[0].kind == PlatformEventKind::WindowResize);
+    CHECK(events[0].width == state.width && events[0].height == state.height && state.width > 0 && state.height > 0);
+    CHECK(thread_count_named("cx drawable") == 1);
+
+    // The title the platform was created with is the one a later title is compared with.
+    uint8_t long_title_bytes[2 * PLATFORM_TITLE_SIZE_LIMIT];
+    for (uint64_t index = 0; index < sizeof(long_title_bytes); index += 1) long_title_bytes[index] = (uint8_t)"\xE4\xBD\xA0"[index % 3];
+    String long_title = {long_title_bytes, sizeof(long_title_bytes)};
+    String first_title = string_literal("cx platform test, second");
+    CHECK(window_has_title(first_title));
+    platform_set_window_title({});
+    bool is_title_replaced = window_title_becomes(first_title, false);
+    CHECK(is_title_replaced);
+    printf("  %s: an empty title replaces the one the platform was created with\n", is_title_replaced ? "reached" : "NOT reached");
+    platform_set_window_title(long_title);
+    // 1024 bytes hold 341 code points of three bytes and one byte of the next, which is left out.
+    bool is_title_cut = window_title_becomes({long_title.data, 1023}, true);
+    CHECK(is_title_cut);
+    printf("  %s: a title of 2048 bytes is cut to 1023, between code points\n", is_title_cut ? "reached" : "NOT reached");
+    platform_set_window_title(string_literal("b\xFFye"));
+    bool is_title_sanitized = window_title_becomes(string_literal("b\xEF\xBF\xBDye"), true);
+    CHECK(is_title_sanitized);
+    printf("  %s: a byte of a title that is not UTF-8 is shown as U+FFFD\n", is_title_sanitized ? "reached" : "NOT reached");
+
+    // The quit Apple event finds the handler of this platform, not the one of the first.
+    seen_event_search_start = seen_event_count;
+    window_send_kind(PlatformTestInputKind::QuitEvent);
+    const PlatformEvent *quit_request = nullptr;
+    uint64_t wait_start = time_now_nanoseconds();
+    while (quit_request == nullptr && seconds_since(wait_start) < PATIENCE_SECONDS) {
+        window_collect_events(start, 0.05);
+        for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
+            if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
+        }
+    }
+    CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest of the second platform") != nullptr);
+    platform_answer_quit_request(false);
+    platform_stop_system_loop();
+    return nullptr;
+}
+
+// What the main loop of a platform does before it stops the system loop. Only Draw brings a window
+// to the screen; behind its last frame the drawable thread has been asked for the next drawable,
+// which is how the platform is then destroyed.
+enum struct BriefLoopKind : uint8_t {
+    Stop,
+    Draw,
+    Rest,   // for a second
+};
+
+static std::atomic<uint64_t> brief_drawn_frame_count;
+
+static void *window_brief_loop_run(void *argument) {
+    BriefLoopKind kind = *(const BriefLoopKind *)argument;
+    uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, -1.0);
+    CHECK(event_count >= 1 && events[0].kind == PlatformEventKind::WindowResize);
+    if (kind == BriefLoopKind::Draw) {
+        WindowState state = platform_window_state();
+        window_send_kind(PlatformTestInputKind::VisibilityAssume);
+        DrawList list = {};
+        list.instances = array_create<DrawInstance>(16);
+        list.batches = array_create<DrawBatch>(16);
+        list.width = (float)state.width;
+        list.height = (float)state.height;
+        DrawBatch *batch = array_append(&list.batches);
+        batch->clip = {0, 0, (float)state.width, (float)state.height};
+        *array_append(&list.instances) = {40, 40, (float)state.width - 80, (float)state.height - 80, 0, 0, {38, 139, 210, 255}, DrawKind::Rectangle};
+        batch->instance_count = 1;
+        uint64_t drawn_frame_count = platform_test_drawn_frame_count();
+        for (uint32_t frame = 0; frame < 6; frame += 1) platform_render(&list, nullptr, {30, 30, 40, 255});
+        brief_drawn_frame_count.fetch_add(platform_test_drawn_frame_count() - drawn_frame_count);
+        array_destroy(&list.instances);
+        array_destroy(&list.batches);
+    }
+    if (kind == BriefLoopKind::Rest) sleep_nanoseconds(1000000000);
+    platform_stop_system_loop();
+    return nullptr;
+}
+
 // A real window: the first thread sits in the system loop while a second one runs the main loop
 // for three seconds, draws every frame and is fed input.
 static void test_window() {
@@ -1959,6 +2308,7 @@ static void test_window() {
     PlatformOptions options = {};
     options.window_title = string_literal("cx platform test");
     uint64_t start = time_now_nanoseconds();
+    uint64_t footprint_start = memory_footprint_size();
     CHECK(platform_create(&options));
     printf("window check: platform_create with a window took %.1f ms\n", seconds_since(start) * 1.0e3);
     pthread_t thread;
@@ -1967,7 +2317,57 @@ static void test_window() {
     printf("window check: the system loop returned after %.2f s\n", seconds_since(start));
     pthread_join(thread, nullptr);
     platform_destroy();
-    printf("window check: destroyed after %.2f s\n", seconds_since(start));
+    printf("window check: destroyed after %.2f s; memory footprint %.1f MB before platform_create, %.1f MB now\n", seconds_since(start),
+           (double)footprint_start / 1048576.0, (double)memory_footprint_size() / 1048576.0);
+    CHECK(thread_count_named("cx drawable") == 0);
+
+    options.window_title = string_literal("cx platform test, second");
+    CHECK(platform_create(&options));
+    pthread_t watchdog;
+    CHECK(pthread_create(&watchdog, nullptr, window_second_watchdog_run, nullptr) == 0);
+    CHECK(pthread_create(&thread, nullptr, window_second_loop_run, nullptr) == 0);
+    platform_run_system_loop();
+    pthread_join(thread, nullptr);
+    pthread_join(watchdog, nullptr);
+    platform_destroy();
+    CHECK(thread_count_named("cx drawable") == 0);
+    printf("window check: the second platform is destroyed after %.2f s\n", seconds_since(start));
+
+    // More of them: what one leaves behind adds up. Most never draw and so never come to the
+    // screen; two are destroyed right behind a frame.
+    constexpr uint32_t BRIEF_PLATFORM_COUNT = 8;
+    uint64_t footprint_before = memory_footprint_size();
+    uint32_t descriptor_count_before = descriptor_count();
+    double longest_destroy_seconds = 0.0;
+    for (uint32_t index = 0; index <= BRIEF_PLATFORM_COUNT; index += 1) {
+        // The system lets the drawables of a closed window go some time later, while the first
+        // thread's run loop runs: the last platform gives it that time.
+        BriefLoopKind kind = index == BRIEF_PLATFORM_COUNT ? BriefLoopKind::Rest : (index % 4 == 3 ? BriefLoopKind::Draw : BriefLoopKind::Stop);
+        if (kind == BriefLoopKind::Rest) {
+            printf("window check: %u more platforms with a window, two of which drew %llu frames: memory footprint %.1f MB -> %.1f MB right "
+                   "behind the last platform_destroy, the longest of which took %.1f ms\n",
+                   BRIEF_PLATFORM_COUNT, (unsigned long long)brief_drawn_frame_count.load(), (double)footprint_before / 1048576.0,
+                   (double)memory_footprint_size() / 1048576.0, longest_destroy_seconds * 1.0e3);
+        }
+        CHECK(platform_create(&options));
+        CHECK(pthread_create(&thread, nullptr, window_brief_loop_run, &kind) == 0);
+        platform_run_system_loop();
+        pthread_join(thread, nullptr);
+        uint64_t destroy_start = time_now_nanoseconds();
+        platform_destroy();
+        longest_destroy_seconds = maximum(longest_destroy_seconds, seconds_since(destroy_start));
+    }
+    uint64_t footprint_after = memory_footprint_size();
+    uint32_t descriptor_count_after = descriptor_count();
+    printf("window check: after one more platform whose system loop ran for a second: memory footprint %.1f MB, file descriptors %u -> %u, "
+           "%u drawable threads left, all destroyed after %.2f s\n",
+           (double)footprint_after / 1048576.0, descriptor_count_before, descriptor_count_after, thread_count_named("cx drawable"),
+           seconds_since(start));
+    CHECK(thread_count_named("cx drawable") == 0);
+    CHECK(brief_drawn_frame_count.load() >= 1);
+    // Less than one drawable of the window.
+    CHECK(footprint_after < footprint_before + (12ull << 20));
+    CHECK(descriptor_count_after < descriptor_count_before + BRIEF_PLATFORM_COUNT);
     arena_rewind(&arena, arena_mark);
 }
 
@@ -1984,10 +2384,12 @@ int main() {
     test_queue_partial_deliveries();
     test_clipboard();
     test_key_names();
+    test_key_names_by_rules();
     test_watch_change_rules();
     test_watch_changes();
     test_watch_root_changes();
     test_watch_limit();
+    test_watch_reuse();
     if (getenv("CX_TEST_WINDOW") != nullptr) test_window();
 
     arena_destroy(&arena);

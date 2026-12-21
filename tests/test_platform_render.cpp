@@ -111,7 +111,9 @@ static uint8_t byte_from_unit(double value) {
 
 static bool span_contains_pixel(float start, float size, uint32_t pixel) {
     double center = (double)pixel + 0.5;
-    return center >= (double)start && center < (double)start + (double)size;
+    // The end is "x + width as float adds them" (render/draw.h).
+    float end = start + size;
+    return center >= (double)start && center < (double)end;
 }
 
 // The pixels that two spans can both contain, generously: span_contains_pixel decides about each.
@@ -357,6 +359,10 @@ static void test_clip() {
     // The smallest clip that still holds a pixel center.
     list_add_batch({160.4f, 80.4f, 0.2f, 0.2f});
     list_add_rectangle(whole_frame, green);
+    // Edges that float adds to exactly a pixel center, 222.5 and 142.5, and exact arithmetic to
+    // just above it: the pixel with that center is outside.
+    list_add_batch({220.1f, 140.1f, 2.4f, 2.4f});
+    list_add_rectangle(whole_frame, green);
     // A batch without instances and one whose instances lie outside its clip.
     list_add_batch(whole_frame);
     list_add_batch({60, 100, 10, 10});
@@ -390,6 +396,9 @@ static void test_clip() {
     CHECK(pixel_equals(frame, FRAME_WIDTH, 161, 80, BACKGROUND));
     CHECK(pixel_equals(frame, FRAME_WIDTH, 160, 81, BACKGROUND));
     CHECK(pixel_equals(frame, FRAME_WIDTH, 159, 80, BACKGROUND));
+    CHECK(pixel_equals(frame, FRAME_WIDTH, 221, 141, green));
+    CHECK(pixel_equals(frame, FRAME_WIDTH, 222, 141, BACKGROUND));
+    CHECK(pixel_equals(frame, FRAME_WIDTH, 221, 142, BACKGROUND));
     CHECK(pixel_equals(frame, FRAME_WIDTH, 65, 105, BACKGROUND));
     CHECK(pixel_equals(frame, FRAME_WIDTH, 85, 105, BACKGROUND));
     CHECK(frames_difference(frame, reference_render(BACKGROUND, FRAME_WIDTH, FRAME_HEIGHT), FRAME_WIDTH, FRAME_HEIGHT) == 0);
