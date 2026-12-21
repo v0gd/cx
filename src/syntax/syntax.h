@@ -44,8 +44,24 @@ struct Token {
 // What a lexer remembers from one line to the next: that it is inside a block comment or a
 // multi-line string, which delimiter ends a raw string or here-document, and the nesting of
 // interpolations such as `${ }` in template literals. Plain data: two states are the same exactly
-// when their bytes are equal, and the all-zero state is "nothing open".
+// when their bytes are equal, and the all-zero state is "nothing open". The members are named for
+// their main use; what a lexer keeps in them is its own affair, and only that lexer reads it.
+//
+// A delimiter is remembered as its size and a 32-bit hash of its bytes, not as text. Other text of
+// the same size and hash, standing where the delimiter may stand, therefore ends the raw string or
+// here-document early and miscolors the lines up to its real end: about one candidate in four
+// billion does. Here-document delimiters of 255 bytes and more all count as 255 bytes long.
 constexpr uint32_t SYNTAX_CONTEXT_DEPTH_LIMIT = 8;
+// context_depth counts every open level up to this many; the levels above SYNTAX_CONTEXT_DEPTH_LIMIT
+// have no entry in contexts. A level that closes while more are counted than tracked is therefore
+// known to be an untracked one, and the tracked levels are still exact when nesting returns to
+// them. At this count the counting saturates: of more levels than that, the ends of the deepest
+// are taken for the ends of the levels below them.
+//
+// What an untracked level is cannot be remembered, so among them the lexers take the common case:
+// a JavaScript or TypeScript template literal that opens with every tracked level in use is one
+// string without `${ }` expressions, and in Bash the ')' behind a case pattern ends a level.
+constexpr uint32_t SYNTAX_CONTEXT_COUNT_LIMIT = 255;
 
 struct SyntaxState {
     uint8_t mode;
@@ -78,6 +94,8 @@ SyntaxState syntax_lex_line(Language language, SyntaxState state, String line, T
                             uint32_t *token_count);
 
 // Chooses by file name and extension, then by a "#!" first line; PlainText when nothing matches.
+// O(path.size); of first_line at most the first LANGUAGE_FIRST_LINE_SIZE_LIMIT bytes are looked at.
+constexpr uint64_t LANGUAGE_FIRST_LINE_SIZE_LIMIT = 256;
 Language language_detect(String path, String first_line);
 String language_name(Language language);
 // The marker that starts a line comment ("//", "#"), for the comment toggle; empty for PlainText.
@@ -85,6 +103,10 @@ String language_line_comment_prefix(Language language);
 
 // The state at the start of every line of a document, stored as runs of lines that share a state.
 // Memory is proportional to the number of multi-line constructs, not to the number of lines.
+// JavaScript and TypeScript are the exception: their state also says whether the line ended with a
+// value, which decides what a '/' at the start of the next line is, so a run starts wherever
+// consecutive lines differ in that. In code written without semicolons that is about every second
+// line, so such a document reaches SYNTAX_RUN_LIMIT at about half a million lines.
 //
 // The owner drives it from its loop, in steps it can stop at any time:
 //
