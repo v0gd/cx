@@ -53,6 +53,9 @@ ViewResult view_paste_text(View *view, Document *document, const ViewOptions *op
     view_follow_document(view, document);
     if (document->is_undo_unfinished || document->is_redo_unfinished) return ViewResult::Refused;
     if (text.size > DOCUMENT_ADDED_SIZE_LIMIT) return ViewResult::Refused;
+    // The converted text is at least half as large ("\r\n" to "\n"): a text that cannot fit is
+    // refused before a pass over it.
+    if (text.size / 2 > scratch->reserved_size - scratch->used_size) return ViewResult::Refused;
     String terminator = view_options_line_terminator(options);
     uint64_t selection_count = view->selections.count;
 
@@ -66,20 +69,25 @@ ViewResult view_paste_text(View *view, Document *document, const ViewOptions *op
         line_count = 0;
         uint64_t offset = 0;
         while (offset < text.size) {
-            const uint8_t *newline = (const uint8_t *)memchr(text.data + offset, '\n', text.size - offset);
-            uint64_t line_end_offset = newline != nullptr ? (uint64_t)(newline - text.data) : text.size;
-            uint64_t content_end_offset = line_end_offset;
-            if (newline != nullptr && content_end_offset > offset && text.data[content_end_offset - 1] == '\r') {
-                content_end_offset -= 1;
+            uint64_t content_end_offset = offset;
+            while (content_end_offset < text.size && text.data[content_end_offset] != '\n' &&
+                   text.data[content_end_offset] != '\r') {
+                content_end_offset += 1;
             }
+            uint64_t line_end_offset = content_end_offset;
+            if (line_end_offset < text.size) {
+                bool is_pair = text.data[line_end_offset] == '\r' && line_end_offset + 1 < text.size &&
+                               text.data[line_end_offset + 1] == '\n';
+                line_end_offset += is_pair ? 2 : 1;
+            }
+            bool has_terminator = line_end_offset > content_end_offset;
             if (pass == 1) {
                 memcpy(bytes + size, text.data + offset, content_end_offset - offset);
-                if (newline != nullptr)
-                    memcpy(bytes + size + (content_end_offset - offset), terminator.data, terminator.size);
+                if (has_terminator) memcpy(bytes + size + (content_end_offset - offset), terminator.data, terminator.size);
             }
-            size += content_end_offset - offset + (newline != nullptr ? terminator.size : 0);
+            size += content_end_offset - offset + (has_terminator ? terminator.size : 0);
             line_count += 1;
-            offset = newline != nullptr ? line_end_offset + 1 : text.size;
+            offset = line_end_offset;
         }
         if (pass == 0 && size > 0) {
             bytes = arena_allocate(scratch, size, 1);

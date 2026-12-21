@@ -78,8 +78,14 @@ uint32_t view_caret_cell(const Layout *layout, const Selection *selection, const
 // The cluster boundary of a row of the document nearest to the horizontal position `cell`.
 CaretPlace view_caret_place_at_cell(const Layout *layout, const Row *row, float cell);
 
+inline bool row_position_equals(RowPosition a, RowPosition b) {
+    return a.line == b.line && a.segment == b.segment && a.row == b.row && a.is_ghost == b.is_ghost;
+}
+
+// The movement commands. `moved_page_row_count` receives the rows a page command moved the carets
+// by, which is what the view then scrolls by, and 0 for any other command.
 ViewResult view_move_carets(View *view, const Document *document, const Layout *layout, ViewCommand command,
-                            bool should_extend_selection, uint32_t page_row_count);
+                            bool should_extend_selection, uint32_t page_row_count, uint32_t *moved_page_row_count);
 
 // A copy of the selections in view->scratch, and whether the selections or the main selection
 // index differ from such a copy in more than preferred cells.

@@ -130,10 +130,7 @@ void view_scroll_to_fraction(View *view, const Layout *layout, double scroll_fra
     row_iterator_set(&iterator, layout, layout_row_at_scroll_fraction(layout, scroll_fraction));
     view_set_top_row(view, layout, &iterator.row, 0.0f);
     view_limit_scroll(view, layout, &iterator, viewport_row_count);
-}
-
-static bool row_position_equals(RowPosition a, RowPosition b) {
-    return a.line == b.line && a.segment == b.segment && a.row == b.row && a.is_ghost == b.is_ghost;
+    if (layout->wrap_cell_count != 0) view->scroll.first_cell = 0.0f;
 }
 
 void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_row_count, uint32_t viewport_cell_count) {

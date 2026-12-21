@@ -1,4 +1,5 @@
 #include <cmath>
+#include <time.h>
 
 #include "test_view_model.h"
 
@@ -182,6 +183,7 @@ static void test_random_scrolling(Fixture *fixture, ScrollModel *model) {
                 model->position =
                     (double)model_row_index(&model->rows, layout_row_at_scroll_fraction(layout, scroll_fraction));
                 scroll_model_limit(model, viewport_row_count);
+                if (layout->wrap_cell_count != 0) model->first_cell = 0.0f;
             } else if (choice < 70) {
                 action = "scroll to caret";
                 uint64_t offset = random_below(&random_state, fixture->document.size + 1);
@@ -298,6 +300,9 @@ static void test_scrolling_in_huge_documents(Fixture *fixture) {
         for (uint64_t round = 0; round < scaled_count(4000); round += 1) {
             uint64_t choice = random_below(&random_state, 20);
             float row_delta = ((float)random_below(&random_state, 4096) - 2048.0f) / 64.0f;
+            // The slowest call is judged by the processor time of this thread: on a busy machine a
+            // call that waited for a processor is not a slow call.
+            uint64_t thread_start_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
             uint64_t start_nanoseconds = time_now_nanoseconds();
             if (choice == 0) {
                 view_scroll_to_fraction(&view, &layout, (double)random_below(&random_state, 1001) / 1000.0, 50);
@@ -312,11 +317,12 @@ static void test_scrolling_in_huge_documents(Fixture *fixture) {
                 view_scroll_by(&view, &layout, choice == 3 ? row_delta * 200.0f : row_delta, 0.0f, 50, 120);
             }
             uint64_t nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+            uint64_t thread_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start_nanoseconds;
             if (choice > 2) {
                 total_nanoseconds += nanoseconds;
                 call_count += 1;
             }
-            slowest_nanoseconds = maximum(slowest_nanoseconds, nanoseconds);
+            slowest_nanoseconds = maximum(slowest_nanoseconds, thread_nanoseconds);
 
             // The top row is a row of the layout, and scrolling down never takes it up.
             RowPosition position = view_top_row(&view, &layout);

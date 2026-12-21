@@ -1070,8 +1070,8 @@ struct ModelLinePlace {
 };
 
 // MoveLinesUp, MoveLinesDown and DuplicateLines, on the text as a list of lines. A line keeps its
-// line terminator, except that the line a block changes places with and the last line of the block
-// exchange theirs, so that a last line without one stays the only one.
+// line terminator, except that a last line without one and the line it changes places with
+// exchange theirs, so that the last line stays the only one without.
 inline ViewResult model_move_lines(Model *model, const ViewOptions *options, ViewCommand command) {
     struct Item {
         String content;
@@ -1123,9 +1123,10 @@ inline ViewResult model_move_lines(Model *model, const ViewOptions *options, Vie
         uint64_t last_line = block_last_lines[first_line];
         if (command == ViewCommand::MoveLinesUp && first_line > 0) {
             Item above = moved_items[--moved_count];
-            String terminator = above.terminator;
-            above.terminator = items[last_line].terminator;
-            items[last_line].terminator = terminator;
+            if (items[last_line].terminator.size == 0) {
+                items[last_line].terminator = above.terminator;
+                above.terminator = {};
+            }
             for (uint64_t line = first_line; line <= last_line; line += 1) {
                 model->lines.items[line].moved_index = moved_count;
                 moved_items[moved_count++] = items[line];
@@ -1134,9 +1135,10 @@ inline ViewResult model_move_lines(Model *model, const ViewOptions *options, Vie
             moved_items[moved_count++] = above;
             has_changed = true;
         } else if (command == ViewCommand::MoveLinesDown && last_line + 1 < line_count) {
-            String terminator = items[last_line + 1].terminator;
-            items[last_line + 1].terminator = items[last_line].terminator;
-            items[last_line].terminator = terminator;
+            if (items[last_line + 1].terminator.size == 0) {
+                items[last_line + 1].terminator = items[last_line].terminator;
+                items[last_line].terminator = {};
+            }
             model->lines.items[last_line + 1].moved_index = moved_count;
             moved_items[moved_count++] = items[last_line + 1];
             for (uint64_t line = first_line; line <= last_line; line += 1) {
@@ -1298,7 +1300,10 @@ inline ViewResult model_paste_text(Model *model, const ViewOptions *options, Str
     uint64_t line_count = 0;
     uint64_t line_start_offset = 0;
     for (uint64_t offset = 0; offset <= text.size; offset += 1) {
-        if (offset < text.size && text.data[offset] != '\n') continue;
+        // A "\r" in front of a "\n" is taken with it; any other one ends a line by itself.
+        bool is_lone_carriage_return =
+            offset < text.size && text.data[offset] == '\r' && !(offset + 1 < text.size && text.data[offset + 1] == '\n');
+        if (offset < text.size && text.data[offset] != '\n' && !is_lone_carriage_return) continue;
         if (offset == text.size && line_start_offset == text.size) break;
         uint64_t content_end_offset = offset;
         if (offset < text.size && content_end_offset > line_start_offset && text.data[content_end_offset - 1] == '\r') {

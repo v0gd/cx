@@ -82,14 +82,10 @@ CaretPlace view_caret_place_at_cell(const Layout *layout, const Row *row, float 
 }
 
 static Selection selection_move_vertically(const Document *document, const Layout *layout, const Selection *selection,
-                                           bool is_down, uint32_t row_count, bool should_extend_selection,
-                                           RowIterator *iterator) {
+                                           bool is_down, bool should_extend_selection, RowIterator *iterator) {
     view_caret_row(layout, selection, iterator);
     uint32_t cell = view_caret_cell(layout, selection, &iterator->row);
-    bool has_reached_edge = false;
-    for (uint32_t index = 0; index < row_count && !has_reached_edge; index += 1) {
-        has_reached_edge = !view_row_iterator_move_document_row(iterator, is_down);
-    }
+    bool has_reached_edge = !view_row_iterator_move_document_row(iterator, is_down);
     CaretPlace place = {is_down ? document->size : 0, false};
     if (!has_reached_edge) place = view_caret_place_at_cell(layout, &iterator->row, (float)cell);
     Selection moved = {};
@@ -122,23 +118,117 @@ bool view_selections_differ(const View *view, const Selection *saved, uint64_t s
     return false;
 }
 
+// What the first pass of a page movement keeps of a caret.
+struct PageCaret {
+    RowPosition position;   // the row that shows the caret
+    uint32_t cell;
+    uint32_t distance;      // in document rows from the row of the caret before it; page_row_count when far
+};
+
+// Every caret can be given a page of one row.
+static_assert(VIEW_PAGE_WORK_LIMIT / 2 >= VIEW_SELECTION_LIMIT);
+
+static uint64_t page_carets_work(const PageCaret *carets, uint64_t count, uint32_t row_count) {
+    uint64_t work = 0;
+    for (uint64_t index = 0; index < count; index += 1) work += minimum(carets[index].distance, row_count);
+    return work;
+}
+
+// Moves every caret by the page that view.h defines at VIEW_PAGE_WORK_LIMIT and returns its rows.
+// The first pass walks one iterator from caret to caret to find their distances, the second walks
+// one from target to target, so that carets closer together than the page cost their distance
+// instead of a page each.
+static uint32_t view_move_carets_by_page(View *view, const Document *document, const Layout *layout, bool is_down,
+                                         bool should_extend_selection, uint32_t page_row_count) {
+    uint64_t count = view->selections.count;
+    PageCaret *carets = arena_allocate_array<PageCaret>(&view->scratch, count);
+    ASSERT(carets != nullptr);
+    RowIterator iterator;
+    uint32_t work_left = VIEW_PAGE_WORK_LIMIT / 2;
+    for (uint64_t index = 0; index < count; index += 1) {
+        const Selection *selection = &view->selections.items[index];
+        PageCaret *caret = &carets[index];
+        caret->position = layout_row_at_offset(layout, selection->caret_offset, selection->is_caret_at_row_end);
+        caret->distance = page_row_count;
+        uint32_t walk_limit = minimum(page_row_count, work_left / (uint32_t)(count - index));
+        bool is_reached = false;
+        // Rows are at least as many as lines, so a caret that many lines on needs no walk to be far.
+        if (index > 0 && caret->position.line - iterator.row.position.line < walk_limit) {
+            uint32_t walked_count = 0;
+            is_reached = row_position_equals(iterator.row.position, caret->position);
+            while (!is_reached && walked_count < walk_limit && view_row_iterator_move_document_row(&iterator, true)) {
+                walked_count += 1;
+                is_reached = row_position_equals(iterator.row.position, caret->position);
+            }
+            work_left -= walked_count;
+            if (is_reached) caret->distance = walked_count;
+        }
+        if (!is_reached) row_iterator_set(&iterator, layout, caret->position);
+        caret->cell = view_caret_cell(layout, selection, &iterator.row);
+    }
+
+    uint32_t row_count = page_row_count;
+    if (page_carets_work(carets, count, row_count) > VIEW_PAGE_WORK_LIMIT / 2) {
+        uint32_t low = 1;
+        uint32_t high = page_row_count;
+        while (low < high) {
+            uint32_t middle = low + (high - low + 1) / 2;
+            if (page_carets_work(carets, count, middle) <= VIEW_PAGE_WORK_LIMIT / 2) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        row_count = low;
+    }
+
+    // From the first caret down, or from the last one up: once one has reached the first or last
+    // row, all that follow have.
+    bool has_reached_edge = false;
+    for (uint64_t step = 0; step < count; step += 1) {
+        uint64_t index = is_down ? step : count - 1 - step;
+        uint32_t distance = step == 0 ? page_row_count : carets[is_down ? index : index + 1].distance;
+        uint32_t wanted_row_count = distance;
+        if (distance >= row_count && !has_reached_edge) {
+            row_iterator_set(&iterator, layout, carets[index].position);
+            wanted_row_count = row_count;
+        }
+        for (uint32_t moved_count = 0; moved_count < wanted_row_count && !has_reached_edge; moved_count += 1) {
+            has_reached_edge = !view_row_iterator_move_document_row(&iterator, is_down);
+        }
+        Selection *selection = &view->selections.items[index];
+        CaretPlace place = {is_down ? document->size : 0, false};
+        if (!has_reached_edge) place = view_caret_place_at_cell(layout, &iterator.row, (float)carets[index].cell);
+        Selection moved = {};
+        moved.caret_offset = place.offset;
+        moved.anchor_offset = should_extend_selection ? selection->anchor_offset : place.offset;
+        moved.is_caret_at_row_end = place.is_at_row_end;
+        moved.preferred_cell = has_reached_edge ? 0 : carets[index].cell;
+        moved.has_preferred_cell = !has_reached_edge;
+        *selection = moved;
+    }
+    return row_count;
+}
+
 ViewResult view_move_carets(View *view, const Document *document, const Layout *layout, ViewCommand command,
-                            bool should_extend_selection, uint32_t page_row_count) {
-    bool is_vertical = command == ViewCommand::MoveUp || command == ViewCommand::MoveDown ||
-                       command == ViewCommand::MovePageUp || command == ViewCommand::MovePageDown;
-    bool is_down = command == ViewCommand::MoveDown || command == ViewCommand::MovePageDown;
+                            bool should_extend_selection, uint32_t page_row_count, uint32_t *moved_page_row_count) {
+    bool is_vertical = command == ViewCommand::MoveUp || command == ViewCommand::MoveDown;
     bool is_page = command == ViewCommand::MovePageUp || command == ViewCommand::MovePageDown;
-    uint32_t row_count = is_page ? clamp<uint32_t>(page_row_count, 1, VIEW_ROW_COUNT_LIMIT) : 1;
+    bool is_down = command == ViewCommand::MoveDown || command == ViewCommand::MovePageDown;
     uint64_t saved_count = view->selections.count;
     uint32_t saved_main_index = view->main_selection_index;
     Selection *saved = view_save_selections(view);
+    *moved_page_row_count = 0;
+    if (is_page) {
+        *moved_page_row_count = view_move_carets_by_page(view, document, layout, is_down, should_extend_selection,
+                                                         clamp<uint32_t>(page_row_count, 1, VIEW_ROW_COUNT_LIMIT));
+    }
     RowIterator iterator;
-    for (uint64_t index = 0; index < view->selections.count; index += 1) {
+    for (uint64_t index = 0; index < view->selections.count && !is_page; index += 1) {
         Selection *selection = &view->selections.items[index];
         Selection moved = {};
         if (is_vertical) {
-            moved = selection_move_vertically(document, layout, selection, is_down, row_count, should_extend_selection,
-                                              &iterator);
+            moved = selection_move_vertically(document, layout, selection, is_down, should_extend_selection, &iterator);
         } else {
             CaretPlace place = caret_target(document, layout, selection, command, should_extend_selection, &iterator);
             moved.caret_offset = place.offset;

@@ -257,31 +257,38 @@ ViewResult view_move_lines(View *view, Document *document, const ViewOptions *op
         } else if (command == ViewCommand::MoveLinesUp && block.first_line > 0) {
             LineRange above_range = document_line_range(document, block.first_line - 1);
             uint64_t above_size = above_range.end_offset - above_range.start_offset;
-            uint64_t terminator_size = above_range.end_offset - above_range.content_end_offset;
             if (above_size > copied_size_left) return ViewResult::Refused;
             uint8_t *bytes = arena_allocate(&view->scratch, above_size, 1);
             if (bytes == nullptr) return ViewResult::Refused;
             copied_size_left -= above_size;
-            uint8_t *content = document_copy_bytes(document, above_range.content_end_offset, above_range.end_offset, bytes);
-            document_copy_bytes(document, above_range.start_offset, above_range.content_end_offset, content);
+            if (last_range.end_offset > last_range.content_end_offset) {
+                document_copy_bytes(document, above_range.start_offset, above_range.end_offset, bytes);
+            } else {
+                // Behind a last line without a line terminator the line gives it its own.
+                uint8_t *content =
+                    document_copy_bytes(document, above_range.content_end_offset, above_range.end_offset, bytes);
+                document_copy_bytes(document, above_range.start_offset, above_range.content_end_offset, content);
+            }
             edits[edit_count] = {above_range.start_offset, above_size, {}};
-            edits[edit_count + 1] = {last_range.content_end_offset, 0, {bytes, above_size}};
+            edits[edit_count + 1] = {last_range.end_offset, 0, {bytes, above_size}};
             edit_count += 2;
             removed_from_offsets = above_size;
-            offset_behind_block = last_range.content_end_offset - above_size + terminator_size;
+            offset_behind_block = last_range.end_offset - above_size;
         } else if (command == ViewCommand::MoveLinesDown && block.last_line < document->newline_count) {
             LineRange below_range = document_line_range(document, block.last_line + 1);
-            uint64_t terminator_size = last_range.end_offset - last_range.content_end_offset;
-            uint64_t below_size = below_range.content_end_offset - below_range.start_offset + terminator_size;
+            bool has_terminator = below_range.end_offset > below_range.content_end_offset;
+            // A last line without a line terminator takes the one of the block's last line with it.
+            uint64_t removed_start_offset = has_terminator ? below_range.start_offset : last_range.content_end_offset;
+            uint64_t below_size = below_range.end_offset - removed_start_offset;
             if (below_size > copied_size_left) return ViewResult::Refused;
             uint8_t *bytes = arena_allocate(&view->scratch, below_size, 1);
             if (bytes == nullptr) return ViewResult::Refused;
             copied_size_left -= below_size;
-            uint8_t *terminator =
-                document_copy_bytes(document, below_range.start_offset, below_range.content_end_offset, bytes);
-            document_copy_bytes(document, last_range.content_end_offset, last_range.end_offset, terminator);
+            uint8_t *terminator = document_copy_bytes(document, below_range.start_offset, below_range.end_offset, bytes);
+            if (!has_terminator)
+                document_copy_bytes(document, last_range.content_end_offset, last_range.end_offset, terminator);
             edits[edit_count] = {first_range.start_offset, 0, {bytes, below_size}};
-            edits[edit_count + 1] = {last_range.content_end_offset, below_size, {}};
+            edits[edit_count + 1] = {removed_start_offset, below_size, {}};
             edit_count += 2;
             added_to_offsets = below_size;
             offset_behind_block = below_range.end_offset;

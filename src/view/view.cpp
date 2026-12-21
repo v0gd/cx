@@ -126,11 +126,14 @@ static ViewResult view_dispatch_command(View *view, Document *document, const La
                                         ViewCommand command, bool should_extend_selection, uint32_t page_row_count,
                                         ViewEditKind run_kind) {
     if (command <= ViewCommand::MoveDocumentEnd) {
-        ViewResult result = view_move_carets(view, document, layout, command, should_extend_selection, page_row_count);
-        if (command == ViewCommand::MovePageUp || command == ViewCommand::MovePageDown) {
-            uint32_t row_count = clamp<uint32_t>(page_row_count, 1, VIEW_ROW_COUNT_LIMIT);
-            view_scroll_rows(view, layout, command == ViewCommand::MovePageDown ? (double)row_count : -(double)row_count,
-                             row_count);
+        uint32_t moved_page_row_count = 0;
+        ViewResult result = view_move_carets(view, document, layout, command, should_extend_selection, page_row_count,
+                                             &moved_page_row_count);
+        if (moved_page_row_count > 0) {
+            view_scroll_rows(view, layout,
+                             command == ViewCommand::MovePageDown ? (double)moved_page_row_count
+                                                                  : -(double)moved_page_row_count,
+                             clamp<uint32_t>(page_row_count, 1, VIEW_ROW_COUNT_LIMIT));
         }
         return result;
     }
