@@ -1,3 +1,4 @@
+#include "base/job_control.h"
 #include "base/string.h"
 #include "git/git_file.h"
 #include "git/git_list.h"
@@ -184,6 +185,11 @@ static GitResult git_packed_refs_load(GitRepository *repository, const GitPathBu
         arena_rewind(scratch, scratch_mark);
         if (result == GitResult::NotFound) return GitResult::Ok;
         return result == GitResult::ArenaFull ? GitResult::LimitExceeded : result;
+    }
+    // A file that was cut off inside a name would give a ref of a shorter name; git refuses it too.
+    if (text.size > 0 && text.data[text.size - 1] != '\n') {
+        arena_rewind(scratch, scratch_mark);
+        return GitResult::Corrupt;
     }
 
     uint64_t ref_count = 0;
@@ -411,10 +417,10 @@ GitResult git_head_read(GitRepository *repository, Arena *arena, GitHead *head) 
 
 // Collects the names of the ref files below `root_name` ("refs/heads") into `names`, in no order.
 // Directories are listed one after the other, a directory found in one waiting in `pending_names`.
-// False when `*scanned_entry_count` reached `scanned_entry_limit` or scratch is full: the names are
-// incomplete then.
+// False when `*scanned_entry_count` reached `scanned_entry_limit`, scratch is full or `control` asks
+// to stop: the names are incomplete then.
 static bool git_refs_collect_files(const GitRepository *repository, String root_name, Arena *scratch, GitList<String> *names,
-                                   uint64_t *scanned_entry_count, uint64_t scanned_entry_limit) {
+                                   uint64_t *scanned_entry_count, uint64_t scanned_entry_limit, const JobControl *control) {
     GitList<String> pending_names = {};
     String *root = git_list_append(&pending_names, scratch);
     if (root == nullptr) return false;
@@ -430,7 +436,7 @@ static bool git_refs_collect_files(const GitRepository *repository, String root_
         bool is_complete = true;
         GitDirectoryEntry entry;
         while (is_complete && git_directory_read_next(&directory, &entry)) {
-            if (*scanned_entry_count == scanned_entry_limit) {
+            if (*scanned_entry_count == scanned_entry_limit || job_control_is_cancel_requested(control)) {
                 is_complete = false;
                 break;
             }
@@ -475,7 +481,8 @@ static bool git_refs_collect_files(const GitRepository *repository, String root_
 }
 
 // One reading of all refs, as git_refs_list describes, from the packed-refs kept at its start.
-static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count) {
+static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count,
+                                    JobControl *control) {
     Arena *scratch = &repository->scratch;
     *refs = nullptr;
     *ref_count = 0;
@@ -483,7 +490,7 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     GitResult result = git_packed_refs_refresh(repository);
     if (result != GitResult::Ok) return result;
     GitObjectReader reader;
-    git_object_reader_create(&reader, repository, nullptr);
+    git_object_reader_create(&reader, repository, control);
 
     bool is_limit_exceeded = false;
     GitList<String> loose_names = {};
@@ -491,7 +498,7 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     for (uint8_t kind = 0; kind < 3 && !is_limit_exceeded; kind += 1) {
         String prefix = git_ref_kind_prefix((GitRefKind)kind);
         is_limit_exceeded = !git_refs_collect_files(repository, string_slice(prefix, 0, prefix.size - 1), scratch, &loose_names,
-                                                    &scanned_entry_count, GIT_REF_SCAN_FACTOR * GIT_REF_LIMIT);
+                                                    &scanned_entry_count, GIT_REF_SCAN_FACTOR * GIT_REF_LIMIT, control);
     }
     uint32_t *sorted_indices = arena_allocate_array<uint32_t>(scratch, loose_names.count);
     uint32_t *sort_temporary = arena_allocate_array<uint32_t>(scratch, loose_names.count);
@@ -503,7 +510,10 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     git_names_sort(loose_names.items, sorted_indices, sort_temporary, loose_names.count);
 
     // Loose refs and packed refs are both in the order of their names, so one pass merges them. A
-    // loose ref stands before the packed one of the same name and hides it.
+    // loose ref stands before the packed one of the same name and hides it. When the names of the
+    // loose refs are incomplete, the file of every packed ref is looked for as well: a packed ref
+    // must not be listed with what it held before its file was written.
+    bool has_all_loose_names = !is_limit_exceeded;
     GitList<GitRef> found_refs = {};
     uint64_t name_total_size = 0;
     uint64_t loose_position = 0;
@@ -525,9 +535,10 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
             if (has_packed) git_packed_refs_read_ref(repository, packed_offset, &packed_ref);
             has_packed = has_packed && string_starts_with(packed_ref.name, prefix);
             if (!has_loose && !has_packed) break;
+            if (job_control_is_cancel_requested(control)) break;
             int32_t order = !has_packed ? -1 : (!has_loose ? 1 : string_compare(loose_name, packed_ref.name));
-            bool is_loose = order <= 0;
-            String name = is_loose ? loose_name : packed_ref.name;
+            bool is_loose = order <= 0 || !has_all_loose_names;
+            String name = order <= 0 ? loose_name : packed_ref.name;
             if (order <= 0) loose_position += 1;
             if (order >= 0) packed_offset = packed_ref.end_offset;
             if (string_equals(name, previous_name)) continue;
@@ -542,8 +553,8 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
                 } else if (file_result == GitResult::Ok) {
                     if (kind == (uint8_t)GitRefKind::RemoteBranch && string_ends_with(name, string_literal("/HEAD"))) continue;
                     if (git_ref_resolve(repository, git_path_buffer_string(&value.target), 1, true, &target) != GitResult::Ok) continue;
-                } else if (file_result == GitResult::NotFound && order == 0) {
-                    // The file went away after its directory was listed; the packed ref of its name stands.
+                } else if (file_result == GitResult::NotFound && order >= 0) {
+                    // No file, or it went away after its directory was listed: the packed ref of its name stands.
                     is_loose = false;
                 } else {
                     continue;
@@ -575,7 +586,10 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     uint64_t arena_mark = arena->used_size;
     GitRef *items = arena_allocate_array<GitRef>(arena, found_refs.count);
     uint8_t *name_bytes = arena_allocate(arena, name_total_size, 1);
-    if (items == nullptr || name_bytes == nullptr) {
+    if (job_control_is_cancel_requested(control)) {
+        arena_rewind(arena, arena_mark);
+        result = GitResult::Cancelled;
+    } else if (items == nullptr || name_bytes == nullptr) {
         arena_rewind(arena, arena_mark);
         result = GitResult::ArenaFull;
     } else {
@@ -595,13 +609,13 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     return result;
 }
 
-GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count) {
+GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count, JobControl *control) {
     ASSERT(arena != &repository->scratch);
     uint64_t arena_mark = arena->used_size;
     GitResult result = GitResult::Ok;
     for (uint32_t attempt = 0; attempt < GIT_REFS_LIST_ATTEMPT_LIMIT; attempt += 1) {
         arena_rewind(arena, arena_mark);
-        result = git_refs_list_once(repository, arena, refs, ref_count);
+        result = git_refs_list_once(repository, arena, refs, ref_count, control);
         // A `git pack-refs` that ran meanwhile has moved refs out of the files that were listed into
         // a packed-refs file that was not read: the list may lack them, so it is read again.
         bool is_list = result == GitResult::Ok || result == GitResult::LimitExceeded;

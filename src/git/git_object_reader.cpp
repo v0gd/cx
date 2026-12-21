@@ -799,13 +799,20 @@ static void git_object_reader_recover(GitObjectReader *reader) {
 
 // Files that are open may be damaged where the files that now have their names are not: a pack that
 // was put back, a file system that failed for a while. So a read that found damage ends by closing
-// the packs, and the next one opens what is there then.
-static void git_object_reader_give_up_files(GitObjectReader *reader, GitResult result) {
-    if (result == GitResult::Corrupt || result == GitResult::UnsupportedFormat) git_packs_close(reader->repository);
+// the packs, and what is read next comes from the files that are there then. True when it did.
+static bool git_object_reader_give_up_files(GitObjectReader *reader, GitResult result) {
+    if (result != GitResult::Corrupt && result != GitResult::UnsupportedFormat) return false;
+    git_packs_close(reader->repository);
+    return true;
 }
 
-GitResult git_object_reader_read(GitObjectReader *reader, GitObjectId id, uint64_t size_limit, Arena *arena,
-                                 GitObjectKind *kind, String *content) {
+// True when a read can meet what the repository took from files before the read began.
+static bool git_object_reader_has_kept_files(const GitObjectReader *reader) {
+    return reader->repository->open_pack_count > 0 || reader->repository->delta_cache_entry_count > 0;
+}
+
+static GitResult git_object_reader_read_attempts(GitObjectReader *reader, GitObjectId id, uint64_t size_limit, Arena *arena,
+                                                 GitObjectKind *kind, String *content) {
     GitRepository *repository = reader->repository;
     Arena *scratch = &repository->scratch;
     *kind = GitObjectKind::None;
@@ -832,11 +839,22 @@ GitResult git_object_reader_read(GitObjectReader *reader, GitObjectId id, uint64
         *kind = GitObjectKind::None;
         *content = {};
     }
-    git_object_reader_give_up_files(reader, result);
     return result;
 }
 
-GitResult git_object_reader_read_header(GitObjectReader *reader, GitObjectId id, GitObjectKind *kind, uint64_t *size) {
+GitResult git_object_reader_read(GitObjectReader *reader, GitObjectId id, uint64_t size_limit, Arena *arena,
+                                 GitObjectKind *kind, String *content) {
+    bool has_kept_files = git_object_reader_has_kept_files(reader);
+    GitResult result = git_object_reader_read_attempts(reader, id, size_limit, arena, kind, content);
+    if (git_object_reader_give_up_files(reader, result) && has_kept_files) {
+        result = git_object_reader_read_attempts(reader, id, size_limit, arena, kind, content);
+        git_object_reader_give_up_files(reader, result);
+    }
+    return result;
+}
+
+static GitResult git_object_reader_read_header_attempts(GitObjectReader *reader, GitObjectId id, GitObjectKind *kind,
+                                                        uint64_t *size) {
     Arena *scratch = &reader->repository->scratch;
     *kind = GitObjectKind::None;
     *size = 0;
@@ -856,7 +874,16 @@ GitResult git_object_reader_read_header(GitObjectReader *reader, GitObjectId id,
         *kind = GitObjectKind::None;
         *size = 0;
     }
-    git_object_reader_give_up_files(reader, result);
+    return result;
+}
+
+GitResult git_object_reader_read_header(GitObjectReader *reader, GitObjectId id, GitObjectKind *kind, uint64_t *size) {
+    bool has_kept_files = git_object_reader_has_kept_files(reader);
+    GitResult result = git_object_reader_read_header_attempts(reader, id, kind, size);
+    if (git_object_reader_give_up_files(reader, result) && has_kept_files) {
+        result = git_object_reader_read_header_attempts(reader, id, kind, size);
+        git_object_reader_give_up_files(reader, result);
+    }
     return result;
 }
 

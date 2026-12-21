@@ -1,5 +1,7 @@
 #include "git/git_pack.h"
 
+#include <CommonCrypto/CommonDigest.h>
+
 #include "base/string.h"
 #include "git/git_file.h"
 #include "git/git_list.h"
@@ -59,6 +61,7 @@ void git_packs_close(GitRepository *repository) {
         if (!pack->is_in_use) continue;
         git_pack_close(repository, pack);
         pack->has_read_fan_out = false;
+        pack->has_id_filter = false;
     }
     git_delta_cache_clear(repository);
 }
@@ -132,6 +135,7 @@ static void git_pack_forget_files(GitRepository *repository, uint32_t pack_index
     git_pack_close(repository, pack);
     git_delta_cache_drop_pack(repository, pack_index);
     pack->has_read_fan_out = false;
+    pack->has_id_filter = false;
 }
 
 static GitResult git_pack_add(GitRepository *repository, uint32_t directory_index, String name, uint64_t *free_search_index) {
@@ -141,7 +145,11 @@ static GitResult git_pack_add(GitRepository *repository, uint32_t directory_inde
         *free_search_index += 1;
     }
     String stored_name = {};
-    if (pack != nullptr) stored_name = pack->name;
+    uint8_t *stored_id_filter = nullptr;
+    if (pack != nullptr) {
+        stored_name = pack->name;
+        stored_id_filter = pack->id_filter;
+    }
     if (pack == nullptr) pack = array_append(&repository->packs);
     if (pack == nullptr) return GitResult::LimitExceeded;
     if (stored_name.size == name.size && name.size > 0) {
@@ -159,6 +167,7 @@ static GitResult git_pack_add(GitRepository *repository, uint32_t directory_inde
     }
     *pack = {};
     pack->name = stored_name;
+    pack->id_filter = stored_id_filter;
     pack->object_directory_index = directory_index;
     pack->index_descriptor = -1;
     pack->pack_descriptor = -1;
@@ -195,8 +204,10 @@ static GitResult git_pack_directory_list(GitRepository *repository, uint32_t dir
     }
     git_names_sort(known_names, sorted_known_indices, sort_temporary, known_count);
 
-    repository->pack_directory_modified_nanoseconds[directory_index] =
-        git_pack_directory_read_modified_nanoseconds(repository, directory_index);
+    int64_t modified_nanoseconds = git_pack_directory_read_modified_nanoseconds(repository, directory_index);
+    // A pack that arrives in the same step of a coarse clock would leave this time as it is.
+    if (git_file_time_is_racy(modified_nanoseconds)) modified_nanoseconds = GIT_PACK_DIRECTORY_NOT_LISTED;
+    repository->pack_directory_modified_nanoseconds[directory_index] = modified_nanoseconds;
     GitPathBuffer path;
     git_path_buffer_set(&path, repository->object_directory_paths[directory_index]);
     git_path_buffer_append(&path, string_literal("/pack"));
@@ -277,8 +288,50 @@ static void git_pack_close_least_recently_used(GitRepository *repository) {
     git_pack_close(repository, least_recently_used);
 }
 
+// Sets the id filter of a pack whose fan_out, object_count and index_size were just read. A filter
+// that leaves out an object of the pack hides it for as long as the pack is listed, so one is taken
+// only from an index file whose checksum holds: a damaged file gives none, and mending it in place
+// brings every object back.
+static void git_pack_read_id_filter(GitRepository *repository, GitPack *pack, int32_t index_descriptor) {
+    pack->has_id_filter = false;
+    uint64_t id_size = repository->object_id_size;
+    uint64_t ids_offset = GIT_INDEX_HEADER_SIZE + GIT_INDEX_FAN_OUT_SIZE;
+    // Each object has its id, a checksum and an offset, and may have an offset of 64 bits besides.
+    uint64_t index_size_limit = ids_offset + (uint64_t)pack->object_count * (id_size + 16) + 2 * id_size;
+    if (pack->object_count > GIT_PACK_ID_FILTER_OBJECT_LIMIT || pack->index_size > index_size_limit) return;
+    if (pack->id_filter == nullptr) pack->id_filter = arena_allocate(&repository->arena, GIT_PACK_ID_FILTER_SIZE, 1);
+    if (pack->id_filter == nullptr) return;
+
+    Arena *scratch = &repository->scratch;
+    uint64_t scratch_mark = scratch->used_size;
+    uint8_t *bytes = arena_allocate(scratch, pack->index_size, 1);
+    uint64_t read_size = 0;
+    uint8_t digest[GIT_SHA256_SIZE] = {};
+    if (bytes != nullptr && git_file_read_at(index_descriptor, 0, bytes, pack->index_size, &read_size) == GitResult::Ok &&
+        read_size == pack->index_size) {
+        if (id_size == GIT_SHA1_SIZE) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            CC_SHA1(bytes, (CC_LONG)(pack->index_size - id_size), digest);
+#pragma clang diagnostic pop
+        } else {
+            CC_SHA256(bytes, (CC_LONG)(pack->index_size - id_size), digest);
+        }
+        if (memcmp(digest, bytes + pack->index_size - id_size, id_size) == 0) {
+            memset(pack->id_filter, 0, GIT_PACK_ID_FILTER_SIZE);
+            for (uint64_t object_index = 0; object_index < pack->object_count; object_index += 1) {
+                const uint8_t *id_bytes = bytes + ids_offset + object_index * id_size;
+                uint32_t prefix = ((uint32_t)id_bytes[0] << 8) | id_bytes[1];
+                pack->id_filter[prefix >> 3] |= (uint8_t)(1u << (prefix & 7));
+            }
+            pack->has_id_filter = true;
+        }
+    }
+    arena_rewind(scratch, scratch_mark);
+}
+
 // Checks the two files of a pack against each other and against the format, and takes fan_out,
-// object_count and the sizes from them.
+// object_count, the sizes and the id filter from them.
 static GitResult git_pack_read_headers(GitRepository *repository, uint32_t pack_index, int32_t index_descriptor,
                                        int32_t pack_descriptor) {
     GitPack *pack = &repository->packs.items[pack_index];
@@ -341,11 +394,15 @@ static GitResult git_pack_read_headers(GitRepository *repository, uint32_t pack_
                                                  memcmp(pack->fan_out, fan_out, sizeof(fan_out)) != 0);
     // Offsets of the files that were open before say nothing about these.
     if (is_changed) git_delta_cache_drop_pack(repository, pack_index);
+    // A pack that is closed for another and opened again finds its index file as it left it.
+    bool has_filter_of_file = pack->has_id_filter && !is_changed && pack->index_modified_nanoseconds == index_status.modified_nanoseconds;
     memcpy(pack->fan_out, fan_out, sizeof(fan_out));
     pack->object_count = (uint32_t)object_count;
     pack->index_size = index_status.size;
+    pack->index_modified_nanoseconds = index_status.modified_nanoseconds;
     pack->pack_size = pack_status.size;
     pack->has_read_fan_out = true;
+    if (!has_filter_of_file) git_pack_read_id_filter(repository, pack, index_descriptor);
     return GitResult::Ok;
 }
 
@@ -473,7 +530,10 @@ static GitResult git_pack_find_object(GitRepository *repository, const GitPack *
 static bool git_pack_may_hold_object(const GitPack *pack, GitObjectId id) {
     if (!pack->has_read_fan_out) return true;
     uint32_t low = id.bytes[0] == 0 ? 0 : pack->fan_out[id.bytes[0] - 1];
-    return pack->fan_out[id.bytes[0]] > low;
+    if (pack->fan_out[id.bytes[0]] <= low) return false;
+    if (!pack->has_id_filter) return true;
+    uint32_t prefix = ((uint32_t)id.bytes[0] << 8) | id.bytes[1];
+    return ((pack->id_filter[prefix >> 3] >> (prefix & 7)) & 1) != 0;
 }
 
 static GitResult git_object_open_loose(GitRepository *repository, GitObjectId id, GitObjectLocation *location) {

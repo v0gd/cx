@@ -42,6 +42,11 @@ struct GitFileStatus {
 // A value that changes whenever a file is replaced: its device, inode, size and modification time,
 // hashed. Never 0.
 uint64_t git_file_status_fingerprint(const GitFileStatus *status);
+// True when a change that follows may leave a modification time as it is: the time is a whole
+// number of milliseconds, as the coarse clocks of some file systems give it (steps of two seconds
+// on FAT, of one on HFS+), and is less than three seconds old. Whoever keeps such a time to notice
+// the next change must look again instead.
+bool git_file_time_is_racy(int64_t modified_nanoseconds);
 
 // The results of the functions below: Ok; NotFound when nothing is at the path, a component of it
 // is not a directory, or the path is invalid; SystemError for every other failure.

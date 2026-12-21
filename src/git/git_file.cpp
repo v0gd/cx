@@ -6,9 +6,12 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "base/string.h"
+
+constexpr int64_t GIT_FILE_RACY_NANOSECONDS = 3000000000;
 
 std::atomic<uint64_t> git_system_call_count;
 std::atomic<uint64_t> git_pread_call_count;
@@ -68,6 +71,14 @@ uint64_t git_file_status_fingerprint(const GitFileStatus *status) {
     uint64_t values[4] = {status->device, status->inode, status->size, (uint64_t)status->modified_nanoseconds};
     uint64_t fingerprint = hash_bytes((const uint8_t *)values, sizeof(values));
     return fingerprint == 0 ? 1 : fingerprint;
+}
+
+bool git_file_time_is_racy(int64_t modified_nanoseconds) {
+    if (modified_nanoseconds % 1000000 != 0) return false;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int64_t now_nanoseconds = (int64_t)now.tv_sec * 1000000000 + (int64_t)now.tv_nsec;
+    return modified_nanoseconds > now_nanoseconds - GIT_FILE_RACY_NANOSECONDS;
 }
 
 GitResult git_file_read_status(const GitPathBuffer *path, GitFileStatus *status) {

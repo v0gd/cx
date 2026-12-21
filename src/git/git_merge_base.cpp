@@ -37,8 +37,9 @@ struct GitMergeWalk {
     Arena *scratch;
     GitList<GitMergeNode> nodes;
     GitList<uint32_t> parent_node_indices;
-    // Open addressing from object id to node index + 1. The seed keeps a history whose commit ids
-    // were chosen to collide from turning every lookup into a long probe.
+    // Open addressing from object id to node index + 1. A commit names its parents freely, so ids
+    // cost nothing to choose: every byte of an id is hashed, with a seed, to keep chosen ids from
+    // turning every lookup into a long probe.
     uint32_t *slots;
     uint64_t slot_count;
     uint64_t slot_seed;
@@ -54,9 +55,13 @@ struct GitMergeWalk {
 };
 
 static uint64_t git_merge_walk_home_slot(const GitMergeWalk *walk, GitObjectId id) {
-    uint64_t key;
-    memcpy(&key, id.bytes, sizeof(key));
-    return hash_uint64(key ^ walk->slot_seed) & (walk->slot_count - 1);
+    uint64_t hash = walk->slot_seed;
+    for (uint64_t offset = 0; offset < sizeof(id.bytes); offset += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, id.bytes + offset, sizeof(word));
+        hash = hash_uint64(hash ^ word);
+    }
+    return hash & (walk->slot_count - 1);
 }
 
 static void git_merge_walk_insert_slot(GitMergeWalk *walk, uint32_t node_index) {
@@ -246,6 +251,8 @@ static GitResult git_merge_walk_paint(GitMergeWalk *walk, uint32_t first_node_in
         for (uint32_t parent_index = 0; parent_index < parent_count; parent_index += 1) {
             uint32_t parent_node_index = walk->parent_node_indices.items[first_parent_position + parent_index];
             if ((git_merge_walk_flags(walk, parent_node_index) & flags) == flags) continue;
+            // Looking for a parent the repository does not hold reads no object, so no read checks.
+            if (job_control_is_cancel_requested(walk->reader->control)) return GitResult::Cancelled;
             GitResult result = git_merge_walk_read_node(walk, parent_node_index);
             if (result == GitResult::ObjectMissing) {
                 walk->has_met_boundary = true;

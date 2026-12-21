@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/base.h"
+#include "base/job_control.h"
 #include "base/memory.h"
 
 // Read-only access to a git repository on disk. Nothing in src/git writes inside a git directory,
@@ -14,6 +15,14 @@
 // of times for one repository and the values share nothing. The application keeps two per project,
 // one for the long calls (git_changed_files_list, git_tree_list_files, git_merge_base, git_refs_list)
 // and one for the short ones, and queues its jobs per value.
+//
+// Every function that is given a GitRepository or a path to look at reads files, so it is called
+// from a job, however short it is: git_head_read, git_ref_read and git_index_fingerprint make a
+// constant number of system calls, but a disk or a network volume decides how long those take, and
+// the first two read packed-refs again when it was replaced. The main loop thread may call what
+// touches no file (git_object_id_equals, _is_zero, _parse and _format, git_tree_files_find,
+// git_blob_is_lfs_pointer, git_path_precompose) and git_repository_close, which closes at most
+// 2 * GIT_OPEN_PACK_LIMIT descriptors and releases memory.
 //
 // Changes made by git are noticed by reading again: when the directory watch reports a change at or
 // below git_directory_path or common_directory_path (for linked work trees and submodules they lie
@@ -65,6 +74,8 @@ enum struct GitObjectKind : uint8_t {
 
 constexpr uint32_t GIT_PACK_LIMIT = 4096;
 constexpr uint32_t GIT_OPEN_PACK_LIMIT = 16;
+constexpr uint32_t GIT_PACK_ID_FILTER_OBJECT_LIMIT = 32768;   // a pack with more objects has no id filter
+constexpr uint64_t GIT_PACK_ID_FILTER_SIZE = 65536 / 8;
 constexpr uint32_t GIT_OBJECT_DIRECTORY_LIMIT = 64;
 constexpr uint32_t GIT_DELTA_CACHE_ENTRY_LIMIT = 256;
 constexpr uint64_t GIT_DELTA_CACHE_SIZE = 32ull << 20;
@@ -79,22 +90,37 @@ constexpr uint32_t GIT_SYMBOLIC_REF_DEPTH_LIMIT = 5;
 // sorted ids of the index file with pread(): one read of a block in most cases, at most
 // 3 + log2(objects of the pack); packs are tried in the order of their last hit.
 //
+// A pack that cannot hold an object is not tried, and so not opened, for it: the fan-out table
+// tells for the first byte of an object id, and for a pack of at most
+// GIT_PACK_ID_FILTER_OBJECT_LIMIT objects the id filter tells for the first two, one bit per value,
+// set when an object of the pack starts with them. Both are read when the pack is opened and kept
+// while it is closed. The filter costs one read of the whole index file, at most 2 MB, and its
+// hashing, once for a file that keeps its size and modification time: it is taken only when the
+// file's checksum holds, so that a damaged file hides no object once it is mended. Without the
+// filter, a repository with more packs than may be open would open and close most of them for every
+// object that is in none of the open ones, each loose object too.
+//
 // A slot never moves, so that indices into `packs` stay valid. When a listing no longer shows the
 // index file of a pack, the pack is closed and its delta cache entries are dropped before the next
 // lookup, and a later pack reuses the slot. A pack that a new listing still shows is closed as
 // well, and so is every pack after a read that found damage: another file may have the name by now.
+// When such a read began with a pack open or an entry in the delta cache, it is repeated once from
+// the files that are there then, so that Corrupt is never the answer for what only an open file held.
 struct GitPack {
     String name;                // file name without extension, "pack-<hash>"; in the repository arena
     uint32_t object_directory_index;
     int32_t index_descriptor;   // -1 while closed
     int32_t pack_descriptor;
     uint64_t index_size;
+    int64_t index_modified_nanoseconds;   // of the index file when the pack was last opened
     uint64_t pack_size;
     uint32_t object_count;
     uint32_t fan_out[256];      // of the index file, read when the pack is first opened
+    uint8_t *id_filter;         // GIT_PACK_ID_FILTER_SIZE bytes in the repository arena that stay with the slot, or nullptr
     uint64_t last_used;
     bool is_in_use;             // the slot holds a pack
     bool has_read_fan_out;
+    bool has_id_filter;         // only with has_read_fan_out
 };
 
 // A recently reconstructed object that other objects are stored as differences against.
@@ -124,7 +150,10 @@ struct GitRepository {
     String object_directory_paths[GIT_OBJECT_DIRECTORY_LIMIT];
     // The modification time each pack directory had just before it was last listed. When an object
     // is found neither loose nor in a known pack, the pack directories are checked with stat(); if
-    // a time differs they are listed again and the lookup is repeated once.
+    // a time differs they are listed again and the lookup is repeated once. A time that a file
+    // system with a coarse clock may give to the next change as well is not kept (a whole number
+    // of milliseconds, less than three seconds old): until such a directory has rested that long,
+    // every object that is not found lists it again.
     int64_t pack_directory_modified_nanoseconds[GIT_OBJECT_DIRECTORY_LIMIT];
     uint32_t object_directory_count;
 
@@ -200,30 +229,39 @@ constexpr uint32_t GIT_REF_LIMIT = 100000;
 
 // Wherever refs are read: a loose ref file is read before packed-refs, which is the order in which
 // a concurrent `git pack-refs` cannot hide a ref, and names ending in ".lock" are lock files and
-// are left out.
+// are left out. A packed-refs file with a line that does not follow the format, or without a
+// newline at its end (a file that was cut off; git refuses it as well), gives Corrupt: from
+// git_refs_list always, from git_ref_read and git_head_read when the ref has no file of its own.
 
 // Every branch and tag that leads to a commit, ascending by kind and then by name, in `arena`.
 // A ref that cannot be read or does not lead to a commit is left out. Stops at GIT_REF_LIMIT refs
-// with LimitExceeded and a valid partial list. Reads every ref and peels every tag: for the base
-// picker, not for noticing changes. Worst case: packed-refs is read again (at most
-// GIT_PACKED_REFS_SIZE_LIMIT), at most 4 * GIT_REF_LIMIT directory entries below refs/ are looked
-// at, and for every ref its file and its object are read. It cannot be cancelled.
-GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count);
+// with LimitExceeded and a partial list; so it ends when refs/ holds more directory entries than it
+// looks at or the repository's scratch cannot hold their names. Every ref of a partial list leads
+// to the commit it leads to now. Reads every ref and peels every tag: for the base picker, not for
+// noticing changes. Worst case: packed-refs is read again (at most GIT_PACKED_REFS_SIZE_LIMIT), at
+// most 4 * GIT_REF_LIMIT directory entries below refs/ are looked at, and for every ref its file
+// and its object are read. Cancellation is checked before every directory entry and every ref;
+// `control` may be null.
+GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count, JobControl *control);
 
 // The commit one ref leads to now. Symbolic refs are followed up to GIT_SYMBOLIC_REF_DEPTH_LIMIT
 // links, annotated tags to their commit. A constant number of system calls, plus a search of the
 // kept packed-refs, which is read again first when stat() shows that the file was replaced
-// (O(its size) then). NotFound when there is no such ref.
+// (O(its size) then), plus what git_object_peel_to_commit costs. NotFound when there is no such ref
+// or it leads to a tree or a blob.
 GitResult git_ref_read(GitRepository *repository, GitRefKind kind, String name, GitObjectId *commit_id);
 
 struct GitHead {
-    GitObjectId commit_id;   // zero when is_unborn
+    GitObjectId commit_id;   // zero when is_unborn; the object id HEAD or its branch holds, see git_head_read
     String branch_name;      // "main"; empty when is_detached
     bool is_detached;        // HEAD names a commit directly
     bool is_unborn;          // HEAD names a branch that has no commit yet
 };
 
-// What HEAD of the work tree names; branch_name is in `arena`. Costs what git_ref_read costs.
+// What HEAD of the work tree names; branch_name is in `arena`. Costs what git_ref_read costs
+// without the peeling: no object is read, so that asking again and again is cheap. commit_id is
+// therefore not checked: git writes the id of a commit there, and when a repository holds another
+// id, of an object that is absent or no commit, git_commit_read says so.
 GitResult git_head_read(GitRepository *repository, Arena *arena, GitHead *head);
 
 // A value that changes whenever the index file is replaced: device, inode, size and modification

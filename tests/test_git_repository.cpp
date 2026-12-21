@@ -1,4 +1,6 @@
+#include <pthread.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "git/git_file.h"
@@ -90,6 +92,22 @@ static void test_open_and_head() {
     CHECK(git_index_read(&index, test_git_path(&test_arena, path, ".git/index"), GIT_SHA1_SIZE) == GitResult::Ok);
     CHECK(index.file_fingerprint == git_index_fingerprint(&repository));
     git_index_destroy(&index);
+    // Also when the file carries a time that nanoseconds in 64 bits cannot count, or just can.
+    for (uint32_t extreme = 0; extreme < 2; extreme += 1) {
+        struct timeval times[2] = {};
+        times[0].tv_sec = extreme == 0 ? (time_t)1 << 40 : -((time_t)1 << 40);
+        times[1].tv_sec = times[0].tv_sec;
+        CHECK(utimes(string_to_c_string(test_git_path(&test_arena, path, ".git/index"), &test_arena), times) == 0);
+        CHECK(git_index_read(&index, test_git_path(&test_arena, path, ".git/index"), GIT_SHA1_SIZE) == GitResult::Ok);
+        CHECK(index.file_fingerprint == git_index_fingerprint(&repository) && index.file_fingerprint != 0);
+        struct stat status;
+        CHECK(stat(string_to_c_string(test_git_path(&test_arena, path, ".git/index"), &test_arena), &status) == 0);
+        __int128 nanoseconds = (__int128)status.st_mtimespec.tv_sec * 1000000000 + status.st_mtimespec.tv_nsec;
+        int64_t nearest = nanoseconds > INT64_MAX ? INT64_MAX : (nanoseconds < INT64_MIN ? INT64_MIN : (int64_t)nanoseconds);
+        CHECK(index.file_modified_nanoseconds == nearest && (nearest > INT64_MAX / 2 || nearest < INT64_MIN / 2));
+        git_index_destroy(&index);
+    }
+    test_git_run(&test_arena, path, "touch .git/index");
     test_git_run(&test_arena, path, "git commit -q -m second && git checkout -q --detach HEAD~1");
     CHECK(git_head_read(&repository, &test_arena, &head) == GitResult::Ok);
     CHECK(head.is_detached && !head.is_unborn && head.branch_name.size == 0);
@@ -315,6 +333,52 @@ static void test_configuration() {
     CHECK(!repository.is_case_insensitive && repository.is_precomposing_unicode);
     git_repository_close(&repository);
 
+    // Truth values as the git program reads them: words, and integers in three bases with units.
+    const char *truth_values[] = {"true", "YES", "oN", "false", "No", "OFF", "", "\"\"", "0", "1", "-1", "+1", "00", "010", "08", "0x10", "0X0",
+                                  "0x", "0xg", "1k", "0K", "1m", "1G", "1t", "1kk", "1 k", "2147483647", "2147483648", "-2147483647",
+                                  "-2147483648", "2097151k", "2097152k", "1g", "2g", "99999999999999999999", "-", "+", "1.0", "tr ue", "maybe",
+                                  // White space that only quotes or a byte git does not take for white space keep in the value.
+                                  "\" 1\"", "\"\\t0\"", "\"\\n 1\"", "\"1 \"", "\" true\"", "\"- 1\"", "\x0b" "1", "\x0c" "0", "1\x0b", "tr\x0bue",
+                                  "0x7fffffff", "0x80000000", "-0x7FFFFFFF", "017777777777", "020000000000", "0x1k", "0xk", "1 ; comment", "\"1\"k"};
+    uint64_t failure_count_before = test_failure_count;
+    for (uint32_t index = 0; index < sizeof(truth_values) / sizeof(truth_values[0]); index += 1) {
+        char text[128];
+        snprintf(text, sizeof(text), "[core]\n\tignorecase = %s\n", truth_values[index]);
+        GitResult result = test_open_with_configuration(path, text, &repository);
+        String git_answer = test_git_run(&test_arena, path, "git config --type=bool --get core.ignorecase 2>/dev/null || echo refused");
+        if (string_equals(git_answer, string_literal("refused"))) {
+            CHECK(result == GitResult::Corrupt);
+        } else {
+            CHECK(result == GitResult::Ok && repository.is_case_insensitive == string_equals(git_answer, string_literal("true")));
+        }
+        if (test_failure_count != failure_count_before) printf("  core.ignorecase = %s: git says %s\n", truth_values[index], (const char *)git_answer.data);
+        failure_count_before = test_failure_count;
+        git_repository_close(&repository);
+    }
+    // Whole files: what the git program takes for a configuration file, the reader takes for one, and nothing else.
+    const char *syntax_texts[] = {
+        "", "\n\n", " \t\r\n", "# only a comment", "\xEF\xBB\xBF", "\xEF\xBB[a]\n", "top = 1\n[a]\n\tk = v\n", "[a]\n\tk = v\n[b",
+        "\x0b[a]\n\tk = v\n", "[a]\x0c\n\tk = v\n", "[a\x0b\"b\"]\n\tk = v\n", "[a \x0b\"b\"]\n\tk = v\n", "[a]\n\tk\x0b= v\n",
+        "[a]\n\tk = v\x0b\n", "[a]\n\tk = \\\x0b\n", "[a]\rk = v\r", "[a.b.C]\n\tk = v\n", "[a.]\n\tk = v\n", "[.a]\n\tk = v\n", "[a b]\n",
+        "[a \"b\\\"c\\d\"]\n\tk\n", "[a \"b\"] k = v\n", "[a \"b\" ]\n", "[a\t\"b\"]\n", "[a \"\"]\n\tk = v\n", "[ \"b\"]\n\tk = v\n", "[-a]\n\tk-1 = v\n",
+        "[a]\n\tk_1 = v\n", "[a]\n\tk = \"x\ny\"\n", "[a]\n\tk = x\\\n", "[a]\n\tk = x\\", "[a]\n\tk = v ; c \" open\n",
+        "[a]\n\tk = \"a;b\" # c\n", "[a]\n\tk=\n\tl\n", "[a] [b] k = v\n", "[a]]\n", "[a]\n\tk = \"v\"x\"\n", "[a]\n\tk = v\\q\n",
+        "[a]\n\tk = v\\\r\nw\n", "[a]\n\tk = \"v\\\nw\"\n", "[a]\n\tk v\n", "[a]\n\tk\n=v\n", "[a]k=v;[b]\n", "[a]\n\tk = \\t\\b\\n\\\\\\\"\n",
+    };
+    for (uint32_t index = 0; index < sizeof(syntax_texts) / sizeof(syntax_texts[0]); index += 1) {
+        GitResult result = test_open_with_configuration(path, syntax_texts[index], &repository);
+        bool is_accepted_by_git = test_git_status(&test_arena, path, "git config --list >/dev/null") == 0;
+        CHECK(result == (is_accepted_by_git ? GitResult::Ok : GitResult::Corrupt));
+        if (test_failure_count != failure_count_before) printf("  configuration file %u: git %s it\n", index, is_accepted_by_git ? "reads" : "refuses");
+        failure_count_before = test_failure_count;
+        CHECK(repository.scratch.used_size == 0);
+        git_repository_close(&repository);
+    }
+    CHECK(test_open_with_configuration(path, "[core]\n\trepositoryformatversion = +0x1\n", &repository) == GitResult::Ok);
+    git_repository_close(&repository);
+    CHECK(test_open_with_configuration(path, "[core]\n\trepositoryformatversion = 1k\n", &repository) == GitResult::UnsupportedFormat);
+    git_repository_close(&repository);
+
     const char *corrupt[] = {"[core\n", "[core]\n\tignorecase = maybe\n", "[core]\n\t= value\n", "[core]\n\tkey = \"open\n",
                              "[core]\n\tkey = bad\\escape\n", "[core]\n\trepositoryformatversion = one\n", "[]\n",
                              "[core \"sub]\n", "no section = 1\n[core]\n\t1key = 2\n", "[core]\n\tbare = perhaps\n"};
@@ -428,7 +492,7 @@ static bool test_refs_equal_oracle(GitRepository *repository, const TestRef *ora
     uint64_t arena_mark = test_arena.used_size;
     GitRef *refs = nullptr;
     uint32_t ref_count = 0;
-    bool is_equal = git_refs_list(repository, &test_arena, &refs, &ref_count) == GitResult::Ok && ref_count == oracle_count;
+    bool is_equal = git_refs_list(repository, &test_arena, &refs, &ref_count, nullptr) == GitResult::Ok && ref_count == oracle_count;
     is_equal = is_equal && repository->scratch.used_size == 0;
     for (uint32_t ref_index = 0; ref_index < ref_count && is_equal; ref_index += 1) {
         String prefix = test_ref_kind_prefix(refs[ref_index].kind);
@@ -759,7 +823,7 @@ static void test_damaged_ref_files() {
             }
             GitRef *refs = nullptr;
             uint32_t ref_count = 0;
-            GitResult list_result = git_refs_list(repository, &test_arena, &refs, &ref_count);
+            GitResult list_result = git_refs_list(repository, &test_arena, &refs, &ref_count, nullptr);
             if (list_result == GitResult::Ok) {
                 ok_list_count += 1;
                 is_round_valid = is_round_valid && test_refs_survive_damage(refs, ref_count, oracle_refs, oracle_count, file_name);
@@ -842,7 +906,7 @@ static void test_packed_refs_shapes() {
                                    "0123456789012345678901234567890123456789 refs/heads/a\n^zz\n"};
     for (uint32_t index = 0; index < 5; index += 1) {
         CHECK(test_file_write(test_git_path(&test_arena, path, ".git/packed-refs"), string_from_c_string(corrupt_files[index])));
-        CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count) == GitResult::Corrupt);
+        CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr) == GitResult::Corrupt);
         CHECK(refs == nullptr && ref_count == 0 && repository.scratch.used_size == 0);
         CHECK(git_ref_read(&repository, GitRefKind::LocalBranch, string_literal("a"), &read_id) == GitResult::Corrupt);
     }
@@ -856,13 +920,71 @@ static void test_packed_refs_shapes() {
         string_builder_append(&text, String{digits, sizeof(digits)});
         string_builder_append_byte(&text, ' ');
         string_builder_append(&text, string_from_c_string(names[index]));
-        string_builder_append(&text, string_from_c_string(index == 4 ? "" : "\r\n"));
+        string_builder_append(&text, string_from_c_string(index == 4 ? "\n" : "\r\n"));
     }
     CHECK(test_file_write(test_git_path(&test_arena, path, ".git/packed-refs"), string_builder_string(&text)));
     arena_destroy(&text_arena);
-    CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count) == GitResult::Ok);
+    CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr) == GitResult::Ok);
     CHECK(ref_count == 1 && string_equals(refs[0].name, string_literal("also-good")));
 
+    git_repository_close(&repository);
+    arena_rewind(&test_arena, arena_mark);
+}
+
+// A packed-refs file cut off at every size, as an interrupted copy leaves it: the reader refuses
+// what the git program refuses, and never lists a ref whose name is the start of another's.
+static void test_packed_refs_cut_off() {
+    uint64_t arena_mark = test_arena.used_size;
+    String path = test_repository_create("packed-cut");
+    test_git_run(&test_arena, path, "git branch packed-1 && git branch packed-22 && git tag -a -m one tag-1 && git tag light && "
+                                    "git pack-refs --all");
+    String file_path = test_git_path(&test_arena, path, ".git/packed-refs");
+    String sound;
+    test_file_read(file_path, &test_arena, &sound);
+    CHECK(sound.data != nullptr && sound.size > 300);
+    TestRef *oracle_refs = nullptr;
+    uint32_t oracle_count = 0;
+    test_refs_read_oracle(path, GIT_SHA1_SIZE, &oracle_refs, &oracle_count);
+    CHECK(oracle_count == 5);
+    GitRepository repository;
+    CHECK(git_repository_open(&repository, path) == GitResult::Ok);
+    uint32_t accepted_count = 0;
+    uint32_t asked_count = 0;
+    uint32_t failure_count = 0;
+    for (uint64_t cut_size = 0; sound.data != nullptr && cut_size <= sound.size && failure_count < 5; cut_size += 1) {
+        uint64_t round_mark = test_arena.used_size;
+        CHECK(test_file_write(file_path, string_slice(sound, 0, cut_size)));
+        GitRef *refs = nullptr;
+        uint32_t ref_count = 0;
+        GitResult result = git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr);
+        bool is_valid = result == GitResult::Ok || (result == GitResult::Corrupt && refs == nullptr && ref_count == 0);
+        for (uint32_t ref_index = 0; ref_index < ref_count; ref_index += 1) {
+            const TestRef *oracle_ref = test_refs_find(oracle_refs, oracle_count, refs[ref_index].kind, refs[ref_index].name);
+            is_valid = is_valid && oracle_ref != nullptr && git_object_id_equals(oracle_ref->commit_id, refs[ref_index].commit_id);
+        }
+        GitObjectId commit_id;
+        GitResult read_result = git_ref_read(&repository, GitRefKind::LocalBranch, string_literal("packed-1"), &commit_id);
+        is_valid = is_valid && (result == GitResult::Ok ? read_result == GitResult::Ok || read_result == GitResult::NotFound
+                                                        : read_result == GitResult::Corrupt);
+        // The git program is asked wherever the reader accepts the file, and at every fifth size.
+        if (result == GitResult::Ok || cut_size % 5 == 0) {
+            bool is_accepted_by_git = test_git_status(&test_arena, path, "git for-each-ref >/dev/null") == 0;
+            is_valid = is_valid && is_accepted_by_git == (result == GitResult::Ok);
+            if (is_valid && result == GitResult::Ok) is_valid = test_refs_match_git(&repository);
+            accepted_count += is_accepted_by_git ? 1 : 0;
+            asked_count += 1;
+        }
+        is_valid = is_valid && repository.scratch.used_size == 0;
+        CHECK(is_valid);
+        if (!is_valid) {
+            failure_count += 1;
+            printf("  packed-refs cut off after %llu of %llu bytes: git_refs_list result %u with %u refs, git_ref_read result %u\n",
+                   (unsigned long long)cut_size, (unsigned long long)sound.size, (uint32_t)result, ref_count, (uint32_t)read_result);
+        }
+        arena_rewind(&test_arena, round_mark);
+    }
+    // The empty file, and the file up to the end of each of its lines but the one that tells what a tag leads to.
+    CHECK(accepted_count >= 7 && asked_count > accepted_count + 50);
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
 }
@@ -879,7 +1001,7 @@ static void test_ref_flood() {
     uint32_t ref_count = 0;
     uint32_t packed_count = (uint32_t)test_git_scale(GIT_REF_LIMIT + 10, 2000);
     test_packed_refs_write(path, commit_id, packed_count, false);
-    GitResult result = git_refs_list(&repository, &test_arena, &refs, &ref_count);
+    GitResult result = git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr);
     if (packed_count > GIT_REF_LIMIT) {
         CHECK(result == GitResult::LimitExceeded && ref_count == GIT_REF_LIMIT);
     } else {
@@ -889,9 +1011,135 @@ static void test_ref_flood() {
     CHECK(string_equals(refs[ref_count - 1].name, packed_count > GIT_REF_LIMIT ? string_literal("b0001869F") : string_literal("b000007CF")));
     CHECK(git_object_id_equals(refs[ref_count - 1].commit_id, commit_id));
     Arena small_arena = arena_create(1 << 16);
-    CHECK(git_refs_list(&repository, &small_arena, &refs, &ref_count) == GitResult::ArenaFull);
+    CHECK(git_refs_list(&repository, &small_arena, &refs, &ref_count, nullptr) == GitResult::ArenaFull);
     CHECK(small_arena.used_size == 0 && refs == nullptr && ref_count == 0 && repository.scratch.used_size == 0);
     arena_destroy(&small_arena);
+    git_repository_close(&repository);
+    arena_rewind(&test_arena, arena_mark);
+}
+
+// Scratch that cannot hold the names of all loose refs: the list is a part of the refs, and every
+// ref in it leads to the commit its file names, not to the one that packed-refs still holds for it.
+static void test_refs_with_little_scratch() {
+    uint64_t arena_mark = test_arena.used_size;
+    String path = test_repository_create("refs-scratch");
+    constexpr uint32_t BRANCH_COUNT = 1500;
+    test_git_run(&test_arena, path, "git config core.logAllRefUpdates false && git checkout -q --detach");
+    test_git_run(&test_arena, path, "seq 1 %u | awk -v id=$(git rev-parse HEAD) '{ printf \"create refs/heads/p/r%%05d %%s\\n\", $1, id }' | "
+                                    "git update-ref --stdin && git pack-refs --all", BRANCH_COUNT);
+    test_git_run(&test_arena, path, "echo 2 > two.txt && git add . && git commit -q -m second");
+    test_git_run(&test_arena, path, "seq 1 %u | awk -v id=$(git rev-parse HEAD) '{ printf \"update refs/heads/p/r%%05d %%s\\n\", $1, id }' | "
+                                    "git update-ref --stdin", BRANCH_COUNT);
+    GitObjectId packed_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD~1");
+    GitObjectId loose_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD");
+    GitRepository repository;
+    CHECK(git_repository_open(&repository, path) == GitResult::Ok);
+    GitRef *refs = nullptr;
+    uint32_t ref_count = 0;
+    uint64_t list_mark = test_arena.used_size;
+    CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr) == GitResult::Ok && ref_count == BRANCH_COUNT + 1);
+    CHECK(git_object_id_equals(refs[0].commit_id, packed_id) && string_equals(refs[0].name, string_literal("main")));
+    arena_rewind(&test_arena, list_mark);
+    uint32_t partial_list_count = 0;
+    uint64_t partial_ref_count = 0;
+    uint64_t wrong_ref_count = 0;
+    Arena *scratch = &repository.scratch;
+    for (uint64_t free_size = 4096; free_size <= 512 * 1024; free_size += 12 * 1024) {
+        // As if a caller's own tables filled scratch up to here.
+        scratch->used_size = scratch->reserved_size - free_size;
+        GitResult result = git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr);
+        CHECK(scratch->used_size == scratch->reserved_size - free_size);
+        arena_rewind(scratch, 0);
+        CHECK(result == GitResult::Ok || result == GitResult::LimitExceeded);
+        CHECK(result == GitResult::LimitExceeded || ref_count == BRANCH_COUNT + 1);
+        for (uint32_t ref_index = 0; ref_index < ref_count; ref_index += 1) {
+            bool is_main = string_equals(refs[ref_index].name, string_literal("main"));
+            if (!git_object_id_equals(refs[ref_index].commit_id, is_main ? packed_id : loose_id)) wrong_ref_count += 1;
+        }
+        if (result == GitResult::LimitExceeded && ref_count > 0) {
+            partial_list_count += 1;
+            partial_ref_count += ref_count;
+        }
+        arena_rewind(&test_arena, list_mark);
+    }
+    CHECK(wrong_ref_count == 0);
+    CHECK(partial_list_count >= 3 && partial_ref_count > BRANCH_COUNT);
+    printf("  refs with little scratch: %u partial lists with %llu refs, %llu of them wrong\n", partial_list_count,
+           (unsigned long long)partial_ref_count, (unsigned long long)wrong_ref_count);
+    git_repository_close(&repository);
+    arena_rewind(&test_arena, arena_mark);
+}
+
+// Asks a job to stop once the functions of src/git have made `system_call_count` system calls.
+struct TestCanceller {
+    JobControl *control;
+    uint64_t system_call_count;
+    std::atomic<bool> is_running;
+    std::atomic<bool> should_stop;
+};
+
+static void *test_canceller_run(void *argument) {
+    TestCanceller *canceller = (TestCanceller *)argument;
+    canceller->is_running.store(true);
+    while (!canceller->should_stop.load()) {
+        if (git_system_call_count.load() >= canceller->system_call_count) {
+            canceller->control->is_cancel_requested.store(true);
+            break;
+        }
+    }
+    return nullptr;
+}
+
+// A list that is asked to stop stops between two refs: before it starts, and when another thread
+// asks after a tenth of the system calls that the whole list makes.
+static void test_refs_cancellation() {
+    uint64_t arena_mark = test_arena.used_size;
+    String path = test_repository_create("refs-cancel");
+    uint32_t branch_count = (uint32_t)test_git_scale(4000, 1000);
+    test_git_run(&test_arena, path, "git config core.logAllRefUpdates false");
+    test_git_run(&test_arena, path, "seq 1 %u | awk -v id=$(git rev-parse HEAD) '{ printf \"create refs/heads/many/r%%05d %%s\\n\", $1, id }' | "
+                                    "git update-ref --stdin", branch_count);
+    GitRepository repository;
+    CHECK(git_repository_open(&repository, path) == GitResult::Ok);
+    GitRef *refs = nullptr;
+    uint32_t ref_count = 0;
+    uint64_t list_mark = test_arena.used_size;
+    JobControl cancelled_control = {};
+    cancelled_control.is_cancel_requested.store(true);
+    CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, &cancelled_control) == GitResult::Cancelled);
+    CHECK(refs == nullptr && ref_count == 0 && test_arena.used_size == list_mark && repository.scratch.used_size == 0);
+
+    // With loose refs, then with the same refs in packed-refs.
+    for (uint32_t pass = 0; pass < 2; pass += 1) {
+        uint64_t system_calls_before = git_system_call_count.load();
+        JobControl idle_control = {};
+        CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, &idle_control) == GitResult::Ok && ref_count == branch_count + 1);
+        uint64_t whole_system_call_count = git_system_call_count.load() - system_calls_before;
+        arena_rewind(&test_arena, list_mark);
+        CHECK(whole_system_call_count >= branch_count);
+        bool has_stopped_early = false;
+        for (uint32_t run = 0; run < 5 && !has_stopped_early; run += 1) {
+            JobControl control = {};
+            TestCanceller canceller = {};
+            canceller.control = &control;
+            system_calls_before = git_system_call_count.load();
+            canceller.system_call_count = system_calls_before + whole_system_call_count / 10;
+            pthread_t thread;
+            int32_t thread_result = pthread_create(&thread, nullptr, test_canceller_run, &canceller);
+            ASSERT(thread_result == 0);
+            while (!canceller.is_running.load()) {
+            }
+            GitResult result = git_refs_list(&repository, &test_arena, &refs, &ref_count, &control);
+            uint64_t system_call_count = git_system_call_count.load() - system_calls_before;
+            canceller.should_stop.store(true);
+            pthread_join(thread, nullptr);
+            CHECK(result == GitResult::Cancelled && refs == nullptr && ref_count == 0);
+            CHECK(test_arena.used_size == list_mark && repository.scratch.used_size == 0);
+            has_stopped_early = result == GitResult::Cancelled && system_call_count < whole_system_call_count / 2;
+        }
+        CHECK(has_stopped_early);
+        if (pass == 0) test_git_run(&test_arena, path, "git pack-refs --all && git repack -a -d -q");
+    }
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
 }
@@ -975,7 +1223,7 @@ static void test_measurements() {
     uint32_t listed_count = 0;
     system_calls_before = git_system_call_count.load();
     start = time_now_nanoseconds();
-    CHECK(git_refs_list(&repository, &test_arena, &refs, &listed_count) == GitResult::Ok);
+    CHECK(git_refs_list(&repository, &test_arena, &refs, &listed_count, nullptr) == GitResult::Ok);
     uint64_t loose_elapsed = time_now_nanoseconds() - start;
     test_git_print_rate("git_refs_list, loose refs (refs per second)", listed_count, loose_elapsed);
     printf("  %-58s %10.1f\n", "system calls per loose ref",
@@ -984,7 +1232,7 @@ static void test_measurements() {
     test_git_run(&test_arena, path, "git pack-refs --all && git repack -a -d -q");
     system_calls_before = git_system_call_count.load();
     start = time_now_nanoseconds();
-    CHECK(git_refs_list(&repository, &test_arena, &refs, &listed_count) == GitResult::Ok);
+    CHECK(git_refs_list(&repository, &test_arena, &refs, &listed_count, nullptr) == GitResult::Ok);
     uint64_t packed_elapsed = time_now_nanoseconds() - start;
     test_git_print_rate("git_refs_list, packed refs (refs per second)", listed_count, packed_elapsed);
     printf("  %-58s %10.1f\n", "system calls per packed ref",
@@ -1004,36 +1252,42 @@ int main() {
     test_arena = arena_create(1ull << 30);
     test_root = test_directory_create(&test_arena);
     test_git_environment_set(test_root);
-    test_git_print_test_time("");
+    test_git_end_test("");
 
     test_object_id_functions();
-    test_git_print_test_time("test_object_id_functions");
+    test_git_end_test("test_object_id_functions");
     test_open_and_head();
-    test_git_print_test_time("test_open_and_head");
+    test_git_end_test("test_open_and_head");
     test_not_a_repository();
-    test_git_print_test_time("test_not_a_repository");
+    test_git_end_test("test_not_a_repository");
     test_linked_work_tree_and_submodule();
-    test_git_print_test_time("test_linked_work_tree_and_submodule");
+    test_git_end_test("test_linked_work_tree_and_submodule");
     test_configuration();
-    test_git_print_test_time("test_configuration");
+    test_git_end_test("test_configuration");
     test_configuration_include_loops();
-    test_git_print_test_time("test_configuration_include_loops");
+    test_git_end_test("test_configuration_include_loops");
     test_unsupported_formats();
-    test_git_print_test_time("test_unsupported_formats");
+    test_git_end_test("test_unsupported_formats");
     test_refs();
-    test_git_print_test_time("test_refs");
+    test_git_end_test("test_refs");
     test_path_precompose();
-    test_git_print_test_time("test_path_precompose");
+    test_git_end_test("test_path_precompose");
     test_clone_flags_and_sha256();
-    test_git_print_test_time("test_clone_flags_and_sha256");
+    test_git_end_test("test_clone_flags_and_sha256");
     test_damaged_ref_files();
-    test_git_print_test_time("test_damaged_ref_files");
+    test_git_end_test("test_damaged_ref_files");
     test_packed_refs_shapes();
-    test_git_print_test_time("test_packed_refs_shapes");
+    test_git_end_test("test_packed_refs_shapes");
+    test_packed_refs_cut_off();
+    test_git_end_test("test_packed_refs_cut_off");
     test_ref_flood();
-    test_git_print_test_time("test_ref_flood");
+    test_git_end_test("test_ref_flood");
+    test_refs_with_little_scratch();
+    test_git_end_test("test_refs_with_little_scratch");
+    test_refs_cancellation();
+    test_git_end_test("test_refs_cancellation");
     test_measurements();
-    test_git_print_test_time("test_measurements");
+    test_git_end_test("test_measurements");
 
     test_directory_remove(test_root);
     arena_destroy(&test_arena);

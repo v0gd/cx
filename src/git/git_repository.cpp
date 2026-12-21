@@ -331,7 +331,11 @@ struct GitConfigValues {
 static GitResult git_config_values_apply_format(GitConfigValues *values, const GitConfigEntry *entry) {
     if (entry->subsection.size != 0) return GitResult::Ok;
     if (git_config_entry_is(entry, string_literal("core"), string_literal("repositoryformatversion"))) {
-        return string_parse_uint64(entry->value, &values->format_version) ? GitResult::Ok : GitResult::Corrupt;
+        int32_t version = 0;
+        if (!git_config_parse_integer(entry->value, &version)) return GitResult::Corrupt;
+        // git takes a negative version for one it can read.
+        values->format_version = version < 0 ? 0 : (uint64_t)version;
+        return GitResult::Ok;
     }
     if (git_config_entry_is(entry, string_literal("core"), string_literal("bare"))) {
         return git_config_parse_bool(entry, &values->is_bare) ? GitResult::Ok : GitResult::Corrupt;

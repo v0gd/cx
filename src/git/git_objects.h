@@ -65,7 +65,11 @@ struct GitTreeEntry {
 // the name of a directory compares as if it ended in "/" (the file "foo.c" comes before the
 // directory "foo"). This is the order of the paths in GitIndex.entries. A tree whose entries are not
 // in that order or repeat a name is Corrupt, here and wherever trees are read: every search relies
-// on the order. One object read; TooLarge beyond GIT_TREE_SIZE_LIMIT. O(size of the tree).
+// on the order. So is a tree with a name that is empty, holds '/' or is "." or "..", or with a mode
+// that is not 1 to 8 octal digits. Passed on as they are: a file and a directory of one name (in
+// that order; git_tree_find_path finds the directory), a name git refuses to check out (".git"),
+// and a mode git does not write. One object read; TooLarge beyond GIT_TREE_SIZE_LIMIT. O(size of
+// the tree).
 GitResult git_tree_read(GitRepository *repository, GitObjectId tree_id, Arena *arena, GitTreeEntry **entries,
                         uint32_t *entry_count);
 
@@ -100,9 +104,12 @@ uint32_t git_tree_files_find(const GitTreeFile *files, uint32_t file_count, Stri
 // what `git merge-base` prints; among equal times the one whose object id sorts first.
 // NotFound when the histories share no commit; ObjectMissing instead when the walk met a shallow
 // boundary or an absent commit before it found one. LimitExceeded after visiting `commit_limit`
-// commits. Each commit is read once, and the walk takes at most 16 * (commit_limit + 1) steps of
-// O(log(commit_limit)) each: with more than four best common ancestors that can end it with
-// LimitExceeded before `commit_limit` commits were visited. `control` may be null.
+// commits, of which those the repository does not hold count as well. Each commit is read once,
+// and the walk takes at most 16 * (commit_limit + 1) steps of O(log(commit_limit) + parents of the
+// commit) each: with more than four best common ancestors that can end it with LimitExceeded before
+// `commit_limit` commits were visited. Memory: the repository's scratch, at most about 250 bytes
+// per commit and 16 per parent (LimitExceeded when it is full; a million commits took 160 MB).
+// Cancellation is checked at every step and before every parent; `control` may be null.
 GitResult git_merge_base(GitRepository *repository, GitObjectId first_commit_id, GitObjectId second_commit_id,
                          uint32_t commit_limit, GitObjectId *merge_base_id, JobControl *control);
 

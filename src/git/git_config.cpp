@@ -2,8 +2,9 @@
 
 #include "base/string.h"
 
+// What git takes for white space in a configuration file: not the vertical tab and the form feed.
 static bool git_config_is_space(uint8_t byte) {
-    return byte == ' ' || (byte >= '\t' && byte <= '\r');
+    return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
 }
 
 static bool git_config_is_alpha(uint8_t byte) {
@@ -191,6 +192,44 @@ bool git_config_entry_is(const GitConfigEntry *entry, String section, String key
     return string_equals_ignoring_ascii_case(entry->section, section) && string_equals_ignoring_ascii_case(entry->key, key);
 }
 
+bool git_config_parse_integer(String text, int32_t *value) {
+    uint64_t offset = 0;
+    // strtoimax(), which git reads the number with, skips these six.
+    while (offset < text.size && (text.data[offset] == ' ' || (text.data[offset] >= '\t' && text.data[offset] <= '\r'))) offset += 1;
+    bool is_negative = offset < text.size && text.data[offset] == '-';
+    if (offset < text.size && (text.data[offset] == '-' || text.data[offset] == '+')) offset += 1;
+    uint64_t base = 10;
+    if (offset < text.size && text.data[offset] == '0') {
+        base = 8;
+        uint8_t digit = offset + 2 < text.size ? ascii_to_lower(text.data[offset + 2]) : 0;
+        bool is_hexadecimal_digit = (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+        if (is_hexadecimal_digit && ascii_to_lower(text.data[offset + 1]) == 'x') {
+            base = 16;
+            offset += 2;
+        }
+    }
+    uint64_t number = 0;
+    uint64_t digit_count = 0;
+    while (offset < text.size) {
+        uint8_t byte = ascii_to_lower(text.data[offset]);
+        uint64_t digit = byte >= '0' && byte <= '9' ? byte - '0' : byte >= 'a' && byte <= 'f' ? byte - 'a' + 10 : base;
+        if (digit >= base) break;
+        number = number * base + digit;
+        if (number > INT32_MAX) return false;
+        digit_count += 1;
+        offset += 1;
+    }
+    if (digit_count == 0 || offset + 1 < text.size) return false;
+    if (offset < text.size) {
+        uint8_t unit = ascii_to_lower(text.data[offset]);
+        if (unit != 'k' && unit != 'm' && unit != 'g') return false;
+        number <<= unit == 'k' ? 10 : unit == 'm' ? 20 : 30;
+        if (number > INT32_MAX) return false;
+    }
+    *value = is_negative ? -(int32_t)number : (int32_t)number;
+    return true;
+}
+
 bool git_config_parse_bool(const GitConfigEntry *entry, bool *value) {
     if (!entry->has_value) {
         *value = true;
@@ -209,13 +248,8 @@ bool git_config_parse_bool(const GitConfigEntry *entry, bool *value) {
         *value = false;
         return true;
     }
-    if (text.data[0] == '-' || text.data[0] == '+') text = string_slice(text, 1, text.size);
-    bool is_zero = true;
-    for (uint64_t offset = 0; offset < text.size; offset += 1) {
-        if (text.data[offset] < '0' || text.data[offset] > '9') return false;
-        if (text.data[offset] != '0') is_zero = false;
-    }
-    if (text.size == 0) return false;
-    *value = !is_zero;
+    int32_t number = 0;
+    if (!git_config_parse_integer(text, &number)) return false;
+    *value = number != 0;
     return true;
 }

@@ -3,6 +3,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 
 #include "base/string.h"
 #include "git/git_objects.h"
@@ -239,10 +240,28 @@ inline String test_damage_apply(String content, uint64_t *random_state, Arena *a
     return String{bytes, size};
 }
 
-// Prints how long the test function that just returned took: the time since the last call.
-inline void test_git_print_test_time(const char *test_name) {
+// The number of descriptors this process holds open, among the first 4096.
+inline uint32_t test_git_descriptor_count() {
+    uint32_t count = 0;
+    for (int32_t descriptor = 0; descriptor < 4096; descriptor += 1) {
+        if (fcntl(descriptor, F_GETFD) != -1) count += 1;
+    }
+    return count;
+}
+
+// Called before the first test function and after every one: prints how long the function that just
+// returned took, and checks that it left open no descriptor that was not open before the first.
+inline void test_git_end_test(const char *test_name) {
     static uint64_t last_nanoseconds = 0;
+    static uint32_t descriptor_count = 0;
     uint64_t now_nanoseconds = time_now_nanoseconds();
-    if (last_nanoseconds != 0) printf("%-44s %8.0f ms\n", test_name, (double)(now_nanoseconds - last_nanoseconds) / 1e6);
-    last_nanoseconds = now_nanoseconds;
+    if (last_nanoseconds == 0) {
+        descriptor_count = test_git_descriptor_count();
+    } else {
+        printf("%-44s %8.0f ms\n", test_name, (double)(now_nanoseconds - last_nanoseconds) / 1e6);
+        uint32_t count = test_git_descriptor_count();
+        CHECK(count == descriptor_count);
+        if (count != descriptor_count) printf("  %s left %d descriptors open\n", test_name, (int32_t)count - (int32_t)descriptor_count);
+    }
+    last_nanoseconds = time_now_nanoseconds();
 }

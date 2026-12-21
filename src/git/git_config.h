@@ -38,6 +38,11 @@ bool git_config_reader_create(GitConfigReader *reader, String text, Arena *arena
 GitConfigLineKind git_config_reader_next(GitConfigReader *reader, GitConfigEntry *entry);
 
 bool git_config_entry_is(const GitConfigEntry *entry, String section, String key);
-// A key without a value, "true", "yes", "on" and every number but zero are true; "false", "no",
+// An integer as git reads one: white space, which only a quoted value starts with, an optional
+// sign, digits that are decimal, octal after "0" or hexadecimal after "0x", and an optional unit k,
+// m or g, which multiplies by 1024, its square or its cube. False for anything else and for a
+// magnitude of 2^31 or more.
+bool git_config_parse_integer(String text, int32_t *value);
+// A key without a value, "true", "yes", "on" and every integer but zero are true; "false", "no",
 // "off", zero and the empty value are false. False is returned for anything else.
 bool git_config_parse_bool(const GitConfigEntry *entry, bool *value);
