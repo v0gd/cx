@@ -10,35 +10,62 @@
 // untracked files that the ignore rules (git/git_ignore.h) do not exclude. The base is compared
 // with the disk; the git index only says which paths are tracked and, through its stat() values,
 // which files still hold the content of their index entry, so a run reads only files touched since
-// git last looked. Runs in a job. Worst case O(base files + index entries + entries of the
-// directories that are not ignored), plus reading at most hashed_size_limit bytes.
+// git last looked. Runs in a job. Worst case O(n log n) for n = base files + index entries +
+// entries of the directories that are not ignored (each directory's names are sorted), plus
+// reading at most hashed_size_limit bytes. A run makes at most one lstat() per tracked path and
+// one directory listing per directory it enters; a file that must be read costs five calls more
+// (open, fstat, one pread per 256 KB, fstat, close).
 //
 //  1. Tracked paths are examined through the index whatever the ignore rules say. The ignore rules
-//     decide only for paths that are not in the index; ignored directories are not entered.
+//     decide only for paths that are not in the index; ignored directories are entered only for
+//     the tracked paths below them.
 //  2. A file holds the content of its index entry, unread, when its size (modulo 2^32),
 //     modification time and status change time equal the entry's (nanoseconds are compared only
 //     when both are not zero) and it was modified before GitIndex.file_modified_nanoseconds.
-//     Device, inode, user, group and the executable bit are not compared.
+//     Device, inode, user, group and the executable bit are not compared. An entry of size 0 whose
+//     object id is not the empty blob's never matches: git marks an entry so whose file it could
+//     not tell from one changed in the moment the index was written.
 //  3. Any other file is read and hashed as a blob (a symbolic link: its target path). The result is
 //     kept in hashed_files and reused by later runs while the stat() values of the file stay the
 //     same, because cx never writes the index. It is kept only when the file was last modified at
 //     least GIT_HASH_RACY_MARGIN_NANOSECONDS before it was read.
 //  4. Content is compared byte for byte and, when that differs and the file contains "\r\n", once
-//     more with "\r\n" read as "\n". Other conversions git may apply (LFS and other filters, ident,
-//     working-tree-encoding) are not applied: such a file is Modified once it was touched.
+//     more with "\r\n" read as "\n". A file that holds the content of its index entry is compared
+//     through the entry's object id alone, so that it is listed alike read and unread. Other
+//     conversions git may apply (LFS and other filters, ident, working-tree-encoding) are not
+//     applied: such a file is Modified once it was touched.
 //  5. is_assumed_unchanged: taken as its index entry without stat(). is_skipped_in_work_tree,
-//     including sparse directory entries: not listed. is_intent_to_add: Added. stage != 0:
-//     Conflicted.
-//  6. A path that is in the base and on disk but not in the index is compared by content.
+//     including sparse directory entries: not listed. is_intent_to_add: Added, or compared by
+//     content when the base holds the path. stage != 0: Conflicted, one item per path.
+//  6. A path that is in the base and on disk but not in the index is compared by content, whatever
+//     the ignore rules say.
 //  7. A submodule entry is compared by the object id in the index and never entered. A directory
-//     that holds a ".git" entry is never entered; an entry named ".git" is never listed.
+//     that holds a ".git" entry is never entered: when a tracked path leads to it, nothing below it
+//     is listed; otherwise it is one Untracked item (is_directory) unless it is ignored. An entry
+//     named ".git" is never listed, and a tracked path with a component "", ".", "..", ".git"
+//     (in any case) or one that holds a zero byte is not examined.
 //  8. An untracked directory is listed file by file while it holds at most
-//     GIT_UNTRACKED_DIRECTORY_FILE_LIMIT files that are not ignored, otherwise as one entry
+//     GIT_UNTRACKED_DIRECTORY_FILE_LIMIT items that are not ignored, otherwise as one item
 //     (is_directory). A directory in which every file is ignored is not listed.
-//  9. Names read from disk are converted with git_path_precompose. When the repository
-//     is_case_insensitive, a directory entry that no index path equals byte for byte is still that
-//     tracked file when lstat() of an index path gave the same inode.
-// 10. Symbolic links are never followed; sockets, pipes and devices are not listed.
+//  9. Names read from disk are converted with git_path_precompose. A tracked path is looked for
+//     under the name the index gives it: among the names of its directory, then by lstat(), which
+//     finds it under any name the file system takes for the same. When the repository
+//     is_case_insensitive, the directory entry with the inode lstat() gave is then that tracked
+//     path and not an untracked one; among hard links, the entry whose name differs from the
+//     tracked one only in the case of ASCII letters. Untracked paths below a tracked directory
+//     carry the directory's name as the index spells it.
+// 10. Symbolic links are never followed; sockets, pipes and devices are not listed, except as the
+//     Modified state of a path the base holds.
+//
+// Added and Removed describe the disk: a path of the index that the base does not hold is Added
+// only when a file or symbolic link is on disk, and a path of the base with a directory, socket,
+// pipe or device in its place is Modified.
+//
+// The work tree is opened once and every directory is opened below that descriptor by its path in
+// the work tree, so a work tree that is moved during a run is walked to its end as the directory it
+// was. A directory whose path below the work tree is longer than one system call takes (PATH_MAX),
+// or leads through a symbolic link by the time it is opened, is taken as absent: the tracked paths
+// below it are Removed and nothing untracked below it is listed. git does not reach it either.
 
 enum struct GitChangeKind : uint8_t {
     Added,        // in the index, not in the base
@@ -49,21 +76,25 @@ enum struct GitChangeKind : uint8_t {
 };
 
 struct GitChangedFile {
-    String path;                // in the index's spelling; Untracked: as on disk, precomposed
+    String path;                // in the index's spelling; Untracked: as on disk, precomposed; a zero byte follows it
     GitChangeKind kind;
-    bool is_directory;          // Untracked only: a directory listed as a whole
-    bool is_unverified;         // Modified only: stat() values differ but the content was not read (a limit was reached)
+    bool is_directory;          // Untracked only: a directory listed as a whole; its path ends in "/"
+    // Modified only: stat() values differ but the content was not read: a limit was reached, or the
+    // file could not be read or was written while it was read.
+    bool is_unverified;
     uint32_t base_file_index;   // into the request's base_files; INVALID_INDEX when the path is not in the base
 };
 
-// The object id of a work tree file that a run had to read.
+// The object id of a work tree file that a run had to read. Paths with one path_hash share an
+// entry, which is that of the file read last; the stat() values tell whose it is.
 struct GitHashedFile {
-    uint64_t path_hash;
+    uint64_t path_hash;         // hash_bytes of the path
     uint64_t size;
     uint64_t inode;
     int64_t modified_nanoseconds;
     int64_t changed_nanoseconds;
     GitObjectId id;
+    GitObjectId converted_id;   // of the content with "\r\n" read as "\n"; zero when the content holds no "\r\n"
 };
 
 constexpr uint32_t GIT_CHANGED_FILE_LIMIT = 1u << 20;
@@ -76,10 +107,11 @@ struct GitChangedFiles {
     Arena arena;                         // paths and items of the latest run
     GitChangedFile *items;               // ascending by path as unsigned bytes
     uint32_t count;
-    bool is_truncated;                   // GIT_CHANGED_FILE_LIMIT reached
+    bool is_truncated;                   // GIT_CHANGED_FILE_LIMIT reached or the arena full: the list ends early
     // index.lock existed when the run began or ended: git was at work and the list may mix two states.
     bool has_seen_index_lock;
     uint64_t index_fingerprint;          // GitIndex.file_fingerprint of the index this run read
+    uint64_t hashed_size;                // bytes of files and symbolic links this run read
     // Survive from run to run. When hashed_files is full, the next run starts it empty.
     Array<GitHashedFile> hashed_files;
     HashIndex hashed_file_index;         // GitHashedFile.path_hash -> index in hashed_files
@@ -88,7 +120,11 @@ struct GitChangedFiles {
 struct GitChangedFilesRequest {
     const GitTreeFile *base_files;       // from git_tree_list_files; count 0 when there is no base commit
     uint32_t base_file_count;
-    String directory_path;               // only paths at or below this directory of the work tree; empty for all
+    // Only paths at or below this path of the work tree; empty for all. Components are separated
+    // by one "/" and none is "", "." or ".."; a tracked path is given as the index spells it. The
+    // directories above it are listed but not examined, and rule 8 counts from this path down: an
+    // untracked directory above it is not listed as a whole.
+    String directory_path;
     uint64_t hashed_file_size_limit;     // a larger file whose stat() values differ is Modified, is_unverified
     uint64_t hashed_size_limit;          // bytes one run may read in total; after that as above
 };
@@ -96,7 +132,16 @@ struct GitChangedFilesRequest {
 // `changed_files` is zero-filled before the first run and passed again to every later run. A list
 // is shown only when its index_fingerprint equals git_index_fingerprint(repository) after the run
 // and has_seen_index_lock is false; otherwise the application keeps the previous list and runs
-// again after the next change it is told of. `control` may be null.
+// again after the next change it is told of. `base_files` ascend by path. `control` may be null;
+// its sizes count index entries and base files. Cancellation is looked for in every directory,
+// every 256 entries of a directory and before every 256 KB read from a file; sorting the names of
+// one directory is one step (a directory of 100 thousand entries is read and sorted in 50 ms).
+// Uses the repository's scratch. Any result but Ok leaves an empty list and keeps hashed_files:
+// NotFound for a directory_path that is not as described; what git_index_read returns for an index
+// that cannot be read (a missing index is an empty one); SystemError when the work tree or a
+// directory with tracked paths cannot be listed, or the directory that was walked is no longer the
+// one at the path of the work tree when the run ends;
+// TooLarge when the scratch cannot hold the entries of the directories on one path; Cancelled.
 GitResult git_changed_files_list(GitRepository *repository, const GitChangedFilesRequest *request, GitChangedFiles *changed_files,
                                  JobControl *control);
 void git_changed_files_destroy(GitChangedFiles *changed_files);
