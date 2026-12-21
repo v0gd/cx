@@ -23,3 +23,7 @@ bool side_panel_handle_command(App *, Command) {
 }
 
 void side_panel_draw(App *, Rectangle) {}
+
+void side_panel_append_session_text(const App *, uint32_t, StringBuilder *) {}
+
+void side_panel_restore_session_text(App *, uint32_t, String) {}

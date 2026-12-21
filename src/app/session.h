@@ -2,43 +2,315 @@
 
 #include "app/job_kind.h"
 #include "base/base.h"
+#include "base/memory.h"
+#include "base/string.h"
+#include "file/file.h"
 #include "platform/platform.h"
 
 struct App;
 struct Job;
 
-// LATER PART: what outlasts a run and what changes underneath it. Saving the projects, tabs and
-// view positions and restoring them at the next start (Settings.should_restore_session, a start
-// without paths); reading the settings and the theme again when their files change; and offering
-// the in-place rewrites that did not finish (file_recovery_list). Until the part is written
-// nothing is saved, restored or read again.
+// The session: what the next start restores. And what a start does besides: it offers the
+// in-place rewrites that did not finish (file_recovery_list) and removes the private copies an
+// earlier run left behind (file_private_copy_remove_leftovers).
+//
+// What is kept: the projects in the order of their buttons and which one is active; per project
+// its tabs in order, which one is active, and what project_git and side_panel keep for it as text
+// (see "Texts of other parts" below); per tab the file, the selections and the scroll position of
+// its view; the width of the side panel and whether it is shown; the font size the font size
+// commands chose; and the soft wrap the user toggled, for as long as it differs from the settings.
+// A document without a file has no tab in the session, and unsaved text is never part of it: a
+// tab is kept as its file.
+//
+// The session file is "session" in the user's state directory (user_directory_path), replaced as
+// a whole by file_write_all. It is written SESSION_WRITE_DELAY_NANOSECONDS after the last
+// session_request_write and once more when the application ends; never when its text would be
+// what the file holds already, so an idle editor writes nothing, and never while a session is
+// still being restored. For a write the main loop thread copies what is kept into the arena of a
+// job (paths, texts and the positions of SessionTabState: no document is read), and the job
+// makes the text, compares it and writes it. A write that fails is an error in the status line,
+// once for as long as the reason stays the same; the editor goes on, and the next change tries
+// again. The positions of a tab are those its view had when the tab was the active one last:
+// a view that follows edits made through another tab of its document is written where it was.
+// Two editors with the same user directories each write their own whole session; the file is
+// that of the one that wrote last. In a headless run no timer is armed for the delay, so the
+// session is written by the first frame that runs after the delay has passed, and at the end.
+//
+// The format is the key = value text of app/key_value.h, in blocks. A block is a run of lines that
+// ends with a `check` line; a block whose check does not hold is left out with everything that
+// depends on it, and what the other blocks say is used.
+//
+//     version = 1                      the first line of the file; a file with another version, or
+//     font_size = 41700000             without this line, is not used at all
+//     soft_wrap = true
+//     side_panel_visible = true
+//     side_panel_cells = 30
+//     check = 0F1E2D3C4B5A6978
+//     project = /Users/me/cx           a block per project, in the order of the buttons
+//     active = true                    on the active project only
+//     project_git = base main
+//     side_panel = files
+//     check = ...
+//     tab = /Users/me/cx/src/a.cpp     a block per tab of the project above, in the order of the tabs
+//     active = true                    on the active tab of the project only
+//     used = 12                        larger for the tab that was shown more recently
+//     scroll = 120 0 3F000000 0        line, byte in the line, part of the top row scrolled out, first cell
+//     selection = 130 4 131 0          anchor line, byte in the line, caret line, byte in the line;
+//     selection = 140 0 140 0          ascending, one line per selection
+//     main_selection = 1               index of the main selection; left out when it is 0
+//     check = ...
+//
+// Lines are 0-based, bytes count from the start of the line. The two fractions of `scroll` and
+// `font_size` are the bit patterns of 32-bit floats in hexadecimal, so that they read back
+// exactly. A path or a text of another part may hold any byte: '%', every byte below 0x20, 0x7F,
+// and a space at the start or the end are written as '%' and two hexadecimal digits, everything
+// else as it is; reading turns every such triple back and refuses a '%' that is not followed by
+// two hexadecimal digits, and a path that is empty or holds a zero byte.
+// `check` is the FNV-1a hash (64 bits, 16 hexadecimal digits) of the lines of its block as the
+// reader sees them: key, '=', value, '\n' for each. The hash of a tab block starts from the check
+// of its project, so that a tab is never restored into another project than its own.
+//
+// Limits. A view with more than SESSION_SELECTION_LIMIT selections keeps its main one. A session
+// whose text would be larger than SESSION_FILE_SIZE_LIMIT leaves out tabs, least recently shown
+// first, until it fits, and says so in the status line. A path cannot be too long for the file
+// (APP_PATH_SIZE_LIMIT is what a tab can have). A file that is larger than the limit is not read.
+//
+// Restoring happens in session_create, on the main loop thread and before the first frame, when
+// Settings.should_restore_session is set: one file of at most SESSION_FILE_SIZE_LIMIT is read and
+// parsed, and every project and tab is opened as a command of the user would open it
+// (file_path_resolve, file_identity_read, project_add, tab_open: a few system calls each, whatever
+// the size of the file), so documents load in jobs. The paths of the command line are opened
+// after it, on top. Projects whose directory and tabs whose file no longer exist are left out,
+// with one message for all that also counts the blocks that could not be read. A file that is
+// larger than the limit, from another version or without a version is not used, with a message,
+// and stays as it is until a change is written over it. While fewer than
+// SESSION_JOB_RESERVE_COUNT jobs are free the remaining tabs wait: session_update opens them in
+// later frames, at most SESSION_RESTORE_TABS_PER_FRAME in each, behind whatever was opened
+// meanwhile and without taking the active tab away. Selections and scroll position are applied
+// when the document of a tab has loaded, clamped to the lines and bytes the file has now; a tab
+// whose file cannot be loaded is closed by the core as any other.
+//
+// At a start, restoring or not, one job lists the unfinished rewrites and removes the private
+// copies that an earlier run left behind; a failure of either is a message in the status line.
+// For each unfinished rewrite, at most SESSION_RECOVERY_LIMIT per start, a question
+// (QuestionOwner::Session) offers to open the file and its recovery file side by side as two
+// tabs, to discard the recovery file (file_recovery_discard, in a job), or to decide later, which
+// leaves everything for the next start to ask again. Nothing is ever written to the user's file.
 //
 // State: Session, one for the application (App.session). Only this part writes it. Of the core's
-// state it opens projects and tabs through app_open_path, sets view positions of tabs it
-// restored, and replaces App.settings and App.theme through the functions the core has for that.
+// state it opens projects and tabs through the functions of app/project.h, sets the selections
+// and the scroll position of tabs it restored, and, when it restores, App.is_side_panel_visible,
+// App.side_panel_cell_count and App.chosen_font_size, for which the core has no function.
+//
+// Texts of other parts. project_git and side_panel each keep one text per project in the session,
+// which the session neither reads nor changes: any bytes, at most SESSION_PART_TEXT_SIZE_LIMIT.
+// <part>_append_session_text appends the text of a project to `text`; a text that is empty or
+// does not fit is not kept. <part>_restore_session_text gets the text back, right after the
+// project was added (<part>_create has run, no tab exists yet); it is called only when a text was
+// kept, and the text is valid during the call. A part calls session_request_write when its text
+// changes other than by a key, text, press or scroll of the user.
+void project_git_append_session_text(const App *app, uint32_t project_index, StringBuilder *text);
+void project_git_restore_session_text(App *app, uint32_t project_index, String text);
+void side_panel_append_session_text(const App *app, uint32_t project_index, StringBuilder *text);
+void side_panel_restore_session_text(App *app, uint32_t project_index, String text);
+
+constexpr uint32_t SESSION_VERSION = 1;
+constexpr uint64_t SESSION_FILE_SIZE_LIMIT = 4ull << 20;
+constexpr uint32_t SESSION_PROJECT_LIMIT = 16;
+constexpr uint32_t SESSION_TAB_LIMIT = 1024;
+constexpr uint32_t SESSION_SELECTION_LIMIT = 16;
+constexpr uint64_t SESSION_PATH_SIZE_LIMIT = 4096;
+constexpr uint64_t SESSION_PART_TEXT_SIZE_LIMIT = 16 * 1024;
+// A wider side panel is read as this many cells.
+constexpr uint32_t SESSION_SIDE_PANEL_CELL_LIMIT = 1024;
+constexpr uint64_t SESSION_WRITE_DELAY_NANOSECONDS = 1000000000;
+constexpr uint32_t SESSION_JOB_RESERVE_COUNT = 64;
+constexpr uint32_t SESSION_RESTORE_TABS_PER_FRAME = 8;
+// Unfinished rewrites that one start offers; further ones are offered by the next start.
+constexpr uint32_t SESSION_RECOVERY_LIMIT = 16;
+
+struct SessionSelection {
+    uint64_t anchor_line;
+    uint64_t anchor_line_offset;   // bytes from the start of the line
+    uint64_t caret_line;
+    uint64_t caret_line_offset;
+};
+
+// The selections and the scroll position of a view, by line.
+struct SessionPositions {
+    uint64_t top_line;
+    uint64_t top_line_offset;
+    float top_row_fraction;
+    float first_cell;
+    uint32_t selection_count;        // 0: no positions are known, and the others are 0
+    uint32_t main_selection_index;
+    SessionSelection selections[SESSION_SELECTION_LIMIT];
+};
+
+struct SessionTab {
+    String path;
+    bool is_active;
+    uint64_t use_sequence;
+    SessionPositions positions;
+};
+
+struct SessionProject {
+    String path;
+    bool is_active;
+    String project_git_text;
+    String side_panel_text;
+    uint32_t first_tab;   // in SessionContent.tabs
+    uint32_t tab_count;
+};
+
+// What a session file holds. The tabs of a project are contiguous and the projects are in order.
+struct SessionContent {
+    float chosen_font_size;      // 0 when none was chosen
+    bool has_soft_wrap;          // the user toggled soft wrap away from the settings
+    bool should_wrap_lines;
+    bool has_side_panel;         // the two members below are known
+    bool is_side_panel_visible;
+    uint32_t side_panel_cell_count;
+    SessionProject *projects;
+    uint32_t project_count;
+    SessionTab *tabs;
+    uint32_t tab_count;
+};
+
+// The text of a session file for `content`, in `arena`. Tabs are left out, the one with the
+// smallest use_sequence first, until the text is at most `size_limit` bytes; `left_out_tab_count`
+// says how many. False, with the arena as it was, when the arena is full or the text without any
+// tab is larger than the limit. O(size of the text), plus O(tabs * log tabs) when tabs are left out.
+bool session_content_format(const SessionContent *content, uint64_t size_limit, Arena *arena, String *text,
+                            uint32_t *left_out_tab_count);
+
+enum struct SessionParseResult : uint8_t {
+    Ok,
+    Damaged,        // the first line is not a version
+    OtherVersion,
+    ArenaFull,
+};
+
+// Reads the text of a session file. `content`, its strings included, is in `arena`. Blocks that
+// cannot be used (a check that does not hold, a line that means nothing, a tab without its
+// project, more projects or tabs than the limits) are counted in `left_out_block_count` and
+// skipped; numbers that are out of range are clamped. After every result but Ok the content is
+// empty. O(text.size).
+SessionParseResult session_content_parse(String text, Arena *arena, SessionContent *content, uint32_t *left_out_block_count);
 
 enum struct SessionJobKind : uint8_t {
-    First = JOB_KIND_SESSION_FIRST,
+    Write = JOB_KIND_SESSION_FIRST,   // session_content_format and file_write_all of the session file
+    Start,                            // file_recovery_list and file_private_copy_remove_leftovers
+    DiscardRecovery,                  // file_recovery_discard
 };
 
 struct SessionJobParameters {
-    uint8_t unused;
+    // Write: what to write, with its strings in the job's arena, and what the session file holds
+    // as far as the session knows, which stays as it is while the job runs.
+    SessionContent content;
+    String written_text;
+    String recovery_path;   // DiscardRecovery: in the job's arena
 };
 
 struct SessionJobResult {
-    uint8_t unused;
+    // Write. Ok with is_written false: the text is what the file holds already. TooLarge: the
+    // session does not fit into SESSION_FILE_SIZE_LIMIT even without a tab.
+    FileResult write_result;
+    bool is_written;
+    String text;                       // the text of the content, in the job's arena; empty unless Ok
+    uint32_t left_out_tab_count;
+    // Start.
+    FileResult recovery_result;
+    FileRecovery *recoveries;          // in the job's arena
+    uint32_t recovery_count;           // one more than SESSION_RECOVERY_LIMIT when there are more
+    FileResult leftover_result;
+};
+
+// What the session knows about the tab at the same index of App.tabs.
+struct SessionTabState {
+    uint64_t use_sequence;
+    // The positions the session file gave the tab wait for its document to load.
+    bool is_restore_pending;
+    // Where the view was when the tab was the active tab last, or what the session file said.
+    SessionPositions positions;
+};
+
+struct SessionRecovery {
+    String path;            // in Session.recovery_arena
+    String recovery_path;
 };
 
 struct Session {
-    uint8_t unused;
+    bool is_created;
+    // The session differs from what was written, or may: it is written at write_due_nanoseconds.
+    bool is_write_requested;
+    uint64_t write_due_nanoseconds;
+    uint32_t write_job_index;            // INVALID_INDEX when no write is running
+    // What the session file holds: what was read from it at the start or written to it last.
+    // Empty with null data when that is not known.
+    Arena text_arena;
+    String written_text;
+    FileResult last_write_result;        // so that a failure that repeats is reported once
+    uint32_t last_left_out_tab_count;    // and so is a session that does not fit
+    Arena scratch;                       // of one function call
+
+    Array<SessionTabState> tab_states;   // APP_TAB_LIMIT of them
+    // The tab whose view may have moved on from its positions in tab_states: the active tab at the
+    // last session_request_write; INVALID_INDEX when there was none.
+    uint32_t followed_tab_index;
+    uint64_t use_sequence;
+    // What the settings say about soft wrap, as opposed to what the user toggled.
+    bool should_wrap_lines_by_settings;
+    bool should_read_wrap_setting;       // the settings are read again in this frame
+
+    // The session that is being restored, while tabs of it are not opened yet.
+    Arena restore_arena;
+    SessionContent restore_content;
+    bool is_restore_running;
+    bool is_restore_step_running;        // tabs are being opened right now: nothing is followed
+    uint32_t restore_next_tab;                               // in restore_content.tabs
+    uint32_t restore_project_indices[SESSION_PROJECT_LIMIT]; // in App.projects; INVALID_INDEX when it was not restored
+    uint32_t restore_project_generations[SESSION_PROJECT_LIMIT];
+    // The tab the restoring left active in each project, to see whether somebody else chose one since.
+    uint32_t restore_active_tab_indices[SESSION_PROJECT_LIMIT];
+    uint32_t restore_pending_position_count; // tabs with is_restore_pending
+    uint32_t restore_missing_project_count;
+    uint32_t restore_missing_file_count;
+    uint32_t restore_refused_tab_count;      // tabs that a limit of the application refused
+    uint32_t restore_left_out_block_count;
+
+    // The unfinished rewrites the user is asked about, one after the other.
+    Arena recovery_arena;
+    SessionRecovery recoveries[SESSION_RECOVERY_LIMIT];
+    uint32_t recovery_count;
+    uint32_t next_recovery; // the one to ask about next
+    bool is_recovery_asked; // the question about recoveries[next_recovery] is open
+    bool has_more_recoveries;
 };
 
-// Called once when the application starts, after the paths of the command line were opened, and
-// once when it ends, before the projects are closed: the last moment to write the session, which
-// must not start a job then (file_write_all is bounded by the size of the session file).
+// Called once when the application starts, before the paths of the command line are opened, so
+// that they come on top of the session that is restored here; and once when it ends, before the
+// jobs are taken for the last time and the projects are closed: the last moment to write the
+// session, which is done without a job (file_write_all of at most SESSION_FILE_SIZE_LIMIT bytes)
+// after a write job that is running has ended. A failure of this last write has nobody to tell.
 void session_create(App *app);
 void session_destroy(App *app);
-// As the functions of the same names in app/project_files.h.
+// Something the session keeps has changed, or may have: the session is written
+// SESSION_WRITE_DELAY_NANOSECONDS later. The core calls this for every key, text, press, release
+// and scroll, for a pointer move while the left button is held, and whenever a project or a tab is
+// opened, closed or selected; O(SESSION_SELECTION_LIMIT) when the active tab is another one than
+// at the last call, O(1) otherwise.
+void session_request_write(App *app);
+// The tab is being closed: what the session knows about it is void. The core calls this from
+// tab_destroy.
+void session_forget_tab(App *app, uint32_t tab_index);
+// As the functions of the same names in app/project_files.h. The update costs nothing while
+// nothing is due. A write that is due copies what the session keeps into the arena of its job on
+// the main loop thread, O(projects + tabs + size of their paths and texts), which the measurement
+// in tests/test_app_session_limits.cpp shows for the largest session (0.1 ms); the job makes the
+// text and writes it. While positions wait for documents to load the update looks at every tab,
+// O(APP_TAB_LIMIT), and applying the positions of one tab is O(SESSION_SELECTION_LIMIT) lookups
+// of a line in the document. While tabs wait to be opened it opens SESSION_RESTORE_TABS_PER_FRAME.
 void session_update(App *app);
 void session_execute_job(Job *job);
 void session_handle_job(App *app, uint32_t job_index);

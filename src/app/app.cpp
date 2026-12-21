@@ -131,8 +131,8 @@ void app_create(App *app, const AppOptions *options) {
     editing_create(app);
     find_strip_create(app);
     quick_open_create(app);
-    for (uint32_t index = 0; index < app->options.path_count; index += 1) app_open_path(app, app->options.paths[index]);
     session_create(app);
+    for (uint32_t index = 0; index < app->options.path_count; index += 1) app_open_path(app, app->options.paths[index]);
 }
 
 void app_destroy(App *app) {
@@ -425,6 +425,7 @@ static bool app_handle_input_event(App *app, const PlatformEvent *event) {
         // drawn, so a key behind it waits for the next frame to stay behind it.
         if (app->has_frame_pointer_events) return false;
         app_handle_key(app, event);
+        session_request_write(app);
         return true;
     case PlatformEventKind::WindowFocus:
         if (!ui_handle_event(&app->ui, event)) return false;
@@ -436,6 +437,11 @@ static bool app_handle_input_event(App *app, const PlatformEvent *event) {
     default:
         if (!ui_handle_event(&app->ui, event)) return false;
         app->has_frame_pointer_events = true;
+        if (event->kind == PlatformEventKind::PointerPress || event->kind == PlatformEventKind::PointerRelease ||
+            event->kind == PlatformEventKind::Scroll ||
+            (event->kind == PlatformEventKind::PointerMove && app->ui.pressed_item_id != 0)) {
+            session_request_write(app);
+        }
         return true;
     }
 }

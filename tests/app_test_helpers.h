@@ -18,7 +18,23 @@ static App app;
 static TestFiles files;
 static String frame_directory;
 
-static inline void app_begin(uint32_t width, uint32_t height, float scale_factor, const String *paths, uint32_t path_count) {
+// Removes what a run leaves in the user's state directory for the next start: the session file
+// and the recovery files of unfinished rewrites.
+static inline void app_forget_last_run() {
+    uint64_t used_size = files.arena.used_size;
+    unlink(test_c_string(test_user_path(&files, "state/session")));
+    FileRecovery *recoveries = nullptr;
+    uint32_t recovery_count = 0;
+    if (file_recovery_list(256, &files.arena, &recoveries, &recovery_count) == FileResult::Ok) {
+        for (uint32_t index = 0; index < recovery_count; index += 1) file_recovery_discard(recoveries[index].recovery_path);
+    }
+    arena_rewind(&files.arena, used_size);
+}
+
+// Starts the application as the next start of the same user: with the session and the unfinished
+// rewrites the last run left.
+static inline void app_begin_again(uint32_t width, uint32_t height, float scale_factor, const String *paths,
+                                   uint32_t path_count) {
     PlatformOptions platform_options = {};
     platform_options.is_headless = true;
     platform_options.headless_width = width;
@@ -34,6 +50,12 @@ static inline void app_begin(uint32_t width, uint32_t height, float scale_factor
     options.path_count = path_count;
     app_create(&app, &options);
     app_run_until_idle(&app);
+}
+
+// Starts the application as its first start: no session is restored and no rewrite is unfinished.
+static inline void app_begin(uint32_t width, uint32_t height, float scale_factor, const String *paths, uint32_t path_count) {
+    app_forget_last_run();
+    app_begin_again(width, height, scale_factor, paths, path_count);
 }
 
 static inline void app_end() {

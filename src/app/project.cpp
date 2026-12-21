@@ -40,6 +40,7 @@ void project_select(App *app, uint32_t project_index) {
     app->active_project_index = project_index;
     app->projects[project_index].should_show_active_tab = true;
     app->is_draw_needed = true;
+    session_request_write(app);
 }
 
 uint32_t project_add(App *app, String resolved_directory) {
@@ -126,6 +127,7 @@ void tab_select(App *app, uint32_t tab_index) {
     project->active_tab_position = position;
     project->should_show_active_tab = true;
     app->is_draw_needed = true;
+    session_request_write(app);
 }
 
 void tab_select_relative(App *app, int32_t step) {
@@ -206,6 +208,7 @@ void tab_destroy(App *app, uint32_t tab_index) {
     uint32_t position = project_tab_position(project, tab_index);
     ASSERT(position != INVALID_INDEX);
     if (app_active_tab(app) == tab_index) editing_end_composition(app);
+    session_forget_tab(app, tab_index);
     project_git_destroy_tab(app, tab_index);
     if (app->editing.unfinished_tab_index == tab_index) app->editing.unfinished_tab_index = INVALID_INDEX;
     hunk_details_destroy(&tab->hunk_details);
@@ -222,6 +225,7 @@ void tab_destroy(App *app, uint32_t tab_index) {
     project->should_show_active_tab = true;
     app_document_release(app, document_index);
     app->is_draw_needed = true;
+    session_request_write(app);
 }
 
 bool tab_close(App *app, uint32_t tab_index) {
@@ -275,6 +279,7 @@ void project_destroy(App *app, uint32_t project_index) {
         if (app->project_count > 0) project_select(app, app->project_order[minimum(order_position, app->project_count - 1)]);
     }
     app->is_draw_needed = true;
+    session_request_write(app);
 }
 
 void projects_destroy(App *app) {

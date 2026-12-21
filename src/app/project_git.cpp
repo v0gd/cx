@@ -37,3 +37,7 @@ bool project_git_handle_command(App *, Command) {
 void project_git_add_status_items(App *) {}
 
 void project_git_draw(App *, Rectangle) {}
+
+void project_git_append_session_text(const App *, uint32_t, StringBuilder *) {}
+
+void project_git_restore_session_text(App *, uint32_t, String) {}
