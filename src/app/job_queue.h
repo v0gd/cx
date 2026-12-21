@@ -52,11 +52,13 @@ struct JobQueue {
     uint64_t finish_sequences[JOB_LIMIT];
     uint64_t next_sequence;
     uint32_t waiting_worker_count;
+    bool is_created;
     bool is_closed;
 };
 
 void job_queue_create(JobQueue *queue);
-// Call after job_queue_close, once every worker thread has ended.
+// Call after job_queue_close, once every worker thread has ended, so that no job is Running. Jobs
+// in the other states need not be released first.
 void job_queue_destroy(JobQueue *queue);
 
 // Main loop thread. A Free job becomes Preparing; INVALID_INDEX when all JOB_LIMIT are in use, in
@@ -73,7 +75,14 @@ void job_queue_release(JobQueue *queue, uint32_t job_index);
 // Queued and Running jobs.
 uint32_t job_queue_unfinished_count(JobQueue *queue);
 // From now on job_queue_wait returns INVALID_INDEX, also to the workers waiting in it. Jobs that
-// are Queued stay Queued and are never run; Running jobs finish as usual.
+// are Queued stay Queued and are never run, and so do jobs that are started later; Running jobs
+// finish and are taken as usual. A job that must not be lost, such as a save, therefore has to be
+// Finished before the queue is closed. Closing a closed queue does nothing.
+//
+// To shut down: close, wait until every worker thread has ended, then take what is Finished. Every
+// job that was started and is not taken by then is Queued and was never run:
+// job_queue_take_finished never returns it, job_queue_unfinished_count counts it for good, and its
+// table entry belongs to the main loop thread again.
 void job_queue_close(JobQueue *queue);
 
 // Worker threads. Blocks until a Queued job may run (no Running job has its lane), makes the

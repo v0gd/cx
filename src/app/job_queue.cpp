@@ -10,9 +10,13 @@ static void job_queue_unlock(JobQueue *queue) {
     ASSERT(result == 0);
 }
 
-// Called once for each job that became runnable. That is enough: a worker waits only after it found
-// no runnable job while it held the mutex, so every runnable job is either still to be seen by a
-// worker that is awake or has woken one that waited.
+// Called with the mutex held, once for each job that became runnable. That is enough, because
+// whenever the mutex is free, no worker sleeps in pthread_cond_wait or at least as many workers are
+// about to look for a job (woken and not yet looking, or entering job_queue_wait) as jobs are
+// runnable. A job that becomes runnable keeps that true: it wakes a sleeping worker, and when none
+// sleeps, which includes workers that count as waiting but are already woken, the signal is not
+// needed. A worker that looks keeps it true: it takes a runnable job, or finds none and only then
+// sleeps. Workers that neither sleep nor look run a job and look when they have finished it.
 static void job_queue_wake_one_worker(JobQueue *queue) {
     if (queue->waiting_worker_count == 0) return;
     int32_t result = pthread_cond_signal(&queue->job_became_runnable);
@@ -25,13 +29,12 @@ void job_queue_create(JobQueue *queue) {
     ASSERT(mutex_result == 0);
     int32_t condition_result = pthread_cond_init(&queue->job_became_runnable, nullptr);
     ASSERT(condition_result == 0);
-    // Sequences start at 1 so that job_queue_destroy can tell a created queue from a zero-filled one.
-    queue->next_sequence = 1;
+    queue->is_created = true;
 }
 
 void job_queue_destroy(JobQueue *queue) {
     // A zero-filled queue has no mutex to lock, and no other thread uses a queue that is destroyed.
-    if (queue->next_sequence != 0) {
+    if (queue->is_created) {
         job_queue_lock(queue);
         ASSERT(queue->is_closed);
         ASSERT(queue->waiting_worker_count == 0);

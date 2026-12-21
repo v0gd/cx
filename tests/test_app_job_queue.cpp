@@ -13,7 +13,8 @@
 // Times are values of one atomic counter that every event increments, so all threads agree on the
 // order of two events.
 
-constexpr uint32_t TEST_WORKER_LIMIT = 16;
+// More than the machine has cores, so that workers are also descheduled in the middle of a call.
+constexpr uint32_t TEST_WORKER_LIMIT = 48;
 constexpr uint32_t TEST_COUNTER_COUNT = 8;
 constexpr uint64_t TEST_TIMEOUT_NANOSECONDS = 30ull * 1000 * 1000 * 1000;
 
@@ -21,6 +22,7 @@ struct TestJob {
     uint32_t record_index;
     uint32_t spin_count;
     bool should_yield;
+    uint32_t sleep_microseconds;
     // Counter the job increments when it begins; INVALID_INDEX for none.
     uint32_t arrival_counter_index;
     // Counter the job waits for until it reaches gate_target; INVALID_INDEX for none.
@@ -125,6 +127,7 @@ static void *test_worker_run(void *parameter) {
         for (uint32_t spin = 0; spin < job->spin_count; spin += 1) random_next(&work_state);
         record->work_result = work_state;
         if (job->should_yield) sched_yield();
+        if (job->sleep_microseconds != 0) usleep(job->sleep_microseconds);
         worker->executed_count += 1;
         // After job_queue_finish the table entry may belong to the main thread again. The record's
         // finished_time is read only after the workers ended.
@@ -263,7 +266,7 @@ static uint32_t test_pool_wait_and_take_job(TestPool *pool) {
     }
 }
 
-constexpr TestJob TEST_JOB_EMPTY = {0, 0, false, INVALID_INDEX, INVALID_INDEX, 0, INVALID_INDEX};
+constexpr TestJob TEST_JOB_EMPTY = {0, 0, false, 0, INVALID_INDEX, INVALID_INDEX, 0, INVALID_INDEX};
 
 static TestJob test_job_gated(uint32_t arrival_counter_index, uint32_t gate_counter_index, uint32_t gate_target) {
     TestJob job = TEST_JOB_EMPTY;
@@ -288,6 +291,7 @@ static void test_create_and_destroy() {
     CHECK(test_queue_is_zero_filled(&queue));
 
     job_queue_create(&queue);
+    CHECK(queue.is_created);
     CHECK(job_queue_unfinished_count(&queue) == 0);
     CHECK(job_queue_take_finished(&queue) == INVALID_INDEX);
     for (uint32_t job_index = 0; job_index < JOB_LIMIT; job_index += 1) {
@@ -550,7 +554,7 @@ static void test_lane_blocks_only_its_own_jobs() {
     test_pool_destroy(&pool);
 }
 
-// Sixteen workers and one lane: the jobs still run one at a time, in start order.
+// TEST_WORKER_LIMIT workers and one lane: the jobs still run one at a time, in start order.
 static void test_one_lane_with_many_workers() {
     constexpr uint32_t JOB_COUNT = 200;
     TestPool pool;
@@ -724,6 +728,7 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
                 TestJob job = TEST_JOB_EMPTY;
                 if ((random >> 8) % 4 == 0) job.spin_count = (uint32_t)(random >> 16) % 256;
                 job.should_yield = (random >> 24) % 32 == 0;
+                if ((random >> 24) % 128 == 1) job.sleep_microseconds = 20 + (uint32_t)(random >> 16) % 200;
                 uint32_t lane_choice = (uint32_t)(random >> 32) % (2 * lane_count);
                 uint32_t lane = lane_choice < lane_count ? TEST_LANES[lane_choice] : JOB_LANE_NONE;
                 job_index = pool.records[test_pool_start_job(&pool, lane, job)].job_index;
@@ -886,13 +891,16 @@ struct TestCountingWorker {
     pthread_t thread;
     JobQueue *queue;
     uint64_t executed_count;
+    uint32_t spin_count;
 };
 
 static void *test_counting_worker_run(void *parameter) {
     TestCountingWorker *worker = (TestCountingWorker *)parameter;
+    uint64_t work_state = 1;
     for (;;) {
         uint32_t job_index = job_queue_wait(worker->queue);
         if (job_index == INVALID_INDEX) break;
+        for (uint32_t spin = 0; spin < worker->spin_count; spin += 1) random_next(&work_state);
         worker->executed_count += 1;
         job_queue_finish(worker->queue, job_index);
     }
@@ -950,6 +958,104 @@ static void test_measure_throughput(uint32_t worker_count) {
            (unsigned long long)job_count, worker_count, (double)duration / 1e6, (double)job_count * 1e9 / (double)duration);
 }
 
+constexpr uint32_t TEST_DURATION_BUCKET_COUNT = 8;
+
+// Buckets of 250 nanoseconds, 1, 4, 16, 64, 256 and 1024 microseconds, and everything above.
+struct TestDurations {
+    uint64_t bucket_counts[TEST_DURATION_BUCKET_COUNT];
+    uint64_t longest;
+    uint64_t total;
+    uint64_t count;
+};
+
+static void test_durations_add(TestDurations *durations, uint64_t start_time) {
+    uint64_t duration = time_now_nanoseconds() - start_time;
+    uint32_t bucket = 0;
+    for (uint64_t limit = 250; bucket + 1 < TEST_DURATION_BUCKET_COUNT && duration >= limit; limit *= 4) bucket += 1;
+    durations->bucket_counts[bucket] += 1;
+    durations->longest = maximum(durations->longest, duration);
+    durations->total += duration;
+    durations->count += 1;
+}
+
+static void test_durations_print(const TestDurations *durations, const char *name) {
+    printf("  %-24s %9llu calls, mean %6.0f ns, longest %8.1f us; below 250 ns, 1, 4, 16, 64, 256, 1024 us, above:", name,
+           (unsigned long long)durations->count, (double)durations->total / (double)maximum<uint64_t>(durations->count, 1),
+           (double)durations->longest / 1000.0);
+    for (uint32_t bucket = 0; bucket < TEST_DURATION_BUCKET_COUNT; bucket += 1) {
+        printf(" %llu", (unsigned long long)durations->bucket_counts[bucket]);
+    }
+    printf("\n");
+}
+
+// How long single calls of the main loop thread take while the workers take and finish jobs of
+// `spin_count` steps as fast as they are started. With `frame_job_count` the main loop thread starts
+// that many jobs, sleeps until the workers wait again and takes what is finished, as frames would;
+// with 0 it keeps the table full without a pause, which is the most contention the queue can see.
+static void test_measure_call_durations(uint32_t worker_count, uint32_t spin_count, uint32_t frame_job_count) {
+    uint64_t job_count = frame_job_count != 0 ? 8000 : 300000;
+    if (memory_is_guarded()) job_count /= 10;
+    JobQueue queue;
+    job_queue_create(&queue);
+    TestCountingWorker workers[TEST_WORKER_LIMIT] = {};
+    for (uint32_t worker_index = 0; worker_index < worker_count; worker_index += 1) {
+        workers[worker_index].queue = &queue;
+        workers[worker_index].spin_count = spin_count;
+        int32_t result =
+            pthread_create(&workers[worker_index].thread, nullptr, test_counting_worker_run, &workers[worker_index]);
+        ASSERT(result == 0);
+    }
+    TestDurations allocate_durations = {};
+    TestDurations start_durations = {};
+    TestDurations take_durations = {};
+    TestDurations release_durations = {};
+    uint64_t started_count = 0;
+    uint64_t taken_count = 0;
+    uint64_t progress_time = time_now_nanoseconds();
+    while (taken_count < job_count) {
+        for (uint32_t count = 0; started_count < job_count && (frame_job_count == 0 || count < frame_job_count);
+             count += 1) {
+            uint64_t time = time_now_nanoseconds();
+            uint32_t job_index = job_queue_allocate(&queue);
+            test_durations_add(&allocate_durations, time);
+            if (job_index == INVALID_INDEX) break;
+            time = time_now_nanoseconds();
+            job_queue_start(&queue, job_index, JOB_LANE_NONE);
+            test_durations_add(&start_durations, time);
+            started_count += 1;
+        }
+        if (frame_job_count != 0) usleep(300);
+        uint64_t taken_count_before = taken_count;
+        for (;;) {
+            uint64_t time = time_now_nanoseconds();
+            uint32_t job_index = job_queue_take_finished(&queue);
+            test_durations_add(&take_durations, time);
+            if (job_index == INVALID_INDEX) break;
+            time = time_now_nanoseconds();
+            job_queue_release(&queue, job_index);
+            test_durations_add(&release_durations, time);
+            taken_count += 1;
+        }
+        if (taken_count != taken_count_before) {
+            progress_time = time_now_nanoseconds();
+        } else if (time_now_nanoseconds() - progress_time > TEST_TIMEOUT_NANOSECONDS) {
+            test_abandon("no job finished within the timeout");
+        }
+    }
+    job_queue_close(&queue);
+    for (uint32_t worker_index = 0; worker_index < worker_count; worker_index += 1) {
+        int32_t result = pthread_join(workers[worker_index].thread, nullptr);
+        ASSERT(result == 0);
+    }
+    job_queue_destroy(&queue);
+    printf("calls of the main loop thread, %u workers, jobs of %u steps, %u jobs per frame (0: no frames):\n", worker_count,
+           spin_count, frame_job_count);
+    test_durations_print(&allocate_durations, "job_queue_allocate");
+    test_durations_print(&start_durations, "job_queue_start");
+    test_durations_print(&take_durations, "job_queue_take_finished");
+    test_durations_print(&release_durations, "job_queue_release");
+}
+
 int32_t main() {
     test_create_and_destroy();
     test_allocation_limit();
@@ -971,9 +1077,13 @@ int32_t main() {
     test_random_jobs(16, RANDOM_JOB_COUNT, 3);
     test_random_jobs(16, RANDOM_JOB_COUNT / 4, 4);
     test_random_jobs(3, RANDOM_JOB_COUNT / 4, 5);
+    test_random_jobs(TEST_WORKER_LIMIT, RANDOM_JOB_COUNT / 4, 6);
 
     test_measure_round_trip();
     test_measure_throughput(1);
     test_measure_throughput(8);
+    test_measure_call_durations(8, 0, 0);
+    test_measure_call_durations(8, 0, 4);
+    test_measure_call_durations(8, 20000, 4);
     return test_finish("app_job_queue");
 }
