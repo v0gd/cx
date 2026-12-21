@@ -10,6 +10,8 @@
 // The layout never asks a font how wide anything is: a cluster occupies the cells Unicode says it
 // does (text/unicode.h) and its glyph is fitted to them. A cluster whose advance exceeds its cells
 // is scaled down horizontally until it fits (a color glyph uniformly); a narrower one is centered.
+// An advance that exceeds its cells by at most half a pixel per cell, which is what rounding the
+// cell width to whole pixels leaves of the font's own glyphs, is not scaled.
 // Ink above or below the row is cut off, and so is ink more than one cell to the left or right of
 // the cluster's cells, so a glyph never reaches into another row.
 
@@ -29,6 +31,7 @@ struct AtlasGlyph {
     int16_t offset_x;    // from the top-left corner of the cluster's first cell to the top-left of the glyph;
     int16_t offset_y;    // offset_x is at least -cell_width, offset_y at least 0
     bool is_color;       // in the color texture, with its own colors, instead of coverage to be tinted
+    bool is_left_out;    // without ink only because the budget was used up or the glyph did not fit
 };
 
 constexpr uint32_t GLYPH_ATLAS_COVERAGE_WIDTH = 8192;        // one byte per texel
@@ -37,8 +40,15 @@ constexpr uint32_t GLYPH_ATLAS_COLOR_WIDTH = 2048;           // four bytes per t
 constexpr uint32_t GLYPH_ATLAS_COLOR_HEIGHT_LIMIT = 2048;
 constexpr uint32_t GLYPH_ATLAS_HEIGHT_MINIMUM = 256;
 constexpr uint32_t GLYPH_ATLAS_CLUSTER_LIMIT = 1u << 16;
+constexpr uint32_t GLYPH_ATLAS_CELL_COUNT_LIMIT = 2;         // cells of one Text cluster (text/unicode.h)
+constexpr uint32_t GLYPH_ATLAS_CELL_WIDTH_LIMIT = 512;       // pixels
+constexpr uint32_t GLYPH_ATLAS_CELL_HEIGHT_LIMIT = 2048;
 constexpr float FONT_SIZE_MINIMUM = 6.0f;
 constexpr float FONT_SIZE_MAXIMUM = 96.0f;
+constexpr float GLYPH_ATLAS_SCALE_FACTOR_MINIMUM = 1.0f;
+constexpr float GLYPH_ATLAS_SCALE_FACTOR_MAXIMUM = 4.0f;
+constexpr float GLYPH_ATLAS_ROW_HEIGHT_FACTOR_MINIMUM = 1.0f;
+constexpr float GLYPH_ATLAS_ROW_HEIGHT_FACTOR_MAXIMUM = 4.0f;
 
 // One of the two textures as the atlas keeps it in memory. Glyphs are packed left to right into
 // shelves that stack downwards and need no gap between them. The texture starts
@@ -56,11 +66,14 @@ struct AtlasTexture {
     // The texels changed since the renderer last copied them: columns [changed_start_x,
     // changed_end_x) of rows [changed_start_y, changed_end_y); empty when the starts equal the ends.
     // The renderer resets them after copying, and copies everything when `height` is not the height
-    // of its own texture.
+    // of its own texture. The rectangle is the smallest one around the glyphs written since, except
+    // that a discard, which clears every texel, adds the rows that held glyphs: at once those the
+    // texture keeps, and the others when the texture grows back over them.
     uint32_t changed_start_x;
     uint32_t changed_start_y;
     uint32_t changed_end_x;
     uint32_t changed_end_y;
+    uint32_t discarded_height;   // the end of those other rows; 0 when there are none
 };
 
 struct AtlasCluster {
@@ -85,8 +98,12 @@ struct GlyphAtlas {
 
     CTFontRef fonts[(uint32_t)FontStyle::Count];
 
-    // A texel of the coverage texture is the coverage of the pixel. A texel of the color texture
-    // is BGRA, sRGB, premultiplied by its alpha.
+    // A texel of the coverage texture is the coverage of the pixel: what Core Graphics gives black
+    // text with font smoothing on, which thickens stems a little and follows the user's system
+    // setting, and without gamma correction. Dark text on a light background then has exactly the
+    // weight Core Graphics gives it; light text on a dark one is slightly lighter than there,
+    // because one texture serves every color. A texel of the color texture is BGRA, sRGB,
+    // premultiplied by its alpha.
     AtlasTexture coverage;
     AtlasTexture color;
 
@@ -100,6 +117,7 @@ struct GlyphAtlas {
     // Glyphs asked for during this frame, and all glyphs held.
     uint32_t used_glyph_count;
     uint32_t glyph_count;
+    uint32_t made_glyph_count;   // glyphs rasterized during this frame
 
     AtlasGlyph ascii_glyphs[(uint32_t)FontStyle::Count][128];
     uint32_t ascii_last_used_frames[(uint32_t)FontStyle::Count][128];   // 0: the glyph has not been made
@@ -117,22 +135,43 @@ struct GlyphAtlas {
 // `row_height_factor` scales the font's natural line height into cell_height. A family that does
 // not exist or is not monospaced is replaced by the system monospaced font (is_fallback_font). Bold
 // and italic come from the family when it has them and are synthesized otherwise.
+//
+// `scale_factor` and `row_height_factor` are clamped to their ranges above, a value that is not a
+// number to the minimum, and a cell to GLYPH_ATLAS_CELL_WIDTH_LIMIT by GLYPH_ATLAS_CELL_HEIGHT_LIMIT
+// pixels. Reserves the address space of both textures at their limits (80 MB); physical memory
+// follows what is drawn. Takes some 5 ms for the first atlas of a process, while Core Text loads the
+// font, and less than a millisecond after that.
 void glyph_atlas_create(GlyphAtlas *atlas, String font_family, float font_size, float scale_factor, float row_height_factor);
 void glyph_atlas_destroy(GlyphAtlas *atlas);
 
 // Call once at the start of every frame. New glyphs cost 30 to 500 microseconds each (the first
 // use of a fallback font up to 15 ms), so glyph_atlas_get makes them only while the frame is
 // younger than `rasterization_budget_nanoseconds`; UINT64_MAX for no limit, which keeps headless
-// frames deterministic.
+// frames deterministic. The first new glyph of a frame is made whatever the age of the frame, so
+// that repeating a frame always gets further, also with a budget of 0.
 //
 // Discards every glyph when the previous frame was is_full and the atlas held glyphs that frame had
 // not asked for: the new frame then has more room. A frame that asks for more than the atlas can
 // ever hold keeps what fits and stays incomplete.
+//
+// Costs O(1). A discard returns the memory of both textures to the OS, which takes up to a
+// millisecond, and once in 2^32 frames the glyphs held are renumbered, O(glyph_count).
 void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_nanoseconds);
 
 // The glyph of a Text cluster that occupies `cell_count` cells. When the budget of the frame is
 // used up, or the glyph does not fit into its texture or `clusters` any more, returns a glyph
 // without ink and sets is_frame_incomplete or is_full.
+//
+// A glyph that does not fit into its texture is held without ink (is_left_out) until the next
+// discard, so that it is rasterized once and not in every frame; asking for it sets is_full.
+// A `cell_count` of 0 counts as 1, one above GLYPH_ATLAS_CELL_COUNT_LIMIT as that limit, and a
+// `style` that is none of the four as Regular. Of text longer than CLUSTER_SIZE_LIMIT
+// (text/unicode.h) the code points that end within the limit are drawn; a byte that is not UTF-8 is
+// drawn as U+FFFD; empty text has no ink. Clusters are told apart by their key alone.
+//
+// Costs a comparison for one ASCII byte in one cell, which is not hashed, O(cluster_text.size) for
+// another glyph the atlas holds, and one rasterization for a new glyph: O(cluster_text.size) work
+// in Core Text plus the texels of four cells, which at the largest cell takes 1 to 2 ms.
 AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style);
 
 // At the end of a frame: whether drawing the same content again at once would show more of it.
