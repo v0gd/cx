@@ -89,10 +89,17 @@ struct DiffLinePair {
 // Pairs ascend in both members. A line that resembles no line on the other side stays unpaired: it
 // was simply removed or added.
 //
+// Two lines resemble each other when they share at least half of the trigrams of the one that has
+// fewer: the trigrams of a line's bytes other than spaces and tab characters, with its start and
+// its end counting as two bytes each, as estimated from a signature of 1024 bits per line. Of all
+// ascending sets of such pairs the one whose pairs share the most trigrams is returned; of more
+// than `pair_capacity` pairs, the first ones. A line without such bytes is never paired, and
+// nothing is paired when a side has more than DIFF_PAIRING_LINE_LIMIT lines.
+//
 // Worst case O((base_line_count + document_line_count) * DIFF_PAIRING_LINE_SIZE_LIMIT +
 // base_line_count * document_line_count): at the limits 256 KB of text and 65,536 scores, below a
-// millisecond. Needs DIFF_PAIRING_SCRATCH_SIZE bytes of `scratch`, which is rewound before
-// returning; with less, nothing is paired.
+// millisecond. Needs at most DIFF_PAIRING_SCRATCH_SIZE bytes of `scratch`, which is rewound before
+// returning; when `scratch` has less than the call needs, nothing is paired.
 uint32_t diff_pair_lines(const String *base_lines, uint32_t base_line_count, const String *document_lines,
                          uint32_t document_line_count, Arena *scratch, DiffLinePair *pairs, uint32_t pair_capacity);
 
@@ -102,6 +109,9 @@ constexpr uint32_t DIFF_INTRALINE_SIZE_LIMIT = 16 * 1024;
 // Token comparisons per diff_intraline call, about 0.2 ms. When they are used up, the result is the
 // part between the common prefix and the common suffix of the two lines.
 constexpr uint32_t DIFF_INTRALINE_WORK_LIMIT = 1u << 17;
+// Free bytes of `arena` that are always enough for one diff_intraline call: its working memory,
+// which it rewinds before returning, and the ranges.
+constexpr uint64_t DIFF_INTRALINE_ARENA_SIZE = 2ull << 20;
 
 struct ByteRange {
     uint32_t start_offset;
@@ -116,17 +126,24 @@ struct IntralineDiff {
 };
 
 // The differing parts of two paired lines, allocated in `arena`. Ranges ascend and do not touch
-// each other. Returns false, with no ranges, when `arena` is full.
+// each other; without them the two lines are the same bytes. Returns false, with no ranges and
+// `arena` as it was, when `arena` is full: it also provides the working memory of the call.
 //
 // The lines are compared as tokens first. A word is a maximal run of ASCII letters, '_' and bytes
 // of 0x80 and above, with ASCII digits allowed after its first byte; a number is a maximal run of
 // ASCII digits elsewhere; a whitespace run is a maximal run of spaces and tab characters; every
 // other byte is a token of its own. A word that was replaced by a similar word is then narrowed to
 // the code points that changed, so renaming `count` to `item_count` marks "item_" and nothing else.
+// Two words are similar when the code points they share at their start and at their end are at
+// least half of the shorter word; what lies between those is marked. A whitespace run that was
+// replaced by another is narrowed in the same way, whatever the two share.
 // A range never starts or ends at a byte in 0x80..0xBF that follows a byte of 0x80 or above, so it
 // does not split a UTF-8 sequence. It may cover part of a cluster (a changed combining mark, one
 // regional indicator of a flag); the caller emphasizes every cluster a range overlaps.
 //
 // When the lines have too little in common for marks to mean anything, each line is returned as a
-// single range. Worst case O(DIFF_INTRALINE_SIZE_LIMIT + DIFF_INTRALINE_WORK_LIMIT).
+// single range: that is when the code points outside the ranges, spaces and tab characters not
+// counted, are fewer than half of those of the line that has fewer of them. The same is returned
+// for a line above DIFF_INTRALINE_SIZE_LIMIT. Worst case O(DIFF_INTRALINE_SIZE_LIMIT +
+// DIFF_INTRALINE_WORK_LIMIT).
 bool diff_intraline(String base_line, String document_line, Arena *arena, IntralineDiff *diff);
