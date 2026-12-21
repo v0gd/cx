@@ -8,7 +8,7 @@
 //   diff_lines       which runs of lines differ (hunks), from one hash per line;
 //   diff_pair_lines  which base line of a hunk became which document line;
 //   diff_intraline   which bytes changed within such a pair.
-// Only diff_lines sees the whole file and runs in a job; the other two run on the main thread for
+// Only diff_lines sees the whole file and runs in a job; the other two run on the main loop thread for
 // the hunks that are on screen. Everything is deterministic, and each call is bounded by a stated
 // limit instead of by time.
 

@@ -121,7 +121,7 @@ struct Document {
     uint64_t first_change_sequence;
     // Identifies the content along the undo history: every edit gives it a new value, and undo and
     // redo bring back the value the content had before. Equal values mean equal content, which is
-    // how "modified" is decided. Never 0.
+    // how "unsaved" is decided. Never 0.
     uint64_t state_id;
     uint64_t next_state_id;
 

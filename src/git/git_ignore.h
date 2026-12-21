@@ -13,7 +13,7 @@
 // or without "**"; a match that would need more counts as no match. git_ignore_is_ignored tries
 // every pattern in scope, last to first: O(patterns.count) matches per call.
 // git_ignore_is_path_ignored also reads the .gitignore of every parent directory. Both are for
-// jobs, not for the main thread.
+// jobs, not for the main loop thread.
 
 constexpr uint32_t GIT_IGNORE_DEPTH_LIMIT = 256;
 constexpr uint32_t GIT_IGNORE_PATTERN_LIMIT = 1u << 20;
