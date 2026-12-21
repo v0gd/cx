@@ -124,8 +124,9 @@ void draw_list_add_cluster(DrawList *list, GlyphAtlas *atlas, float x, float y, 
 // Every cluster kind is handled: an escape is drawn as its digits in `escape_color`, so that UI
 // text which hides a character cannot be taken for text that contains those digits, and a tab
 // character takes one cell. Stops before the first cluster that would pass `cell_limit` cells.
-// Returns the cells used.
+// Returns the cells used. Costs O(1) per cluster up to the one it stops at, whatever the clip.
 uint32_t draw_list_add_text(DrawList *list, GlyphAtlas *atlas, float x, float y, String text, FontStyle style, Color color,
                             Color escape_color, uint32_t cell_limit);
-// The cells draw_list_add_text would use for `text` without a limit. O(text.size).
+// The cells draw_list_add_text would use for `text` without a limit, or UINT32_MAX when they are
+// more than that. O(text.size).
 uint32_t text_cell_count(String text);
