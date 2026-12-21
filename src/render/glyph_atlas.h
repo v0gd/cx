@@ -40,6 +40,10 @@ constexpr uint32_t GLYPH_ATLAS_COLOR_WIDTH = 2048;           // four bytes per t
 constexpr uint32_t GLYPH_ATLAS_COLOR_HEIGHT_LIMIT = 2048;
 constexpr uint32_t GLYPH_ATLAS_HEIGHT_MINIMUM = 256;
 constexpr uint32_t GLYPH_ATLAS_CLUSTER_LIMIT = 1u << 16;
+constexpr uint32_t GLYPH_ATLAS_CLUSTER_SIZE_LIMIT = 64;      // bytes: CLUSTER_SIZE_LIMIT (text/unicode.h)
+// Clusters that may share a key. Chance gives two clusters one key about once in 2^64 pairs; only
+// text made for it gives more, and must not make a lookup slow.
+constexpr uint32_t GLYPH_ATLAS_SAME_KEY_LIMIT = 4;
 constexpr uint32_t GLYPH_ATLAS_CELL_COUNT_LIMIT = 2;         // cells of one Text cluster (text/unicode.h)
 constexpr uint32_t GLYPH_ATLAS_CELL_WIDTH_LIMIT = 512;       // pixels
 constexpr uint32_t GLYPH_ATLAS_CELL_HEIGHT_LIMIT = 2048;
@@ -77,9 +81,13 @@ struct AtlasTexture {
 };
 
 struct AtlasCluster {
-    uint64_t key;                // hash of the cluster bytes, cell count and style
+    uint64_t key;                // hash of the cluster bytes, cell count, style and GlyphAtlas.key_secret
     AtlasGlyph glyph;
     uint32_t last_used_frame;
+    uint8_t cell_count;
+    FontStyle style;
+    uint8_t text_size;
+    uint8_t text[GLYPH_ATLAS_CLUSTER_SIZE_LIMIT];
 };
 
 typedef const struct __CTFont *CTFontRef;
@@ -123,6 +131,9 @@ struct GlyphAtlas {
     uint32_t ascii_last_used_frames[(uint32_t)FontStyle::Count][128];   // 0: the glyph has not been made
     Array<AtlasCluster> clusters;
     HashIndex cluster_index;     // AtlasCluster.key -> index in `clusters`
+    // Random for every atlas and part of every key: where a key lands in cluster_index cannot be
+    // told from the text, so no text can be made whose clusters crowd one place and slow lookups.
+    uint64_t key_secret;
 
     CGContextRef bitmap_context;   // glyphs are drawn into it before being copied to a texture
     uint8_t *bitmap_pixels;
@@ -134,7 +145,8 @@ struct GlyphAtlas {
 // [FONT_SIZE_MINIMUM, FONT_SIZE_MAXIMUM], for a display with `scale_factor` pixels per point.
 // `row_height_factor` scales the font's natural line height into cell_height. A family that does
 // not exist or is not monospaced is replaced by the system monospaced font (is_fallback_font). Bold
-// and italic come from the family when it has them and are synthesized otherwise.
+// and italic come from the family when it has them and are synthesized otherwise; a color glyph is
+// the same picture in every style.
 //
 // `scale_factor` and `row_height_factor` are clamped to their ranges above, a value that is not a
 // number to the minimum, and a cell to GLYPH_ATLAS_CELL_WIDTH_LIMIT by GLYPH_ATLAS_CELL_HEIGHT_LIMIT
@@ -167,7 +179,9 @@ void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_na
 // A `cell_count` of 0 counts as 1, one above GLYPH_ATLAS_CELL_COUNT_LIMIT as that limit, and a
 // `style` that is none of the four as Regular. Of text longer than CLUSTER_SIZE_LIMIT
 // (text/unicode.h) the code points that end within the limit are drawn; a byte that is not UTF-8 is
-// drawn as U+FFFD; empty text has no ink. Clusters are told apart by their key alone.
+// drawn as U+FFFD; empty text has no ink. Clusters are told apart by their bytes, cell count and
+// style, so no cluster ever gets the glyph of another one; a cluster whose key
+// GLYPH_ATLAS_SAME_KEY_LIMIT others already have does not fit into `clusters`.
 //
 // Costs a comparison for one ASCII byte in one cell, which is not hashed, O(cluster_text.size) for
 // another glyph the atlas holds, and one rasterization for a new glyph: O(cluster_text.size) work

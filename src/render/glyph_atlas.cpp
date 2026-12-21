@@ -4,6 +4,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
 #include <math.h>
+#include <stdlib.h>
 
 #include "text/unicode.h"
 #include "text/utf8.h"
@@ -18,6 +19,8 @@ static_assert(BITMAP_CELL_COUNT * GLYPH_ATLAS_CELL_WIDTH_LIMIT <= GLYPH_ATLAS_CO
 static_assert(GLYPH_ATLAS_CELL_HEIGHT_LIMIT <= GLYPH_ATLAS_COVERAGE_HEIGHT_LIMIT &&
                   GLYPH_ATLAS_CELL_HEIGHT_LIMIT <= GLYPH_ATLAS_COLOR_HEIGHT_LIMIT,
               "the tallest glyph fits into an empty texture");
+static_assert(GLYPH_ATLAS_CLUSTER_SIZE_LIMIT == CLUSTER_SIZE_LIMIT && CLUSTER_SIZE_LIMIT <= UINT8_MAX,
+              "AtlasCluster holds the bytes of a cluster and their count as uint8_t");
 static_assert(GLYPH_ATLAS_COVERAGE_WIDTH <= 1u << 16 && GLYPH_ATLAS_COVERAGE_HEIGHT_LIMIT <= 1u << 16 &&
                   GLYPH_ATLAS_COLOR_WIDTH <= 1u << 16 && GLYPH_ATLAS_COLOR_HEIGHT_LIMIT <= 1u << 16,
               "AtlasGlyph holds texels as uint16_t");
@@ -202,9 +205,10 @@ static void atlas_texture_discard(AtlasTexture *texture) {
         texture->changed_start_x < texture->changed_end_x && texture->changed_start_y < texture->changed_end_y;
     uint32_t changed_height = has_changes ? texture->changed_end_y : 0;
     memory_discard(texture->pixels, (uint64_t)texture->width * texture->height * texture->texel_size);
-    texture->discarded_height = maximum(texture->discarded_height, maximum(used_height, changed_height));
     // The minimum keeps a texture that was never created at its zero value.
     texture->height = minimum(texture->height, GLYPH_ATLAS_HEIGHT_MINIMUM);
+    texture->discarded_height = maximum(texture->discarded_height, maximum(used_height, changed_height));
+    if (texture->discarded_height <= texture->height) texture->discarded_height = 0;
     texture->shelf_x = 0;
     texture->shelf_y = 0;
     texture->shelf_height = 0;
@@ -324,6 +328,7 @@ void glyph_atlas_create(GlyphAtlas *atlas, String font_family, float font_size, 
     atlas_texture_create(&atlas->color, GLYPH_ATLAS_COLOR_WIDTH, GLYPH_ATLAS_COLOR_HEIGHT_LIMIT, BITMAP_TEXEL_SIZE);
     atlas->clusters = array_create<AtlasCluster>(GLYPH_ATLAS_CLUSTER_LIMIT);
     atlas->cluster_index = hash_index_create(GLYPH_ATLAS_CLUSTER_LIMIT);
+    arc4random_buf(&atlas->key_secret, sizeof(atlas->key_secret));
 
     atlas->bitmap_width = BITMAP_CELL_COUNT * (uint32_t)atlas->cell_width;
     atlas->bitmap_height = (uint32_t)atlas->cell_height;
@@ -387,11 +392,12 @@ void glyph_atlas_begin_frame(GlyphAtlas *atlas, uint64_t rasterization_budget_na
     atlas->made_glyph_count = 0;
 }
 
-// At most cluster_text.size units, which the caller has limited to CLUSTER_SIZE_LIMIT.
-static uint32_t cluster_text_to_utf16(String cluster_text, UniChar *units) {
+// The UTF-16 form of the text, which has at most as many units as the text has bytes; cut off
+// before the first code point that does not fit into `units`.
+static uint32_t cluster_text_to_utf16(String cluster_text, UniChar *units, uint32_t unit_capacity) {
     uint32_t unit_count = 0;
     uint64_t offset = 0;
-    while (offset < cluster_text.size) {
+    while (offset < cluster_text.size && unit_count + 2 <= unit_capacity) {
         DecodedCodePoint decoded = utf8_decode(cluster_text.data + offset, cluster_text.size - offset);
         uint32_t code_point = decoded.code_point == INVALID_CODE_POINT ? 0xFFFD : decoded.code_point;
         if (code_point >= 0x10000) {
@@ -408,8 +414,9 @@ static uint32_t cluster_text_to_utf16(String cluster_text, UniChar *units) {
 }
 
 static CTLineRef cluster_line_create(CTFontRef font, String cluster_text, bool has_bold_stroke) {
-    UniChar units[CLUSTER_SIZE_LIMIT];
-    uint32_t unit_count = cluster_text_to_utf16(cluster_text, units);
+    // One unit more than a cluster has, so that the room for a pair before each code point is no limit.
+    UniChar units[CLUSTER_SIZE_LIMIT + 1];
+    uint32_t unit_count = cluster_text_to_utf16(cluster_text, units, CLUSTER_SIZE_LIMIT + 1);
     CFStringRef string = CFStringCreateWithCharacters(kCFAllocatorDefault, units, (CFIndex)unit_count);
     // A negative stroke width strokes and fills.
     double stroke_width = -SYNTHESIZED_BOLD_STROKE_WIDTH;
@@ -489,10 +496,17 @@ static bool glyph_atlas_make(GlyphAtlas *atlas, String cluster_text, uint32_t ce
 
     CTLineRef line = cluster_line_create(font, cluster_text, font_needs_bold_stroke(font, style_index));
     if (line == nullptr) return true;
+    bool is_color = line_has_color_glyphs(line);
+    if (is_color && style_index != (uint32_t)FontStyle::Regular) {
+        // A picture is neither bold nor italic, and the slant of a synthesized italic would skew it.
+        CFRelease(line);
+        line = cluster_line_create(atlas->fonts[(uint32_t)FontStyle::Regular], cluster_text, false);
+        if (line == nullptr) return true;
+        is_color = line_has_color_glyphs(line);
+    }
     double cell_width = atlas->cell_width;
     double cells_width = cell_count * cell_width;
     double advance = CTLineGetTypographicBounds(line, nullptr, nullptr, nullptr) * atlas->scale_factor;
-    bool is_color = line_has_color_glyphs(line);
     double fit = 1.0;
     double origin_x = 0.0;
     if (advance > cells_width + cell_count * FIT_SLACK_PER_CELL) {
@@ -561,6 +575,12 @@ static void glyph_atlas_count_use(GlyphAtlas *atlas, const AtlasGlyph *glyph) {
     if (glyph->is_left_out) atlas->is_full = true;
 }
 
+static bool atlas_cluster_equals(const AtlasCluster *cluster, String cluster_text, uint32_t cell_count,
+                                 uint32_t style_index) {
+    return cluster->text_size == cluster_text.size && cluster->cell_count == cell_count &&
+           (uint32_t)cluster->style == style_index && memcmp(cluster->text, cluster_text.data, cluster_text.size) == 0;
+}
+
 AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell_count, FontStyle style) {
     uint32_t style_index = (uint32_t)style < (uint32_t)FontStyle::Count ? (uint32_t)style : (uint32_t)FontStyle::Regular;
     AtlasGlyph left_out = {};
@@ -582,13 +602,21 @@ AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell
 
     if (cluster_text.size == 0) return {};
     if (cluster_text.size > CLUSTER_SIZE_LIMIT) cluster_text.size = utf8_step_start(cluster_text, CLUSTER_SIZE_LIMIT);
-    // The cell count and the style differ in the low bits only; HashIndex mixes every key again.
-    uint64_t key = hash_bytes(cluster_text.data, cluster_text.size) ^ ((uint64_t)cell_count << 8 | style_index);
+    // Mixed here with the secret, and by HashIndex once more: neither the text nor the low bits in
+    // which cell count and style differ decide where the key lands.
+    uint64_t text_key = hash_bytes(cluster_text.data, cluster_text.size) ^ ((uint64_t)cell_count << 8 | style_index);
+    uint64_t key = hash_uint64(text_key ^ atlas->key_secret);
 
     HashProbe probe = {};
     uint32_t cluster_index = hash_index_first(&atlas->cluster_index, key, &probe);
+    uint32_t same_key_count = 0;
+    while (cluster_index != INVALID_INDEX &&
+           !atlas_cluster_equals(&atlas->clusters.items[cluster_index], cluster_text, cell_count, style_index)) {
+        same_key_count += 1;
+        cluster_index = hash_index_next(&atlas->cluster_index, key, &probe);
+    }
     if (cluster_index == INVALID_INDEX) {
-        if (atlas->clusters.count == atlas->clusters.capacity) {
+        if (atlas->clusters.count == atlas->clusters.capacity || same_key_count == GLYPH_ATLAS_SAME_KEY_LIMIT) {
             atlas->is_full = true;
             return left_out;
         }
@@ -598,6 +626,10 @@ AtlasGlyph glyph_atlas_get(GlyphAtlas *atlas, String cluster_text, uint32_t cell
         AtlasCluster *made_cluster = array_append(&atlas->clusters);
         made_cluster->key = key;
         made_cluster->glyph = glyph;
+        made_cluster->cell_count = (uint8_t)cell_count;
+        made_cluster->style = (FontStyle)style_index;
+        made_cluster->text_size = (uint8_t)cluster_text.size;
+        memcpy(made_cluster->text, cluster_text.data, cluster_text.size);
         bool is_inserted = hash_index_insert(&atlas->cluster_index, key, cluster_index);
         ASSERT(is_inserted);
         atlas->glyph_count += 1;
