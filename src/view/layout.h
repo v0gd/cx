@@ -125,6 +125,14 @@ struct RowIterator {
 // becomes the first row of the last line.
 // O(log pieces + log hunks), plus O(SEGMENT_SIZE_LIMIT) with soft wrap.
 void row_iterator_set(RowIterator *iterator, const Layout *layout, RowPosition position);
+// Positions the iterator on the row layout_row_at_offset gives, for the cost of that call alone.
+void row_iterator_set_at_offset(RowIterator *iterator, const Layout *layout, uint64_t offset, bool should_prefer_row_end);
+// The same for an iterator that stands on a row of its layout: when the row is in the segment the
+// iterator is in, nothing is read or laid out, and the step costs O(log rows of the segment). How
+// a caller that has many offsets in one segment lays the segment out once.
+void row_iterator_move_to_offset(RowIterator *iterator, uint64_t offset, bool should_prefer_row_end);
+// Row `row` of the segment the iterator is in, which has segment_row_count rows. O(1).
+Row row_iterator_segment_row(const RowIterator *iterator, uint32_t row);
 // Moves one row on or back. Returns false, leaving the iterator where it is, at the last or first row.
 bool row_iterator_next(RowIterator *iterator);
 bool row_iterator_previous(RowIterator *iterator);

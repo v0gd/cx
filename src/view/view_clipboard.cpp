@@ -49,6 +49,11 @@ bool view_copy_text(const View *view, const Document *document, const ViewOption
     return true;
 }
 
+// The converted text is in the caller's arena; the view's own holds an edit and a selection for
+// every selection.
+static_assert(VIEW_SELECTION_LIMIT * (sizeof(DocumentEdit) + sizeof(Selection)) + VIEW_SCRATCH_SHARED_SIZE <=
+              VIEW_SCRATCH_SIZE);
+
 ViewResult view_paste_text(View *view, Document *document, const ViewOptions *options, String text, Arena *scratch) {
     view_follow_document(view, document);
     if (document->is_undo_unfinished || document->is_redo_unfinished) return ViewResult::Refused;

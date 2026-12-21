@@ -75,6 +75,14 @@ uint64_t cluster_start_before(String text, uint64_t offset);
 uint64_t cluster_start_at_or_before(String text, uint64_t offset);
 // Both are exact for every input. They cost a few bytes of lookbehind for ordinary text and
 // O(text.size) at worst.
+//
+// For a caller that bounds its work: a boundary at or below `offset`, which is any offset in
+// [0, text.size], from which iterating cluster_next reaches the largest boundary at or below
+// `offset`. It is found by looking back from `offset`, and the result is INVALID_OFFSET when the
+// text does not tell where a cluster starts within `lookbehind_limit` bytes in front of the UTF-8
+// sequence `offset` is in. O(minimum(lookbehind_limit, text.size)); the result is at most
+// lookbehind_limit + 3 below `offset`.
+uint64_t cluster_certain_start_at_or_before(String text, uint64_t offset, uint64_t lookbehind_limit);
 
 // Writes the digits an escape cluster is drawn as and returns their count, which is
 // cluster.cell_count. Returns 0 and writes nothing when `capacity` is smaller than that count; a

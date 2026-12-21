@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include <math.h>
+#include <time.h>
 #include <cstdio>
 
 #include "base/string.h"
@@ -563,6 +564,32 @@ static void check_row_at_offset(const Layout *layout, const Oracle *oracle, uint
         RowPosition position = layout_row_at_offset(layout, offset, preference == 1);
         uint64_t row = oracle_row_at_offset(oracle, offset, preference == 1);
         CHECK(row_positions_equal(position, oracle->rows.items[row].row.position));
+
+        // An iterator positioned at the offset stands on that row, and so does one that is moved
+        // there from a row nearby, which is mostly a row of the same segment, or from any other.
+        static RowIterator iterator;
+        static uint64_t random_state = 4711;
+        row_iterator_set_at_offset(&iterator, layout, offset, preference == 1);
+        CHECK(iterator_is_at(&iterator, oracle, row));
+        uint64_t from_row = random_below(&random_state, oracle->rows.count);
+        if (random_below(&random_state, 4) != 0) {
+            from_row = minimum(row + random_below(&random_state, 5), oracle->rows.count + 1) - minimum<uint64_t>(row, 2);
+            from_row = minimum(from_row, oracle->rows.count - 1);
+        }
+        row_iterator_set(&iterator, layout, oracle->rows.items[from_row].row.position);
+        row_iterator_move_to_offset(&iterator, offset, preference == 1);
+        CHECK(iterator_is_at(&iterator, oracle, row));
+        // And it walks on from there like any other.
+        if (row + 1 < oracle->rows.count) {
+            CHECK(row_iterator_next(&iterator) && iterator_is_at(&iterator, oracle, row + 1));
+            CHECK(row_iterator_previous(&iterator) && iterator_is_at(&iterator, oracle, row));
+        }
+        if (row > 0) {
+            CHECK(row_iterator_previous(&iterator) && iterator_is_at(&iterator, oracle, row - 1));
+            CHECK(row_iterator_next(&iterator) && iterator_is_at(&iterator, oracle, row));
+        }
+        row_iterator_move_to_offset(&iterator, offset, preference == 0);
+        CHECK(iterator_is_at(&iterator, oracle, oracle_row_at_offset(oracle, offset, preference == 0)));
     }
 }
 
@@ -1511,6 +1538,12 @@ static void test_segments_as_allocations(Bench *bench) {
     }
 }
 
+// The processor time this thread has used: on a busy machine a walk that waited for a processor is
+// not a slow walk.
+static uint64_t thread_time_nanoseconds() {
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
+
 static void test_walk_cost() {
     static RowIterator iterator;
     uint64_t line_count = memory_is_guarded() ? 20000 : (IS_OPTIMIZED_BUILD ? 1000000 : 100000);
@@ -1529,13 +1562,13 @@ static void test_walk_cost() {
     for (uint32_t round = 0; round < 3; round++) {
         row_iterator_set(&iterator, &layout, {0, 0, 0, false});
         uint64_t row_count = 1;
-        uint64_t start_time = time_now_nanoseconds();
+        uint64_t start_time = thread_time_nanoseconds();
         while (row_iterator_next(&iterator)) row_count += 1;
-        forward_time = minimum(forward_time, time_now_nanoseconds() - start_time);
+        forward_time = minimum(forward_time, thread_time_nanoseconds() - start_time);
         CHECK(row_count == line_count && iterator.row.end_offset == document.size);
-        start_time = time_now_nanoseconds();
+        start_time = thread_time_nanoseconds();
         while (row_iterator_previous(&iterator)) row_count -= 1;
-        backward_time = minimum(backward_time, time_now_nanoseconds() - start_time);
+        backward_time = minimum(backward_time, thread_time_nanoseconds() - start_time);
         CHECK(row_count == 1 && iterator.row.start_offset == 0);
     }
     printf("walk over %llu lines of 40 bytes: %.1f ns per row forwards, %.1f ns per row backwards\n",

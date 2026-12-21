@@ -285,6 +285,12 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
     app->editing.is_main_caret_shown = false;
     if (!entry->is_loaded) return;
     view_follow_document(&tab->view, &entry->document);
+    if (tab->view.dropped_selection_count > 0) {
+        tab->view.dropped_selection_count = 0;
+        status_line_set_message(app, MessageKind::Warning,
+                                string_literal("Selections were given up: placing them in this text would take too long"));
+        app_request_frame(app);
+    }
     const DiffBase *diff_base = project_git_tab_diff_base(app, tab_index);
     if (tab->diff.base_kind != DiffBaseKind::None) {
         document_diff_follow(&tab->diff, &entry->document);

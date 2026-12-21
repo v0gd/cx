@@ -15,24 +15,45 @@
 // changes made elsewhere. Every function that changes the view follows the document first
 // (view_follow_document); view_copy_text and view_top_row read a view that has followed it.
 //
-// Cost. A command reads at most the segment before, the segment of and the segment after each
-// caret: O(selections * SEGMENT_SIZE_LIMIT) at worst, and a few bytes per caret for ordinary text.
-// Vertical movement lays out the segment of each caret and of the row it goes to; the page
-// commands also walk rows, at most VIEW_PAGE_WORK_LIMIT for all carets together. A command that
-// edits makes at most DOCUMENT_EDITS_PER_CALL_LIMIT edits and is Refused when it would need more;
-// the line commands read at most VIEW_INDENTATION_SIZE_LIMIT bytes of each line and copy at most
-// VIEW_COPIED_SIZE_LIMIT bytes. So no command is proportional to the document.
-// Measured (test_measurements in tests/test_view_review.cpp), in lines of source code: one typed
-// character takes 0.5 us at one caret and 3 ms at VIEW_SELECTION_LIMIT carets; the slowest
-// commands at that many carets are the page commands, 13 ms, and at that many selections
-// ToggleLineComment, 25 ms.
-// The worst case is far above that: VIEW_SELECTION_LIMIT carets that each have a segment of their
-// own, in a line of 100 MB. A command that needs the row of each caret then lays out
-// SEGMENT_SIZE_LIMIT bytes two or three times per caret: MoveUp, MoveDown, MoveRowStart and
-// MoveRowEnd take 0.6 s with soft wrap and 0.2 s without, the page commands 0.9 s and 0.2 s,
-// DeleteToRowStart 0.4 s; the commands that look for the start of a word (MoveWordLeft,
-// SelectWord, DeleteWordLeft) take 0.16 s, and a typed character 8 ms. With one caret in such a
-// line no command takes more than 0.2 ms, with 100 carets 14 ms.
+// Cost. Nothing here is proportional to the document, and three limits keep one call near 20 ms
+// on the main loop thread whatever the document and the selections are:
+//   - VIEW_WORK_LIMIT. The document bytes a command lays out or walks over to find rows, cells,
+//     clusters and words are counted while it computes. Carets in one segment share the layout of
+//     the segment and carets in one row the walk over its cells, so the count grows with the
+//     segments the selections are spread over and not with the selections. A command that reaches
+//     the limit is Refused before it has changed anything. With ordinary lines that needs more
+//     selections than a view can have; it takes a hundred carets or more that each have a
+//     segment of their own in a line of that many segments.
+//   - A command that edits makes at most DOCUMENT_EDITS_PER_CALL_LIMIT edits and is Refused when
+//     it would need more; the line commands read at most VIEW_INDENTATION_SIZE_LIMIT bytes of
+//     each line and copy at most VIEW_COPIED_SIZE_LIMIT bytes.
+//   - The page commands walk at most VIEW_PAGE_WORK_LIMIT rows for all carets together.
+// Measured as processor time with the optimized build on an Apple M3 Max by
+// tests/test_view_cost.cpp, which fails when a call takes ten times 20 ms and prints its table
+// with CX_TEST_MEASURE=1: every call of this file at 1 caret, at VIEW_SELECTION_LIMIT carets side
+// by side, at as many carets and selections that each have a segment of their own, and at
+// selections of 3 segments; in documents of 100 MB of source code, of empty lines, of lines of
+// SEGMENT_SIZE_LIMIT bytes in turns with short ones, and of one line of letters, spaces, tab
+// characters, wide clusters, invalid bytes, control characters, combining marks, regional
+// indicators or joined pictographs; without soft wrap and with rows of 100 and 500 cells. The
+// slowest call of each group, Refused or not, while the machine ran other builds and tests; with
+// the machine to itself a call takes about a quarter less:
+//   MoveLeft, MoveRight, to the start or end of a line or of the document,
+//   SelectAll, KeepMainSelection, view_select_range, view_add_selection, the pointer     9 ms
+//   MoveWordLeft, MoveWordRight, SelectWord, SelectLines                                16 ms
+//   MoveUp, MoveDown, MoveRowStart, MoveRowEnd, the page commands, AddCaret             19 ms
+//   a page of VIEW_ROW_COUNT_LIMIT rows in a line of invalid bytes                      26 ms
+//   the Delete commands, InsertLineTerminator, view_insert_text, view_paste_text        28 ms
+//   Indent, Outdent, ToggleLineComment, MoveLinesUp, MoveLinesDown, DuplicateLines      35 ms
+//   one step of Undo or Redo                                                            11 ms
+//   view_follow_document 13 ms, view_scroll_to_caret 13 ms, view_scroll_by 9 ms,
+//   view_scroll_to_fraction 5 ms, view_copy_text 9 ms besides the bytes it copies
+// What is above 20 ms is not the view's own work: VIEW_SELECTION_LIMIT selections that each have
+// a line of SEGMENT_SIZE_LIMIT bytes to themselves cost the document three to six line lookups
+// each (document_line_at_offset, document_line_range: 0.3 us in such lines) and up to two edits.
+// In lines of source code one typed character takes 0.5 us at one caret and 3.5 ms at
+// VIEW_SELECTION_LIMIT carets; the slowest commands at that many carets are the page commands and
+// MoveLinesUp, 10 ms.
 
 struct Selection {
     uint64_t anchor_offset;   // where the selection began; equal to caret_offset when nothing is selected
@@ -73,9 +94,20 @@ constexpr uint32_t VIEW_LINE_COMMENT_PREFIX_SIZE_LIMIT = 16;
 constexpr uint32_t VIEW_ROW_COUNT_LIMIT = 4096;
 // Document rows that one MovePageUp or MovePageDown walks for all carets together; with more
 // carets than it has room for, the page is shortened (see the two commands). Walking all of them
-// takes 3 ms in lines of source code; in a line of 100 MB with soft wrap, where the rows of every
-// segment have to be laid out, 30 ms at 100 cells per row and 144 ms at 500.
+// takes 3 ms in lines of source code and 11 ms in a line of 100 MB with soft wrap; where the
+// segments under the rows cost more to lay out than VIEW_WORK_LIMIT allows, the command is Refused.
 constexpr uint32_t VIEW_PAGE_WORK_LIMIT = 1u << 16;
+// The work one command does on document bytes to find rows, cells, clusters and words; a command
+// that would do more is Refused. The unit is what laying out one byte of printable ASCII costs,
+// about 1.4 ns. A segment is laid out only with soft wrap and counts 1 for each of its bytes of
+// printable ASCII, 3 for each other byte below 0x80 and 4 for each byte from 0x80 on; a cluster
+// that is walked over (to find a cell, a cluster boundary or a word) counts 2 when it is one byte
+// of printable ASCII and else 4 for each of its bytes. The limit is 9 ms of ASCII and 18 ms of
+// the slowest bytes there are, invalid ones.
+constexpr uint64_t VIEW_WORK_LIMIT = 6ull << 20;
+// The same for each of the up to four walks over rows that a scroll function makes; a walk that
+// would do more ends where it is.
+constexpr uint64_t VIEW_SCROLL_WORK_LIMIT = VIEW_WORK_LIMIT / 4;
 // Document bytes one MoveLinesUp, MoveLinesDown or DuplicateLines copies; with more it is Refused.
 constexpr uint64_t VIEW_COPIED_SIZE_LIMIT = 16ull << 20;
 // Rows and cells view_scroll_to_caret keeps between the caret and the edges of the viewport, where
@@ -137,6 +169,10 @@ struct View {
     uint64_t pointer_anchor_end_offset;
     uint8_t pointer_press_count;
 
+    // Selections view_follow_document gave up since the application last set this to 0, which it
+    // does when it has told the user.
+    uint64_t dropped_selection_count;
+
     // Temporary memory of the function that is running (VIEW_SCRATCH_SIZE), empty between calls.
     Arena scratch;
 };
@@ -166,14 +202,24 @@ void view_destroy(View *view);
 // is_caret_at_row_end. A run of typing or deleting ends. Does nothing when there is no change.
 // Call before using the view whenever the document may have changed elsewhere: other views,
 // replace-all, a reload.
-// O(changes * log selections), plus for each selection the read of the segment it is in: a
-// line of ordinary text, SEGMENT_SIZE_LIMIT bytes at worst. 65536 changes and 10000 selections
-// take 9 ms, and 14 ms when every selection has a segment of its own to read.
+// O(changes * log selections), plus for each selection the bytes in front of it up to a place
+// where a cluster certainly starts: a few bytes in every text but a long run of combining marks,
+// regional indicators or joined pictographs, where it is the segment from its start. When these
+// runs add up to more than VIEW_WORK_LIMIT, the selections not yet moved to a cluster boundary
+// are given up and counted in dropped_selection_count; the main selection always stays. A
+// command of this view is Refused instead where the text it finds would cause that; text it
+// inserts in such runs at many selections still can. 65536 changes and 10000
+// selections take 9 ms, and 13 ms when every selection has a line of its own to look up.
 void view_follow_document(View *view, const Document *document);
 
 // A word is a maximal run of clusters of class Word, or of class Punctuation (cluster_class). It
 // is followed no further than the segment before and the segment behind the one the caret is in,
 // and never across a line terminator.
+//
+// A command that moves carets by rows, words or clusters, selects words or deletes up to such a
+// place is Refused when finding the places for all selections would take more than
+// VIEW_WORK_LIMIT; so is every command that edits, and view_insert_text and view_paste_text, when
+// moving the selections to cluster boundaries afterwards would.
 //
 // A selection touches the line of its start and every later line that starts in front of its end;
 // a line that the selection only reaches the start of is not touched. A block is a run of touched
@@ -274,9 +320,9 @@ enum struct ViewResult : uint8_t {
     Ok,
     NothingToDo,   // the command had no effect: undo without history, movement at the end, no line comment
     // A limit of the document or VIEW_SELECTION_LIMIT would be exceeded, the command would need
-    // more than DOCUMENT_EDITS_PER_CALL_LIMIT edits or would copy more than VIEW_COPIED_SIZE_LIMIT
-    // bytes, or an undo or redo is unfinished. Neither the document nor the view has changed: a
-    // command is applied to all selections or to none.
+    // more than DOCUMENT_EDITS_PER_CALL_LIMIT edits, would copy more than VIEW_COPIED_SIZE_LIMIT
+    // bytes or would do more work than VIEW_WORK_LIMIT, or an undo or redo is unfinished. Neither
+    // the document nor the view has changed: a command is applied to all selections or to none.
     Refused,
     Unfinished,
 };
@@ -348,12 +394,17 @@ void view_move_pointer(View *view, const Document *document, const Layout *layou
 // viewport, and the last row cannot be scrolled above the row viewport_row_count / 2 of the
 // viewport. The top row is kept as a document offset, so it stays with its text when the document
 // changes, the layout is wrapped differently or ghost rows come and go.
+// Every walk over rows that these functions make ends at VIEW_SCROLL_WORK_LIMIT. That is felt only
+// where a segment has only a few rows, in a wrapped line of clusters as long as segments: there a
+// function may do less than it says below, and the last row may come to stand above the middle
+// of a viewport of more rows than a walk passes.
 //
 // Scrolls by rows (down is positive) and cells; a delta that is not a number counts as 0.
 // first_cell stays within [0, VIEW_FIRST_CELL_LIMIT] and is 0 with soft wrap. Walks the rows it
 // scrolls over, at most VIEW_ROW_COUNT_LIMIT, and near the end of the document viewport_row_count
-// rows more: 0.03 us per row in lines of source code and 2 us per row at worst, in rows of 500
-// cells of a long line.
+// rows more: 0.03 us per row in lines of source code and 2 us per row in rows of 500 cells of a
+// long line. Where a walk ends early, the view scrolls by fewer rows than asked, and the next call
+// goes on from there.
 void view_scroll_by(View *view, const Layout *layout, float row_delta, float cell_delta, uint32_t viewport_row_count,
                     uint32_t viewport_cell_count);
 // Puts the row layout_row_at_scroll_fraction gives at the top, wholly visible. For a scrollbar.
@@ -361,7 +412,9 @@ void view_scroll_to_fraction(View *view, const Layout *layout, double scroll_fra
 // Scrolls as little as needed to bring the main caret into the viewport with
 // VIEW_CARET_MARGIN_ROW_COUNT rows above and below it and VIEW_CARET_MARGIN_CELL_COUNT cells left
 // and right of it, or as many as half the viewport has; when the caret's row is further away than
-// one viewport, it goes to the middle instead. Walks at most 4 * viewport_row_count rows.
+// one viewport, it goes to the middle instead. Walks at most 4 * viewport_row_count rows. A caret
+// that a walk does not reach counts as further away than one viewport, and when the walk up from
+// it ends early, it stands above the middle.
 void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_row_count, uint32_t viewport_cell_count);
 // The row at the top of the viewport. O(log pieces + log hunks), plus O(SEGMENT_SIZE_LIMIT) with soft wrap.
 RowPosition view_top_row(const View *view, const Layout *layout);

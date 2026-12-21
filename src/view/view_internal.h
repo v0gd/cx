@@ -30,17 +30,13 @@ bool view_segment_load_next(const Document *document, const ViewSegment *segment
 
 // Where a caret may stand: a cluster boundary of its segment that is not inside a line terminator.
 // The nearest such offset at or before `offset`, and at or behind it. `offset` is any number.
+// O(SEGMENT_SIZE_LIMIT).
 uint64_t view_boundary_at_or_before(const Document *document, uint64_t offset);
 uint64_t view_boundary_at_or_behind(const Document *document, uint64_t offset);
-// The boundary before or behind the boundary `offset`, across line terminators; `offset` itself at
-// the start or end of the document.
-uint64_t view_boundary_before(const Document *document, uint64_t offset);
-uint64_t view_boundary_behind(const Document *document, uint64_t offset);
-
-// The previous start and the next end of a word, as ViewCommand::MoveWordLeft and MoveWordRight
-// define them. `offset` is a boundary.
-uint64_t view_word_start_before(const Document *document, uint64_t offset);
-uint64_t view_word_end_behind(const Document *document, uint64_t offset);
+// Whether the bytes close in front of `offset` tell where a cluster starts, as they do in ordinary
+// text: finding the boundary at or before `offset` then costs a few bytes and not a segment.
+// O(log pieces).
+bool view_offset_is_near_certain_start(const Document *document, uint64_t offset);
 // The word at the boundary `offset`: the one that starts there or contains it, otherwise the one
 // that ends there, otherwise the empty range at `offset`. It is followed no further than the
 // segment before and the segment behind the one of `offset`.
@@ -68,15 +64,146 @@ struct CaretPlace {
     bool is_at_row_end;
 };
 
-// Positions `iterator` on the row that shows the caret of `selection`.
-void view_caret_row(const Layout *layout, const Selection *selection, RowIterator *iterator);
+// The work a call may still do on document bytes to find rows, cells and words, in the units of
+// VIEW_WORK_LIMIT. A command that would need more than it starts with stops and changes nothing;
+// that is what bounds a command whatever the document and the selections are.
+struct ViewWork {
+    uint64_t units_left;
+    bool is_exhausted;
+};
+
+// What laying out a byte costs when a byte of printable ASCII costs 1: another ASCII byte, and a
+// byte of a UTF-8 sequence. Measured 3.6 to 4.3 ns and 2.1 to 5.5 ns; a byte that is not valid
+// UTF-8 takes 9.2 ns, which the limits allow for. A walk over clusters costs 2.8 to 3.5 ns for a
+// byte of printable ASCII and 2 to 4.2 ns for other bytes, 6.8 ns for invalid ones.
+constexpr uint64_t VIEW_WORK_PER_LAID_OUT_CONTROL_BYTE = 3;
+constexpr uint64_t VIEW_WORK_PER_LAID_OUT_HIGH_BYTE = 4;
+constexpr uint64_t VIEW_WORK_PER_WALKED_BYTE = 2;
+constexpr uint64_t VIEW_WORK_PER_WALKED_OTHER_BYTE = 4;
+
+inline void view_work_spend(ViewWork *work, uint64_t units) {
+    if (units > work->units_left) work->is_exhausted = true;
+    work->units_left -= minimum(units, work->units_left);
+}
+
+// Spends the work of walking over a cluster.
+inline void view_work_spend_cluster(ViewWork *work, Cluster cluster) {
+    bool is_printable_ascii = cluster.size == 1 && cluster.kind == ClusterKind::Text;
+    view_work_spend(work, is_printable_ascii ? VIEW_WORK_PER_WALKED_BYTE : cluster.size * VIEW_WORK_PER_WALKED_OTHER_BYTE);
+}
+
+// Spends the work of laying out the segment the iterator has moved into; nothing without soft
+// wrap, where a segment is one row and is not laid out.
+void view_work_spend_segment(ViewWork *work, const RowIterator *iterator);
+
+// The runs of clusters of one class in the first bytes of a text.
+struct RunScan {
+    bool has_word;                   // a run that is not whitespace
+    uint64_t word_start_offset;      // of the last such run
+    CodePointClass word_class;
+    bool has_cluster;
+    uint64_t last_run_start_offset;
+    CodePointClass last_run_class;
+};
+
+// One segment and what was found in it, kept from offset to offset: offsets that are asked in
+// ascending order share one read of their segment, one walk over its clusters and one over its
+// words, so that many carets in one segment cost the segment once. Valid until the document
+// changes. Only is_set has to be false before the first call.
+struct SegmentScan {
+    bool is_set;
+    ViewSegment segment;
+    uint64_t boundary_offset;              // in the segment: a cluster boundary a call has found
+    uint64_t runs_size;                    // the first bytes of the segment that `runs` is of
+    RunScan runs;
+    bool has_previous_runs;
+    uint64_t previous_start_offset;        // of the segment before this one
+    RunScan previous_runs;                 // of that whole segment
+    bool has_word_end;
+    uint64_t word_end_from_offset;         // where the last walk to the end of a word began,
+    uint64_t word_end_word_start_offset;   // where its word started
+    uint64_t word_end_offset;              // and where it ended
+    uint8_t buffer[SEGMENT_SIZE_LIMIT];
+};
+
+// Makes the segment view_segment_load gives the segment of the scan; nothing is read when it is
+// that already.
+void segment_scan_load(SegmentScan *scan, const Document *document, uint64_t offset, bool should_prefer_end);
+// view_boundary_at_or_before and view_boundary_at_or_behind with a scan. Every function that
+// takes a ViewWork spends the clusters it walks over from it, stops when it is exhausted and then
+// returns an offset that means nothing.
+uint64_t segment_scan_boundary_at_or_before(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+uint64_t segment_scan_boundary_at_or_behind(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+// The boundary before or behind the boundary `offset`, across line terminators; `offset` itself at
+// the start or end of the document.
+uint64_t segment_scan_boundary_before(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+uint64_t segment_scan_boundary_behind(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+// The previous start and the next end of a word, as ViewCommand::MoveWordLeft and MoveWordRight
+// define them. `offset` is a boundary.
+uint64_t segment_scan_word_start_before(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+uint64_t segment_scan_word_end_behind(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work);
+// view_word_range with a scan.
+void segment_scan_word_range(SegmentScan *scan, const Document *document, uint64_t offset, ViewWork *work,
+                             uint64_t *start_offset, uint64_t *end_offset);
+
+// The text of one row and a walk over its clusters, kept from caret to caret: carets that are
+// visited in ascending order share one read of their row and one walk over it.
+struct RowScan {
+    bool is_set;
+    uint64_t row_start_offset;
+    uint64_t row_end_offset;
+    bool is_ghost;
+    String text;
+    uint32_t offset;                 // the cluster boundary of the row the walk has come to
+    uint32_t cell;                   // the cell at which the cluster there starts
+    bool has_content_start;
+    uint32_t content_start_offset;   // of the first cluster of the row that is not whitespace
+    uint8_t buffer[SEGMENT_SIZE_LIMIT];
+};
+
+// Makes `row` the row of the scan; nothing is read when it is that already.
+void row_scan_open(RowScan *scan, const Layout *layout, const Row *row);
+// What layout_cell_at_offset and layout_offset_at_cell give for the row of the scan. The walk goes
+// on from where the call before left it when that lies in front of the place asked for; the
+// clusters it walks over are spent from `work`.
+uint32_t row_scan_cell_at_offset(RowScan *scan, const Layout *layout, uint32_t offset_in_row, ViewWork *work);
+uint32_t row_scan_offset_at_cell(RowScan *scan, const Layout *layout, float cell, ViewWork *work);
+
+// What a command keeps from caret to caret while it visits them in ascending order: the segment a
+// caret is in and the segment of the row it goes to, each laid out once for all carets in it.
+// Zero-filled before the first caret.
+struct CaretRows {
+    RowIterator source;
+    RowIterator target;
+    bool is_source_set;
+    bool is_target_set;
+    RowScan source_scan;
+    RowScan target_scan;
+    SegmentScan segments;
+};
+
+// What a function has in view->scratch besides its own arrays: the scan of view_apply_edits or of
+// view_snap_selections, and the padding in front of at most 16 allocations. Next to every
+// function that allocates there a static_assert adds up what it needs at worst.
+constexpr uint64_t VIEW_SCRATCH_SHARED_SIZE = sizeof(SegmentScan) + 16 * 16;
+static_assert(alignof(CaretRows) <= 16 && alignof(SegmentScan) <= 16);
+
+// Zero-filled, in view->scratch.
+CaretRows *view_allocate_caret_rows(View *view);
+// Positions `iterator` on the row that shows the caret of `selection`. `is_set` tells whether the
+// iterator stands on a row of `layout` already and is true afterwards: the segment it is in is
+// then not laid out again. A segment that was laid out is spent from `work`.
+void view_caret_row(const Layout *layout, const Selection *selection, RowIterator *iterator, bool *is_set, ViewWork *work);
 // Moves `iterator`, which stands on a row of the document, to the document row above or below it,
 // over ghost rows however many there are. False, leaving it where it is, at the first or last one.
-bool view_row_iterator_move_document_row(RowIterator *iterator, bool is_down);
-// The preferred cell of the caret, or without one the cell it has in `row`, the row that shows it.
-uint32_t view_caret_cell(const Layout *layout, const Selection *selection, const Row *row);
+bool view_row_iterator_move_document_row(RowIterator *iterator, bool is_down, ViewWork *work);
+// The preferred cell of the caret, or without one the cell it has in the row rows->source stands on.
+uint32_t caret_rows_caret_cell(CaretRows *rows, const Layout *layout, const Selection *selection, ViewWork *work);
+// The document row above or below the row rows->source stands on, over ghost rows; false at the
+// first or last row of the document.
+bool caret_rows_find_target(CaretRows *rows, const Layout *layout, bool is_down, ViewWork *work, Row *target_row);
 // The cluster boundary of a row of the document nearest to the horizontal position `cell`.
-CaretPlace view_caret_place_at_cell(const Layout *layout, const Row *row, float cell);
+CaretPlace caret_rows_place_at_cell(CaretRows *rows, const Layout *layout, const Row *row, float cell, ViewWork *work);
 
 inline bool row_position_equals(RowPosition a, RowPosition b) {
     return a.line == b.line && a.segment == b.segment && a.row == b.row && a.is_ghost == b.is_ghost;
@@ -95,12 +222,19 @@ bool view_selections_differ(const View *view, const Selection *saved, uint64_t s
 // Moves every selection end to a cluster boundary, the start of a selection back and its end on;
 // an empty selection goes on when `should_snap_carets_behind`, otherwise back. Selections that
 // touch afterwards are joined, and no caret keeps a preferred cell or its place at a row end.
+// It cannot refuse, so above VIEW_WORK_LIMIT it drops the selections it has not come to, never
+// the main one, and counts them in view->dropped_selection_count.
 void view_snap_selections(View *view, const Document *document, bool should_snap_carets_behind);
+// Whether snapping the selections of the view takes at most half of VIEW_WORK_LIMIT: what a
+// command asks before it changes the document, so that it is Refused where the snap after its
+// edits would have to drop selections. In ordinary text that is known from a few bytes at each
+// selection end.
+bool view_can_snap_selections(View *view, const Document *document);
 // The one document_apply_edits call of a command, in the undo group that `kind` continues or
 // begins. On success the view has the selections `selections_after`, whose offsets refer to the
 // document after the edits and are then snapped, the undo record of the group is up to date, and
 // scroll position and pointer anchors have moved with the text. Refused, with nothing changed,
-// when the document refuses the edits. The caller rewinds view->scratch.
+// when the document refuses the edits or !view_can_snap_selections. The caller rewinds view->scratch.
 ViewResult view_apply_edits(View *view, Document *document, const DocumentEdit *edits, uint64_t edit_count,
                             ViewEditKind kind, const Selection *selections_after, uint64_t selection_count_after,
                             uint32_t main_selection_index_after, bool should_snap_carets_behind);

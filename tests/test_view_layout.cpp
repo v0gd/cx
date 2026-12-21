@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include <time.h>
 
 #include "base/memory.h"
 #include "test.h"
@@ -18,9 +19,15 @@ constexpr uint64_t MODEL_HUNK_LIMIT = 1ull << 21;
 constexpr uint64_t MODEL_TEXT_SIZE_LIMIT = 1100ull << 20;
 // Above this many rows a check looks at a random sample of them instead of at each one.
 constexpr uint64_t MODEL_SAMPLED_ROW_COUNT = 400;
-// Nanoseconds no call on a huge line may take on average: a gross bound that only a cost growing
-// with the line would reach.
+// Nanoseconds of processor time no call on a huge line may take on average: a gross bound that only
+// a cost growing with the line would reach.
 constexpr double HUGE_LINE_TIME_BOUND = 1e6;
+
+// The processor time this thread has used: on a busy machine a call that waited for a processor is
+// not a slow call.
+static uint64_t thread_time_nanoseconds() {
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
 
 // The oracle: the whole layout as one flat list of rows in the order they are shown, built by
 // splitting each text into lines, each line into segments and each segment into rows with the
@@ -1352,7 +1359,8 @@ struct HugeLineTimes {
     double row_text;
 };
 
-// Average nanoseconds per call at random places among the segments [first_segment, first_segment + segment_count).
+// Average nanoseconds of processor time per call at random places among the segments
+// [first_segment, first_segment + segment_count).
 static HugeLineTimes measure_huge_line(const Layout *layout, uint64_t content_size, uint32_t first_segment,
                                        uint32_t segment_count, uint64_t *random_state) {
     static RowIterator iterator;
@@ -1361,47 +1369,47 @@ static HugeLineTimes measure_huge_line(const Layout *layout, uint64_t content_si
     uint64_t first_offset = (uint64_t)first_segment * SEGMENT_STRIDE;
     uint64_t region_size = minimum((uint64_t)segment_count * SEGMENT_STRIDE, content_size - first_offset);
     uint64_t checksum = 0;
-    uint64_t start_time = time_now_nanoseconds();
+    uint64_t start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         uint32_t segment = first_segment + (uint32_t)random_below(random_state, segment_count);
         row_iterator_set(&iterator, layout, {0, segment, (uint32_t)random_below(random_state, 4), false});
         checksum += iterator.row.start_offset;
     }
-    times.set = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
+    times.set = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
     row_iterator_set(&iterator, layout, {0, first_segment, 0, false});
-    start_time = time_now_nanoseconds();
+    start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         if (!row_iterator_next(&iterator)) row_iterator_set(&iterator, layout, {0, first_segment, 0, false});
         checksum += iterator.row.start_offset;
     }
-    times.next = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
-    start_time = time_now_nanoseconds();
+    times.next = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
+    start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         checksum += layout_row_at_offset(layout, first_offset + random_below(random_state, region_size), call % 2 == 0).row;
     }
-    times.row_at_offset = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
+    times.row_at_offset = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
     double fraction_sum = 0.0;
-    start_time = time_now_nanoseconds();
+    start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         Row row = iterator.row;
         row.start_offset = first_offset + random_below(random_state, region_size);
         fraction_sum += layout_scroll_fraction_of_row(layout, &row);
     }
-    times.scroll_fraction_of_row = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
+    times.scroll_fraction_of_row = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
     double line_count = (double)document_line_count(layout->document);
-    start_time = time_now_nanoseconds();
+    start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         double fraction =
             (double)(first_offset + random_below(random_state, region_size)) / (double)content_size / line_count;
         checksum += layout_row_at_scroll_fraction(layout, fraction).row;
     }
-    times.row_at_scroll_fraction = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
-    start_time = time_now_nanoseconds();
+    times.row_at_scroll_fraction = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
+    start_time = thread_time_nanoseconds();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) {
         uint8_t scratch[SEGMENT_SIZE_LIMIT];
         checksum += layout_row_text(layout, &iterator.row, scratch).size;
     }
-    times.row_text = (double)(time_now_nanoseconds() - start_time) / CALL_COUNT;
+    times.row_text = (double)(thread_time_nanoseconds() - start_time) / CALL_COUNT;
     CHECK(checksum > 0 && fraction_sum >= 0.0);
     return times;
 }

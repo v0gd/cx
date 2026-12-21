@@ -204,13 +204,19 @@ static const Document *row_iterator_document(const RowIterator *iterator) {
     return iterator->row.position.is_ghost ? iterator->layout->base_document : iterator->layout->document;
 }
 
+Row row_iterator_segment_row(const RowIterator *iterator, uint32_t row) {
+    Row segment_row = iterator->row;
+    segment_row.position.row = row;
+    segment_row.start_offset = iterator->segment_start_offset + iterator->segment_row_offsets[row];
+    segment_row.end_offset = iterator->segment_start_offset + iterator->segment_row_offsets[row + 1];
+    segment_row.is_line_start = segment_row.position.segment == 0 && row == 0;
+    segment_row.is_line_end =
+        segment_row.position.segment + 1 == iterator->segment_count && row + 1 == iterator->segment_row_count;
+    return segment_row;
+}
+
 static void row_iterator_select_row(RowIterator *iterator, uint32_t row) {
-    iterator->row.position.row = row;
-    iterator->row.start_offset = iterator->segment_start_offset + iterator->segment_row_offsets[row];
-    iterator->row.end_offset = iterator->segment_start_offset + iterator->segment_row_offsets[row + 1];
-    iterator->row.is_line_start = iterator->row.position.segment == 0 && row == 0;
-    iterator->row.is_line_end =
-        iterator->row.position.segment + 1 == iterator->segment_count && row + 1 == iterator->segment_row_count;
+    iterator->row = row_iterator_segment_row(iterator, row);
 }
 
 static void row_iterator_load_segment(RowIterator *iterator, uint32_t segment) {
@@ -407,13 +413,30 @@ bool row_iterator_previous(RowIterator *iterator) {
     return true;
 }
 
-// The row of document line `line` that shows `offset`, which lies in the line's content or at its end.
-static void layout_find_row_in_line(const Layout *layout, uint64_t line, const LineRange *range, uint64_t offset,
-                                    bool should_prefer_row_end, Row *row) {
-    const Document *document = layout->document;
-    uint64_t content_start_offset = range->start_offset;
-    uint64_t content_end_offset = range->content_end_offset;
-    uint32_t segment_count = line_segment_count(content_end_offset - content_start_offset);
+// The row of a segment that shows the byte at `offset_in_segment`, by the rule of layout_row_at_offset.
+static uint32_t segment_row_at_offset(const uint16_t *row_offsets, uint32_t row_count, uint32_t offset_in_segment,
+                                      bool should_prefer_row_end) {
+    uint32_t low = 0;
+    uint32_t high = row_count;
+    while (high - low > 1) {
+        uint32_t middle = low + (high - low) / 2;
+        if (row_offsets[middle] <= offset_in_segment) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    if (low > 0 && row_offsets[low] == offset_in_segment && should_prefer_row_end) low -= 1;
+    return low;
+}
+
+// Loads the segment of the line the iterator has loaded that shows `offset`, which lies in the
+// line's content or at its end, and selects the row that shows it.
+static void row_iterator_load_row_at_offset(RowIterator *iterator, uint64_t offset, bool should_prefer_row_end) {
+    const Document *document = iterator->layout->document;
+    uint64_t content_start_offset = iterator->line_content_start_offset;
+    uint64_t content_end_offset = iterator->line_content_end_offset;
+    uint32_t segment_count = iterator->segment_count;
     // Segment k starts at most 3 bytes in front of its nominal start, so the offset is in the
     // segment its nominal position names or at the start of the one behind it.
     uint32_t segment = (uint32_t)minimum<uint64_t>((offset - content_start_offset) / SEGMENT_STRIDE, segment_count - 1);
@@ -421,48 +444,59 @@ static void layout_find_row_in_line(const Layout *layout, uint64_t line, const L
     uint64_t segment_end_offset = line_segment_start_offset(document, content_start_offset, content_end_offset, segment + 1);
     if (segment > 0 && offset == segment_start_offset && should_prefer_row_end) {
         segment -= 1;
-        segment_end_offset = segment_start_offset;
-        segment_start_offset = line_segment_start_offset(document, content_start_offset, content_end_offset, segment);
     } else if (segment + 1 < segment_count &&
                (offset > segment_end_offset || (offset == segment_end_offset && !should_prefer_row_end))) {
         segment += 1;
-        segment_start_offset = segment_end_offset;
-        segment_end_offset = line_segment_start_offset(document, content_start_offset, content_end_offset, segment + 1);
     }
+    row_iterator_load_segment(iterator, segment);
     // Only a line above LINE_SEGMENT_LIMIT has offsets behind its last segment.
-    offset = minimum(offset, segment_end_offset);
+    uint64_t segment_size = iterator->segment_row_offsets[iterator->segment_row_count];
+    uint32_t offset_in_segment = (uint32_t)minimum(offset - iterator->segment_start_offset, segment_size);
+    row_iterator_select_row(iterator, segment_row_at_offset(iterator->segment_row_offsets, iterator->segment_row_count,
+                                                            offset_in_segment, should_prefer_row_end));
+}
 
-    uint32_t segment_size = (uint32_t)(segment_end_offset - segment_start_offset);
-    uint32_t offset_in_segment = (uint32_t)(offset - segment_start_offset);
-    uint32_t row_count = 1;
-    uint32_t row_index = 0;
-    uint32_t row_start_offset = 0;
-    uint32_t row_end_offset = segment_size;
-    if (layout_wrap_cell_count(layout) != 0) {
-        uint16_t row_offsets[SEGMENT_SIZE_LIMIT + 1];
-        uint8_t scratch[SEGMENT_SIZE_LIMIT];
-        String text = document_segment_text(document, segment_start_offset, segment_end_offset, scratch);
-        row_count = layout_measure_segment_rows(layout, text, row_offsets);
-        uint32_t low = 0;
-        uint32_t high = row_count;
-        while (high - low > 1) {
-            uint32_t middle = low + (high - low) / 2;
-            if (row_offsets[middle] <= offset_in_segment) {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        if (low > 0 && row_offsets[low] == offset_in_segment && should_prefer_row_end) low -= 1;
-        row_index = low;
-        row_start_offset = row_offsets[low];
-        row_end_offset = row_offsets[low + 1];
+void row_iterator_set_at_offset(RowIterator *iterator, const Layout *layout, uint64_t offset, bool should_prefer_row_end) {
+    const Document *document = layout->document;
+    iterator->layout = layout;
+    offset = minimum(offset, document->size);
+    row_iterator_load_line(iterator, document_line_at_offset(document, offset), false);
+    row_iterator_load_row_at_offset(iterator, minimum(offset, iterator->line_content_end_offset), should_prefer_row_end);
+}
+
+void row_iterator_move_to_offset(RowIterator *iterator, uint64_t offset, bool should_prefer_row_end) {
+    uint64_t segment_start_offset = iterator->segment_start_offset;
+    uint64_t segment_end_offset = segment_start_offset + iterator->segment_row_offsets[iterator->segment_row_count];
+    bool is_first_segment = iterator->row.position.segment == 0;
+    bool is_last_segment = iterator->row.position.segment + 1 == iterator->segment_count;
+    // Where two segments meet, should_prefer_row_end says which of them shows the offset.
+    bool is_in_segment =
+        !iterator->row.position.is_ghost &&
+        (offset > segment_start_offset ||
+         (offset == segment_start_offset && (is_first_segment || !should_prefer_row_end))) &&
+        (offset < segment_end_offset || (offset == segment_end_offset && (is_last_segment || should_prefer_row_end)));
+    if (!is_in_segment) {
+        row_iterator_set_at_offset(iterator, iterator->layout, offset, should_prefer_row_end);
+        return;
     }
-    row->position = {line, segment, row_index, false};
-    row->start_offset = segment_start_offset + row_start_offset;
-    row->end_offset = segment_start_offset + row_end_offset;
-    row->is_line_start = segment == 0 && row_index == 0;
-    row->is_line_end = segment + 1 == segment_count && row_index + 1 == row_count;
+    row_iterator_select_row(iterator,
+                            segment_row_at_offset(iterator->segment_row_offsets, iterator->segment_row_count,
+                                                  (uint32_t)(offset - segment_start_offset), should_prefer_row_end));
+}
+
+// The row of document line `line` that shows `offset`, which lies in the line's content or at its end.
+static void layout_find_row_in_line(const Layout *layout, uint64_t line, const LineRange *range, uint64_t offset,
+                                    bool should_prefer_row_end, Row *row) {
+    // An iterator is 16 KB; the caller's thread stack has room for it.
+    RowIterator iterator;
+    iterator.layout = layout;
+    iterator.row.position.line = line;
+    iterator.row.position.is_ghost = false;
+    iterator.line_content_start_offset = range->start_offset;
+    iterator.line_content_end_offset = range->content_end_offset;
+    iterator.segment_count = line_segment_count(range->content_end_offset - range->start_offset);
+    row_iterator_load_row_at_offset(&iterator, offset, should_prefer_row_end);
+    *row = iterator.row;
 }
 
 RowPosition layout_row_at_offset(const Layout *layout, uint64_t offset, bool should_prefer_row_end) {

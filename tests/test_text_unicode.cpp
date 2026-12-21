@@ -542,6 +542,18 @@ static uint64_t cluster_starts_count_mismatches(String text, uint64_t stride) {
             if (is_asked) {
                 if (cluster_start_at_or_before(placed, offset) != boundary_at_or_before) mismatch_count += 1;
                 if (offset > 0 && cluster_start_before(placed, offset) != boundary_before) mismatch_count += 1;
+                // With a limit: a boundary no further in front than the limit allows, or none; without
+                // one never none.
+                static const uint64_t LOOKBEHIND_LIMITS[] = {0, 5, 64, UINT64_MAX};
+                for (uint64_t lookbehind_limit : LOOKBEHIND_LIMITS) {
+                    uint64_t start = cluster_certain_start_at_or_before(placed, offset, lookbehind_limit);
+                    if (start == INVALID_OFFSET) {
+                        if (lookbehind_limit == UINT64_MAX) mismatch_count += 1;
+                    } else if (start > boundary_at_or_before || !is_boundary[start] ||
+                               (offset - start > 3 && offset - start - 3 > lookbehind_limit)) {
+                        mismatch_count += 1;
+                    }
+                }
             }
             boundary_before = boundary_at_or_before;
         }

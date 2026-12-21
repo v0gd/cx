@@ -77,6 +77,10 @@ uint64_t view_offset_after_change(const DocumentChange *change, uint64_t offset)
     return offset + change->inserted_size - change->removed_size;
 }
 
+// The three arrays of the offset list.
+static_assert((2 * VIEW_SELECTION_LIMIT + 1) * (2 * sizeof(uint64_t) + sizeof(uint32_t)) + VIEW_SCRATCH_SHARED_SIZE <=
+              VIEW_SCRATCH_SIZE);
+
 static void view_move_selections_with_changes(View *view, const DocumentChange *changes, uint64_t change_count) {
     uint64_t selection_count = view->selections.count;
     OffsetList list = {};

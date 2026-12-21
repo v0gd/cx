@@ -55,31 +55,79 @@ static void view_finish_undo_record(View *view) {
     view_append_undo_selections(view);
 }
 
-void view_snap_selections(View *view, const Document *document, bool should_snap_carets_behind) {
-    for (uint64_t index = 0; index < view->selections.count; index += 1) {
-        Selection *selection = &view->selections.items[index];
-        selection->has_preferred_cell = false;
-        selection->is_caret_at_row_end = false;
-        if (selection->anchor_offset == selection->caret_offset) {
-            selection->caret_offset = should_snap_carets_behind
-                                          ? view_boundary_at_or_behind(document, selection->caret_offset)
-                                          : view_boundary_at_or_before(document, selection->caret_offset);
-            selection->anchor_offset = selection->caret_offset;
-        } else if (selection->anchor_offset < selection->caret_offset) {
-            selection->anchor_offset = view_boundary_at_or_before(document, selection->anchor_offset);
-            selection->caret_offset = view_boundary_at_or_behind(document, selection->caret_offset);
-        } else {
-            selection->caret_offset = view_boundary_at_or_before(document, selection->caret_offset);
-            selection->anchor_offset = view_boundary_at_or_behind(document, selection->anchor_offset);
-        }
+static Selection selection_snap(const Selection *selection, const Document *document, bool should_snap_carets_behind,
+                                SegmentScan *scan, ViewWork *work) {
+    Selection snapped = {};
+    if (selection->anchor_offset == selection->caret_offset) {
+        snapped.caret_offset = should_snap_carets_behind
+                                   ? segment_scan_boundary_at_or_behind(scan, document, selection->caret_offset, work)
+                                   : segment_scan_boundary_at_or_before(scan, document, selection->caret_offset, work);
+        snapped.anchor_offset = snapped.caret_offset;
+    } else if (selection->anchor_offset < selection->caret_offset) {
+        snapped.anchor_offset = segment_scan_boundary_at_or_before(scan, document, selection->anchor_offset, work);
+        snapped.caret_offset = segment_scan_boundary_at_or_behind(scan, document, selection->caret_offset, work);
+    } else {
+        snapped.caret_offset = segment_scan_boundary_at_or_before(scan, document, selection->caret_offset, work);
+        snapped.anchor_offset = segment_scan_boundary_at_or_behind(scan, document, selection->anchor_offset, work);
     }
+    return snapped;
+}
+
+void view_snap_selections(View *view, const Document *document, bool should_snap_carets_behind) {
+    uint64_t scratch_used_size = view->scratch.used_size;
+    SegmentScan *scan = arena_allocate_array<SegmentScan>(&view->scratch, 1);
+    ASSERT(scan != nullptr);
+    ViewWork work = {VIEW_WORK_LIMIT, false};
+    uint64_t count = view->selections.count;
+    uint64_t kept_count = 0;
+    for (; kept_count < count; kept_count += 1) {
+        Selection *selection = &view->selections.items[kept_count];
+        Selection snapped = selection_snap(selection, document, should_snap_carets_behind, scan, &work);
+        if (work.is_exhausted) break;
+        *selection = snapped;
+    }
+    if (kept_count < count) {
+        uint64_t dropped_count = count - kept_count;
+        if (view->main_selection_index >= kept_count) {
+            ViewWork main_work = {UINT64_MAX, false};
+            view->selections.items[kept_count] = selection_snap(&view->selections.items[view->main_selection_index],
+                                                                document, should_snap_carets_behind, scan, &main_work);
+            view->main_selection_index = (uint32_t)kept_count;
+            kept_count += 1;
+            dropped_count -= 1;
+        }
+        view->selections.count = kept_count;
+        view->dropped_selection_count += dropped_count;
+    }
+    arena_rewind(&view->scratch, scratch_used_size);
     view_join_selections(view);
+}
+
+bool view_can_snap_selections(View *view, const Document *document) {
+    bool is_ordinary = true;
+    for (uint64_t index = 0; index < view->selections.count && is_ordinary; index += 1) {
+        const Selection *selection = &view->selections.items[index];
+        is_ordinary = view_offset_is_near_certain_start(document, selection->anchor_offset) &&
+                      (selection->caret_offset == selection->anchor_offset ||
+                       view_offset_is_near_certain_start(document, selection->caret_offset));
+    }
+    if (is_ordinary) return true;
+    uint64_t scratch_used_size = view->scratch.used_size;
+    SegmentScan *scan = arena_allocate_array<SegmentScan>(&view->scratch, 1);
+    ASSERT(scan != nullptr);
+    ViewWork work = {VIEW_WORK_LIMIT / 2, false};
+    for (uint64_t index = 0; index < view->selections.count && !work.is_exhausted; index += 1) {
+        selection_snap(&view->selections.items[index], document, false, scan, &work);
+    }
+    arena_rewind(&view->scratch, scratch_used_size);
+    return !work.is_exhausted;
 }
 
 ViewResult view_apply_edits(View *view, Document *document, const DocumentEdit *edits, uint64_t edit_count,
                             ViewEditKind kind, const Selection *selections_after, uint64_t selection_count_after,
                             uint32_t main_selection_index_after, bool should_snap_carets_behind) {
     if (edit_count > DOCUMENT_EDITS_PER_CALL_LIMIT) return ViewResult::Refused;
+    if (!view_can_snap_selections(view, document)) return ViewResult::Refused;
     bool has_earlier_group = document->applied_undo_record_count > 0;
     uint64_t earlier_group =
         has_earlier_group ? document->undo_records.items[document->applied_undo_record_count - 1].undo_group : 0;
@@ -154,19 +202,29 @@ ViewResult view_insert_text(View *view, Document *document, const ViewOptions *o
 
 // The bytes a Delete command removes at an empty selection.
 static void caret_deleted_range(const Document *document, const Layout *layout, const Selection *selection,
-                                ViewCommand command, RowIterator *iterator, uint64_t *start_offset, uint64_t *end_offset) {
+                                ViewCommand command, CaretRows *rows, ViewWork *work, uint64_t *start_offset,
+                                uint64_t *end_offset) {
     uint64_t caret_offset = selection->caret_offset;
     *start_offset = caret_offset;
     *end_offset = caret_offset;
     switch (command) {
-    case ViewCommand::DeleteLeft: *start_offset = view_boundary_before(document, caret_offset); break;
-    case ViewCommand::DeleteRight: *end_offset = view_boundary_behind(document, caret_offset); break;
-    case ViewCommand::DeleteWordLeft: *start_offset = view_word_start_before(document, caret_offset); break;
-    case ViewCommand::DeleteWordRight: *end_offset = view_word_end_behind(document, caret_offset); break;
+    case ViewCommand::DeleteLeft:
+        *start_offset = segment_scan_boundary_before(&rows->segments, document, caret_offset, work);
+        break;
+    case ViewCommand::DeleteRight:
+        *end_offset = segment_scan_boundary_behind(&rows->segments, document, caret_offset, work);
+        break;
+    case ViewCommand::DeleteWordLeft:
+        *start_offset = segment_scan_word_start_before(&rows->segments, document, caret_offset, work);
+        break;
+    case ViewCommand::DeleteWordRight:
+        *end_offset = segment_scan_word_end_behind(&rows->segments, document, caret_offset, work);
+        break;
     case ViewCommand::DeleteToRowStart:
-        view_caret_row(layout, selection, iterator);
-        *start_offset = iterator->row.start_offset < caret_offset ? iterator->row.start_offset
-                                                                  : view_boundary_before(document, caret_offset);
+        view_caret_row(layout, selection, &rows->source, &rows->is_source_set, work);
+        *start_offset = rows->source.row.start_offset < caret_offset
+                            ? rows->source.row.start_offset
+                            : segment_scan_boundary_before(&rows->segments, document, caret_offset, work);
         break;
     case ViewCommand::DeleteToLineEnd: {
         LineRange line_range = document_line_range(document, document_line_at_offset(document, caret_offset));
@@ -182,16 +240,17 @@ ViewResult view_delete(View *view, Document *document, const Layout *layout, Vie
     DocumentEdit *edits = arena_allocate_array<DocumentEdit>(&view->scratch, selection_count);
     Selection *selections_after = arena_allocate_array<Selection>(&view->scratch, selection_count);
     ASSERT(edits != nullptr && selections_after != nullptr);
-    RowIterator iterator;
+    CaretRows *rows = view_allocate_caret_rows(view);
+    ViewWork work = {VIEW_WORK_LIMIT, false};
     uint64_t edit_count = 0;
     uint64_t removed_size = 0;
     uint64_t previous_end_offset = 0;
-    for (uint64_t index = 0; index < selection_count; index += 1) {
+    for (uint64_t index = 0; index < selection_count && !work.is_exhausted; index += 1) {
         const Selection *selection = &view->selections.items[index];
         uint64_t start_offset = selection_start_offset(selection);
         uint64_t end_offset = selection_end_offset(selection);
         if (start_offset == end_offset) {
-            caret_deleted_range(document, layout, selection, command, &iterator, &start_offset, &end_offset);
+            caret_deleted_range(document, layout, selection, command, rows, &work, &start_offset, &end_offset);
         }
         // Two carets in one word would both remove the part of it that lies before the first.
         start_offset = maximum(start_offset, previous_end_offset);
@@ -209,7 +268,9 @@ ViewResult view_delete(View *view, Document *document, const Layout *layout, Vie
                             ? ViewEditKind::DeletingLeft
                             : (command == ViewCommand::DeleteRight ? ViewEditKind::DeletingRight : ViewEditKind::Other);
     ViewResult result = ViewResult::NothingToDo;
-    if (edit_count > 0) {
+    if (work.is_exhausted) {
+        result = ViewResult::Refused;
+    } else if (edit_count > 0) {
         result = view_apply_edits(view, document, edits, edit_count, kind, selections_after, selection_count,
                                   view->main_selection_index, false);
     }
@@ -234,6 +295,13 @@ uint32_t view_indentation_unit(const ViewOptions *options, uint8_t *unit) {
     memset(unit, ' ', indent_width);
     return indent_width;
 }
+
+// An edit and a selection for every selection, the rows of the delete commands, and what
+// InsertLineTerminator inserts at every caret: a line terminator, indentation and one level more.
+static_assert(VIEW_SELECTION_LIMIT * (sizeof(DocumentEdit) + sizeof(Selection) + 2 + VIEW_INDENTATION_SIZE_LIMIT +
+                                      VIEW_INDENT_WIDTH_LIMIT) +
+                  sizeof(CaretRows) + VIEW_SCRATCH_SHARED_SIZE <=
+              VIEW_SCRATCH_SIZE);
 
 ViewResult view_insert_line_terminator(View *view, Document *document, const ViewOptions *options) {
     uint64_t selection_count = view->selections.count;
@@ -358,7 +426,11 @@ ViewResult view_undo(View *view, Document *document, bool is_redo) {
                                           changes[index].offset + changes[index].inserted_size);
         }
     }
+    // The selections that following leaves are replaced, at the last step at the latest, so none
+    // that it gave up is missed.
+    uint64_t dropped_selection_count = view->dropped_selection_count;
     view_follow_document(view, document);
+    view->dropped_selection_count = dropped_selection_count;
     bool is_finished = undo_result == DocumentUndoResult::Finished;
     if (record != nullptr && is_finished &&
         view_undo_record_is_usable(document, selections, selection_count, main_selection_index)) {

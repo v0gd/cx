@@ -398,7 +398,7 @@ static void test_follow_without_change_log(Fixture *fixture) {
     CHECK(view->scratch.used_size == 0);
 }
 
-// The time of one call in microseconds: the fastest of the calls made, each started by the caller.
+// The processor time of one call in microseconds: the fastest of the calls made, each started by the caller.
 struct Measurement {
     uint64_t start_nanoseconds;
     uint64_t best_nanoseconds;
@@ -406,11 +406,11 @@ struct Measurement {
 };
 
 static void measurement_start(Measurement *measurement) {
-    measurement->start_nanoseconds = time_now_nanoseconds();
+    measurement->start_nanoseconds = thread_time_nanoseconds();
 }
 
 static void measurement_stop(Measurement *measurement) {
-    uint64_t nanoseconds = time_now_nanoseconds() - measurement->start_nanoseconds;
+    uint64_t nanoseconds = thread_time_nanoseconds() - measurement->start_nanoseconds;
     if (measurement->call_count == 0 || nanoseconds < measurement->best_nanoseconds)
         measurement->best_nanoseconds = nanoseconds;
     measurement->call_count += 1;

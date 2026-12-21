@@ -1,6 +1,12 @@
 #include "test_view_contract_model.h"
 
 #include <cmath>
+#include <time.h>
+
+// Every time this file measures is processor time of this thread, which a busy machine leaves alone.
+static uint64_t thread_time_nanoseconds() {
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+}
 
 #if defined(__OPTIMIZE__)
 constexpr bool IS_OPTIMIZED = true;
@@ -422,12 +428,13 @@ static void check_page_movement(Harness *harness, bool is_down, bool should_exte
     uint64_t top_index = harness_row_index(harness, view_top_row(view, layout));
     float top_row_fraction = view->scroll.top_row_fraction;
 
-    uint64_t start_nanoseconds = time_now_nanoseconds();
-    view_execute_command(view, &harness->document, layout, &harness->options,
-                         is_down ? ViewCommand::MovePageDown : ViewCommand::MovePageUp, should_extend_selection,
-                         page_row_count);
-    slowest_page_nanoseconds = maximum(slowest_page_nanoseconds, time_now_nanoseconds() - start_nanoseconds);
+    uint64_t start_nanoseconds = thread_time_nanoseconds();
+    ViewResult result = view_execute_command(view, &harness->document, layout, &harness->options,
+                                             is_down ? ViewCommand::MovePageDown : ViewCommand::MovePageUp,
+                                             should_extend_selection, page_row_count);
+    slowest_page_nanoseconds = maximum(slowest_page_nanoseconds, thread_time_nanoseconds() - start_nanoseconds);
     uint64_t failure_count = test_failure_count;
+    CHECK(result != ViewResult::Refused);
     CHECK(view->selections.count == expected_count);
     CHECK(view->main_selection_index == expected_main_index);
     for (uint64_t index = 0; index < expected_count && index < view->selections.count; index += 1) {
@@ -514,7 +521,9 @@ static void test_page_work_limit() {
                 if (scenario == 1) add_carets(&harness, 1000, harness.document.size / (caret_limit + 1), caret_limit);
                 if (scenario == 2) add_carets(&harness, middle_offset, 16 * 61, 700);          // 61 lines apart
                 if (scenario == 3) add_carets(&harness, middle_offset, 7, caret_limit);        // several in a row
-                if (scenario == 4) add_carets(&harness, 2000, 1500, caret_limit);              // wrapped rows between
+                // Wrapped rows between: a long line to lay out for most carets, which is work that
+                // VIEW_WORK_LIMIT leaves room for at an eighth of the carets.
+                if (scenario == 4) add_carets(&harness, 2000, 1500, caret_limit / 8);
                 // Fewer lines than a page apart, and more rows: walked for in vain, and then a page each.
                 if (scenario == 6) add_carets(&harness, 1000, 1410, 600);
                 if (scenario == 5) {
@@ -526,10 +535,10 @@ static void test_page_work_limit() {
                 }
                 view_scroll_to_caret(&harness.view, &harness.layout, 50, 80);
                 if (page_index == 0 && direction == 0) {
-                    uint64_t start_nanoseconds = time_now_nanoseconds();
+                    uint64_t start_nanoseconds = thread_time_nanoseconds();
                     view_execute_command(&harness.view, &harness.document, &harness.layout, &harness.options,
                                          ViewCommand::MoveDown, false, 0);
-                    row_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+                    row_nanoseconds = thread_time_nanoseconds() - start_nanoseconds;
                 }
                 check_page_movement(&harness, direction == 0, page_index % 3 == 2, page_row_counts[page_index]);
                 check_page_movement(&harness, direction == 0, false, page_row_counts[page_index]);
@@ -1293,7 +1302,7 @@ struct Slowest {
 };
 
 static double milliseconds_since(uint64_t start_nanoseconds) {
-    return (double)(time_now_nanoseconds() - start_nanoseconds) / 1e6;
+    return (double)(thread_time_nanoseconds() - start_nanoseconds) / 1e6;
 }
 
 // Times every command, view_insert_text and view_paste_text from the selections the view has, the
@@ -1323,7 +1332,7 @@ static void measure_commands(Harness *harness, const char *what, uint32_t run_co
             view->main_selection_index = saved_main_index;
             view_begin_undo_group(view, document);
             uint64_t change_sequence = document->change_sequence;
-            uint64_t start_nanoseconds = time_now_nanoseconds();
+            uint64_t start_nanoseconds = thread_time_nanoseconds();
             if (number < (uint32_t)ViewCommand::Count) {
                 result = view_execute_command(view, document, &harness->layout, &harness->options, command, false, 50);
             } else if (number == (uint32_t)ViewCommand::Count) {
@@ -1335,7 +1344,7 @@ static void measure_commands(Harness *harness, const char *what, uint32_t run_co
             if (document->change_sequence == change_sequence) continue;
             ViewResult undo_result = ViewResult::Unfinished;
             while (undo_result == ViewResult::Unfinished) {
-                start_nanoseconds = time_now_nanoseconds();
+                start_nanoseconds = thread_time_nanoseconds();
                 undo_result =
                     view_execute_command(view, document, &harness->layout, &harness->options, ViewCommand::Undo, false, 0);
                 undo_step_milliseconds = maximum(undo_step_milliseconds, milliseconds_since(start_nanoseconds));
@@ -1435,7 +1444,7 @@ static void test_measurements() {
         edits[index] = {30000 + index * 1373, index % 3 == 0 ? 50u : 0u, string_literal("+")};
     }
     CHECK(document_apply_edits(document, edits, DOCUMENT_EDITS_PER_CALL_LIMIT, view_begin_undo_group(view, document)));
-    uint64_t start_nanoseconds = time_now_nanoseconds();
+    uint64_t start_nanoseconds = thread_time_nanoseconds();
     view_follow_document(&harness.other_view, document);
     printf("  measured: view_follow_document, 65536 changes, 10000 selections in one line of 100 MB %8.3f ms\n",
            milliseconds_since(start_nanoseconds));
@@ -1447,25 +1456,25 @@ static void test_measurements() {
     // The middle of the second of four lines.
     view_scroll_to_fraction(view, &harness.layout, 0.375, 50);
     RowPosition top_row = view_top_row(view, &harness.layout);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_by(view, &harness.layout, (float)VIEW_ROW_COUNT_LIMIT, 0.0f, 50, 100);
     double down_milliseconds = milliseconds_since(start_nanoseconds);
     RowPosition scrolled_row = view_top_row(view, &harness.layout);
     CHECK(top_row.line == 1 && scrolled_row.line == 1 && scrolled_row.segment > top_row.segment + 10);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_by(view, &harness.layout, -(float)VIEW_ROW_COUNT_LIMIT, 0.0f, 50, 100);
     CHECK(row_positions_equal(view_top_row(view, &harness.layout), top_row));
     printf("  measured: view_scroll_by %u rows of a wrapped line of 100 MB: down %8.3f ms, up %8.3f ms\n",
            VIEW_ROW_COUNT_LIMIT, down_milliseconds, milliseconds_since(start_nanoseconds));
     view_select_range(view, document, size / 2, size / 2);
     view_scroll_to_fraction(view, &harness.layout, 0.0, 50);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_to_caret(view, &harness.layout, VIEW_ROW_COUNT_LIMIT, 100);
     double far_milliseconds = milliseconds_since(start_nanoseconds);
     CHECK(view_top_row(view, &harness.layout).segment > 1000);
     view_execute_command(view, document, &harness.layout, &harness.options, ViewCommand::MovePageDown, false, 3000);
     view_scroll_by(view, &harness.layout, -100.0f, 0.0f, VIEW_ROW_COUNT_LIMIT, 100);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_to_caret(view, &harness.layout, VIEW_ROW_COUNT_LIMIT, 100);
     printf("  measured: view_scroll_to_caret with a viewport of %u rows: caret far away %8.3f ms, caret near %8.3f ms\n",
            VIEW_ROW_COUNT_LIMIT, far_milliseconds, milliseconds_since(start_nanoseconds));
@@ -1479,12 +1488,12 @@ static void test_measurements() {
             if (index == 0) view_select_range(view, document, offset, offset);
             if (index != 0) view_add_selection(view, document, offset, offset);
         }
-        start_nanoseconds = time_now_nanoseconds();
+        start_nanoseconds = thread_time_nanoseconds();
         view_execute_command(view, document, &harness.layout, &harness.options, ViewCommand::MovePageDown, false,
                              VIEW_ROW_COUNT_LIMIT);
         double page_milliseconds = milliseconds_since(start_nanoseconds);
         view_scroll_to_fraction(view, &harness.layout, 0.3, 50);
-        start_nanoseconds = time_now_nanoseconds();
+        start_nanoseconds = thread_time_nanoseconds();
         view_scroll_by(view, &harness.layout, (float)VIEW_ROW_COUNT_LIMIT, 0.0f, 50, 100);
         printf("  measured: in a line of 100 MB wrapped at %u cells: MovePageDown by %u rows at 16 carets %8.3f ms, "
                "view_scroll_by as many rows %8.3f ms\n",
@@ -1507,15 +1516,15 @@ static void test_measurements() {
     harness.layout.should_show_ghost_rows = true;
     view_scroll_to_fraction(view, &harness.layout, 0.0, 50);
     view_scroll_by(view, &harness.layout, 500000.0f, 0.0f, 50, 100);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_by(view, &harness.layout, (float)VIEW_ROW_COUNT_LIMIT, 0.0f, 50, 100);
     down_milliseconds = milliseconds_since(start_nanoseconds);
     CHECK(view->scroll.is_top_ghost);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_scroll_by(view, &harness.layout, -(float)VIEW_ROW_COUNT_LIMIT, 0.0f, 50, 100);
     double up_milliseconds = milliseconds_since(start_nanoseconds);
     view_select_range(view, document, 0, 0);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     view_execute_command(view, document, &harness.layout, &harness.options, ViewCommand::MoveDown, false, 0);
     printf(
         "  measured: view_scroll_by %u of 1000000 ghost rows: down %8.3f ms, up %8.3f ms; MoveDown across them %8.3f ms\n",
@@ -1529,19 +1538,19 @@ static void test_measurements() {
     harness_open_c_string(&harness, "text\n");
     harness.options.line_terminator = string_literal("\r\n");
     Arena paste_arena = arena_create(64ull << 20);
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     CHECK(view_paste_text(view, document, &harness.options, {worst_text + 12, pasted_size}, &paste_arena) == ViewResult::Ok);
     double paste_milliseconds = milliseconds_since(start_nanoseconds);
     view_execute_command(view, document, &harness.layout, &harness.options, ViewCommand::SelectAll, false, 0);
     String copied = {};
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     CHECK(view_copy_text(view, document, &harness.options, &paste_arena, &copied) && copied.size == document->size);
     CHECK(document->size == pasted_size + pasted_size / 80 + 5);
     printf("  measured: view_paste_text of 40 MB with 524288 line terminators %8.3f ms; view_copy_text of them %8.3f ms\n",
            paste_milliseconds, milliseconds_since(start_nanoseconds));
     arena_destroy(&paste_arena);
     harness_open(&harness, {worst_text + 12 + pasted_size, VIEW_COPIED_SIZE_LIMIT - 1});
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = thread_time_nanoseconds();
     CHECK(view_execute_command(view, document, &harness.layout, &harness.options, ViewCommand::DuplicateLines, false, 0) ==
           ViewResult::Ok);
     printf("  measured: DuplicateLines of a line of 16 MB %8.3f ms\n", milliseconds_since(start_nanoseconds));
@@ -1659,11 +1668,11 @@ static void test_pointer_by_the_header() {
 // With CX_TEST_TIMES set: where the time of a run goes.
 static void print_time(const char *name, uint64_t *start_nanoseconds) {
     if (getenv("CX_TEST_TIMES") != nullptr) printf("  %-40s %8.2f s\n", name, milliseconds_since(*start_nanoseconds) / 1e3);
-    *start_nanoseconds = time_now_nanoseconds();
+    *start_nanoseconds = thread_time_nanoseconds();
 }
 
 int main() {
-    uint64_t start_nanoseconds = time_now_nanoseconds();
+    uint64_t start_nanoseconds = thread_time_nanoseconds();
     test_measurements();
     if (getenv("CX_TEST_MEASURE") != nullptr) return test_finish("view_contract");
     test_pointer_by_the_header();

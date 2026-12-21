@@ -37,7 +37,7 @@ static bool row_iterator_set_at_ghost_offset(RowIterator *iterator, const Layout
 void view_top_row_iterator(const View *view, const Layout *layout, RowIterator *iterator) {
     if (view->scroll.is_top_ghost && row_iterator_set_at_ghost_offset(iterator, layout, view->scroll.top_ghost_offset))
         return;
-    row_iterator_set(iterator, layout, layout_row_at_offset(layout, view->scroll.top_offset, false));
+    row_iterator_set_at_offset(iterator, layout, view->scroll.top_offset, false);
 }
 
 RowPosition view_top_row(const View *view, const Layout *layout) {
@@ -65,10 +65,17 @@ static void view_set_top_row(View *view, const Layout *layout, const Row *row, f
     view->scroll.top_row_fraction = top_row_fraction;
 }
 
-// Moves `iterator` by up to `row_count` rows; returns how many it could move.
-static uint32_t row_iterator_move_rows(RowIterator *iterator, bool is_down, uint32_t row_count) {
+// Moves `iterator` by up to `row_count` rows; returns how many it could move. It stops where
+// `work` is exhausted by the segments it had to lay out.
+static uint32_t row_iterator_move_rows(RowIterator *iterator, bool is_down, uint32_t row_count, ViewWork *work) {
     uint32_t moved_count = 0;
-    while (moved_count < row_count && (is_down ? row_iterator_next(iterator) : row_iterator_previous(iterator))) {
+    while (moved_count < row_count && !work->is_exhausted) {
+        uint64_t segment_start_offset = iterator->segment_start_offset;
+        bool is_ghost = iterator->row.position.is_ghost;
+        if (!(is_down ? row_iterator_next(iterator) : row_iterator_previous(iterator))) break;
+        if (iterator->segment_start_offset != segment_start_offset || iterator->row.position.is_ghost != is_ghost) {
+            view_work_spend_segment(work, iterator);
+        }
         moved_count += 1;
     }
     return moved_count;
@@ -82,10 +89,12 @@ static void view_limit_scroll(View *view, const Layout *layout, RowIterator *ite
     uint64_t line = row->position.is_ghost ? view_document_line_below_ghost_row(layout, row) : row->position.line;
     // Every line has a row, so with enough lines below there is nothing to count.
     if (line + middle_row < layout->document->newline_count) return;
-    uint32_t row_count_below = row_iterator_move_rows(iterator, true, middle_row + 1);
-    if (row_count_below > middle_row) return;
+    ViewWork work = {VIEW_SCROLL_WORK_LIMIT, false};
+    uint32_t row_count_below = row_iterator_move_rows(iterator, true, middle_row + 1, &work);
+    if (row_count_below > middle_row || work.is_exhausted) return;
     if (row_count_below == middle_row && view->scroll.top_row_fraction == 0.0f) return;
-    row_iterator_move_rows(iterator, false, middle_row);
+    work = {VIEW_SCROLL_WORK_LIMIT, false};
+    row_iterator_move_rows(iterator, false, middle_row, &work);
     view_set_top_row(view, layout, &iterator->row, 0.0f);
 }
 
@@ -108,7 +117,8 @@ void view_scroll_rows(View *view, const Layout *layout, double row_delta, uint32
     }
     bool is_down = whole_row_count > 0;
     uint32_t wanted_row_count = (uint32_t)(is_down ? whole_row_count : -whole_row_count);
-    if (row_iterator_move_rows(&iterator, is_down, wanted_row_count) < wanted_row_count) top_row_fraction = 0.0f;
+    ViewWork work = {VIEW_SCROLL_WORK_LIMIT, false};
+    if (row_iterator_move_rows(&iterator, is_down, wanted_row_count, &work) < wanted_row_count) top_row_fraction = 0.0f;
     view_set_top_row(view, layout, &iterator.row, top_row_fraction);
     view_limit_scroll(view, layout, &iterator, viewport_row_count);
 }
@@ -139,7 +149,7 @@ void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_ro
     uint32_t margin = minimum(VIEW_CARET_MARGIN_ROW_COUNT, (row_count - 1) / 2);
     const Selection *selection = &view->selections.items[view->main_selection_index];
     RowIterator caret_iterator;
-    view_caret_row(layout, selection, &caret_iterator);
+    row_iterator_set_at_offset(&caret_iterator, layout, selection->caret_offset, selection->is_caret_at_row_end);
     RowPosition caret_position = caret_iterator.row.position;
     RowIterator iterator;
     view_top_row_iterator(view, layout, &iterator);
@@ -156,10 +166,11 @@ void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_ro
     uint32_t wanted_row_count = 0;
     bool is_far = false;
     bool should_show_whole_top_row = false;
+    ViewWork work = {VIEW_SCROLL_WORK_LIMIT, false};
     if (is_caret_above) {
         uint32_t distance = 0;
         while (distance < row_count && !row_position_equals(iterator.row.position, caret_position)) {
-            if (!row_iterator_previous(&iterator)) break;
+            if (row_iterator_move_rows(&iterator, false, 1, &work) == 0) break;
             distance += 1;
         }
         is_far = !row_position_equals(iterator.row.position, caret_position) || distance + margin > row_count;
@@ -168,7 +179,7 @@ void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_ro
         uint32_t last_row = row_count - 1 - margin;
         uint32_t distance = 0;
         while (distance < last_row + row_count && !row_position_equals(iterator.row.position, caret_position)) {
-            if (!row_iterator_next(&iterator)) break;
+            if (row_iterator_move_rows(&iterator, true, 1, &work) == 0) break;
             distance += 1;
         }
         is_far = !row_position_equals(iterator.row.position, caret_position);
@@ -180,14 +191,17 @@ void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_ro
             wanted_row_count = distance - last_row;
         }
     }
-    view_top_row_iterator(view, layout, &iterator);
+    work = {VIEW_SCROLL_WORK_LIMIT, false};
     if (is_far) {
-        row_iterator_move_rows(&caret_iterator, false, row_count / 2);
-        row_iterator_set(&iterator, layout, caret_iterator.row.position);
+        row_iterator_move_rows(&caret_iterator, false, row_count / 2, &work);
+        iterator = caret_iterator;
         view_set_top_row(view, layout, &iterator.row, 0.0f);
-    } else if (wanted_row_count > 0 || should_show_whole_top_row) {
-        row_iterator_move_rows(&iterator, is_down, wanted_row_count);
-        view_set_top_row(view, layout, &iterator.row, 0.0f);
+    } else {
+        view_top_row_iterator(view, layout, &iterator);
+        if (wanted_row_count > 0 || should_show_whole_top_row) {
+            row_iterator_move_rows(&iterator, is_down, wanted_row_count, &work);
+            view_set_top_row(view, layout, &iterator.row, 0.0f);
+        }
     }
     view_limit_scroll(view, layout, &iterator, row_count);
 
@@ -195,7 +209,7 @@ void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_ro
         view->scroll.first_cell = 0.0f;
         return;
     }
-    view_caret_row(layout, selection, &caret_iterator);
+    row_iterator_set_at_offset(&caret_iterator, layout, selection->caret_offset, selection->is_caret_at_row_end);
     uint8_t buffer[SEGMENT_SIZE_LIMIT];
     String text = layout_row_text(layout, &caret_iterator.row, buffer);
     uint64_t offset_in_row = clamp(selection->caret_offset, caret_iterator.row.start_offset, caret_iterator.row.end_offset) -

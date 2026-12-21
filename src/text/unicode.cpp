@@ -234,8 +234,8 @@ static bool records_can_share_cluster(uint32_t previous_record, uint32_t record)
 
 // The nearest cluster boundary at or in front of `step_offset` that can be told without knowing
 // where the clusters in front of it start. `step_offset` is below text.size and is where a
-// utf8_decode step begins.
-static uint64_t cluster_find_certain_start(String text, uint64_t step_offset) {
+// utf8_decode step begins. INVALID_OFFSET when it lies more than `lookbehind_limit` bytes in front.
+static uint64_t cluster_find_certain_start(String text, uint64_t step_offset, uint64_t lookbehind_limit) {
     uint64_t offset = step_offset;
     if (offset == 0 || (text.data[offset] < 0x80 && text.data[offset - 1] < 0x80)) return offset;
     DecodedCodePoint current = utf8_decode(text.data + offset, text.size - offset);
@@ -247,17 +247,24 @@ static uint64_t cluster_find_certain_start(String text, uint64_t step_offset) {
         if (previous.code_point == INVALID_CODE_POINT) break;
         uint32_t previous_record = code_point_record(previous.code_point);
         if (!records_can_share_cluster(previous_record, record)) break;
+        if (step_offset - previous_offset > lookbehind_limit) return INVALID_OFFSET;
         offset = previous_offset;
         record = previous_record;
     }
     return offset;
 }
 
+uint64_t cluster_certain_start_at_or_before(String text, uint64_t offset, uint64_t lookbehind_limit) {
+    ASSERT(offset <= text.size);
+    if (offset == text.size) return offset;
+    return cluster_find_certain_start(text, utf8_step_start(text, offset), lookbehind_limit);
+}
+
 uint64_t cluster_start_at_or_before(String text, uint64_t offset) {
     ASSERT(offset <= text.size);
     if (offset == text.size) return offset;
     uint64_t step_offset = utf8_step_start(text, offset);
-    uint64_t start = cluster_find_certain_start(text, step_offset);
+    uint64_t start = cluster_find_certain_start(text, step_offset, UINT64_MAX);
     // The size limit makes the boundaries inside a long cluster depend on where it began, so they
     // are found by walking forward from a start that is certain.
     while (start < step_offset) {
