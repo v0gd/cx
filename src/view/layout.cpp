@@ -1,6 +1,7 @@
 #include "view/layout.h"
 
 constexpr uint64_t NEXT_LINE_SCAN_SIZE = 512;
+constexpr uint64_t PREVIOUS_LINE_SCAN_SIZE = 512;
 
 static uint32_t layout_wrap_cell_count(const Layout *layout) {
     if (layout->wrap_cell_count == 0) return 0;
@@ -54,8 +55,8 @@ static uint32_t layout_measure_segment_rows(const Layout *layout, String text, u
     uint32_t row_start_offset = 0;
     uint32_t offset = 0;
     uint32_t cell = 0;
-    uint32_t break_offset = INVALID_INDEX;
-    uint32_t break_cell = 0;
+    uint32_t place_offset = INVALID_INDEX;
+    uint32_t place_cell = 0;
     while (offset < size) {
         uint32_t cluster_size = 1;
         uint32_t cell_count = 1;
@@ -70,26 +71,26 @@ static uint32_t layout_measure_segment_rows(const Layout *layout, String text, u
             // A row may end before a cluster of two cells, and for the one that does not fit that
             // is the last place there is. Before one that fits it never matters, because the place
             // after it is a later one.
-            if (cell_count != 2 && break_offset != INVALID_INDEX) {
-                // No tab character lies between the break and this cluster, because a row may end
+            if (cell_count != 2 && place_offset != INVALID_INDEX) {
+                // No tab character lies between that place and this cluster, because a row may end
                 // after every tab character. The clusters in between therefore keep their cell
                 // counts in the next row and need not be measured again.
-                row_start_offset = break_offset;
-                cell -= break_cell;
+                row_start_offset = place_offset;
+                cell -= place_cell;
             } else {
                 row_start_offset = offset;
                 cell = 0;
             }
             row_count += 1;
             row_offsets[row_count] = (uint16_t)row_start_offset;
-            break_offset = INVALID_INDEX;
+            place_offset = INVALID_INDEX;
             continue;
         }
         cell += cell_count;
         offset += cluster_size;
         if (cell_count == 2 || is_whitespace) {
-            break_offset = offset;
-            break_cell = cell;
+            place_offset = offset;
+            place_cell = cell;
         }
     }
     row_count += 1;
@@ -275,6 +276,37 @@ static void row_iterator_load_next_line(RowIterator *iterator) {
     iterator->segment_count = line_segment_count(content_size);
 }
 
+// Moves from a line that is not the first one of its document to the line in front of it. The start
+// of an ordinary line is found by looking at the bytes in front of the current line: without this a
+// step back would read a block of the document's newline table for every line, 50 times the bytes
+// of a short line.
+static void row_iterator_load_previous_line(RowIterator *iterator) {
+    const Document *document = row_iterator_document(iterator);
+    uint64_t line = iterator->row.position.line - 1;
+    uint64_t end_offset = iterator->line_content_start_offset;
+    uint64_t scanned_size = minimum(end_offset, PREVIOUS_LINE_SCAN_SIZE);
+    uint64_t scan_start_offset = end_offset - scanned_size;
+    uint8_t scratch[PREVIOUS_LINE_SCAN_SIZE];
+    String bytes = document_contiguous_bytes(document, scan_start_offset);
+    if (bytes.size < scanned_size) {
+        document_read(document, scan_start_offset, scanned_size, scratch);
+        bytes.data = scratch;
+    }
+    // The last byte scanned is the newline of the line looked for.
+    uint64_t start = scanned_size - 1;
+    while (start > 0 && bytes.data[start - 1] != '\n') start -= 1;
+    if (start == 0 && scan_start_offset != 0) {
+        row_iterator_load_line(iterator, line, iterator->row.position.is_ghost);
+        return;
+    }
+    uint64_t content_end = scanned_size - 1;
+    if (content_end > start && bytes.data[content_end - 1] == '\r') content_end -= 1;
+    iterator->row.position.line = line;
+    iterator->line_content_start_offset = scan_start_offset + start;
+    iterator->line_content_end_offset = scan_start_offset + content_end;
+    iterator->segment_count = line_segment_count(content_end - start);
+}
+
 void row_iterator_set(RowIterator *iterator, const Layout *layout, RowPosition position) {
     iterator->layout = layout;
     if (position.is_ghost) {
@@ -365,7 +397,11 @@ bool row_iterator_previous(RowIterator *iterator) {
         previous_line = document_line - 1;
         is_previous_ghost = false;
     }
-    row_iterator_load_line(iterator, previous_line, is_previous_ghost);
+    if (is_previous_ghost == position.is_ghost && previous_line + 1 == position.line) {
+        row_iterator_load_previous_line(iterator);
+    } else {
+        row_iterator_load_line(iterator, previous_line, is_previous_ghost);
+    }
     row_iterator_load_segment(iterator, iterator->segment_count - 1);
     row_iterator_select_row(iterator, iterator->segment_row_count - 1);
     return true;

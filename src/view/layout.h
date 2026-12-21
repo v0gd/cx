@@ -60,13 +60,18 @@ constexpr uint32_t LINE_SEGMENT_LIMIT = UINT32_MAX;
 constexpr uint32_t LAYOUT_TAB_WIDTH_LIMIT = 1024;
 
 struct Layout {
+    // Never null.
     const Document *document;
     // The file as it is at the base, never edited; null when the file is not in the base or
     // nothing is compared.
     const Document *base_document;
-    // Every hunk lies inside both documents, and hunks ascend without touching; without a base
-    // document no hunk has base lines. The caller keeps this true with diff_hunks_apply_change and
-    // passes no hunks when it missed a change.
+    // Every hunk lies inside both documents as they are at each call: its base lines end at or
+    // below the line count of the base document, its document lines at or below that of the
+    // document. Hunks ascend without touching; without a base document no hunk has base lines.
+    // The caller keeps this true with diff_hunks_apply_change after every change of the document,
+    // before it uses the layout again, and passes no hunks when it missed a change. A hunk that
+    // reaches outside a document is a broken invariant: no function checks for it, and the first
+    // one that needs a line which does not exist stops in the ASSERT of document_line_range.
     const DiffHunk *hunks;
     uint32_t hunk_count;
     bool should_show_ghost_rows;
@@ -95,6 +100,9 @@ struct Row {
 // Walks rows in the order they are shown. It remembers the rows of the segment it is in, so a step
 // inside a segment costs O(1) and a step into another segment costs O(SEGMENT_SIZE_LIMIT) with soft
 // wrap and O(1) without, plus O(log pieces + log hunks) when it is a step into another line.
+// A step to the next or the previous line of the same document reads at most 512 bytes around
+// that line when the line and its line terminator are shorter than that and, on the way forward,
+// lie in one piece; any other step into another line costs at most a document_line_range on top.
 // It reads `layout` on every step; the layout and its documents must not change while the iterator
 // is in use. An iterator needs no initialization before row_iterator_set and no cleanup.
 struct RowIterator {
@@ -130,8 +138,9 @@ bool row_iterator_previous(RowIterator *iterator);
 // O(log pieces), plus O(SEGMENT_SIZE_LIMIT) with soft wrap.
 RowPosition layout_row_at_offset(const Layout *layout, uint64_t offset, bool should_prefer_row_end);
 
-// The bytes of a row. They are copied to `scratch` (room for SEGMENT_SIZE_LIMIT bytes) only when
-// they are not contiguous in memory. Valid until the next change of the document.
+// The bytes of a row, which is a row of this layout as the iterator gives it. They are copied to
+// `scratch` (room for SEGMENT_SIZE_LIMIT bytes) only when they are not contiguous in memory. Valid
+// until the next change of the document.
 // O(log pieces + the size of the row).
 String layout_row_text(const Layout *layout, const Row *row, uint8_t *scratch);
 
@@ -157,6 +166,13 @@ uint32_t layout_offset_at_cell(const Layout *layout, String row_text, float cell
 //
 // The line's bytes are its content without the line terminator. Ghost rows behind the last
 // document line have the place 1, which no other row has. Places never decrease along the rows.
+//
+// Places are doubles. As long as the number of lines times the size of a line is below 2^50, the
+// rows of that line have different places and layout_row_at_scroll_fraction finds each of them
+// again from its place: in a document of 2^40 bytes that is every line shorter than a kilobyte,
+// and a line of 2^40 bytes with up to a thousand lines around it. Beyond that neighbouring rows of
+// the line share a place, and the row returned is one of those at the nearest place, not always
+// the first of them.
 // `row` is a row of this layout. O(log pieces) for a row of the document, O(log hunks) for a ghost row.
 double layout_scroll_fraction_of_row(const Layout *layout, const Row *row);
 // The row whose place is nearest to `scroll_fraction`, which is clamped to [0, 1] (not a number
