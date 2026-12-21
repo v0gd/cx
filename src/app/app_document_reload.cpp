@@ -286,6 +286,7 @@ static void app_document_replace(App *app, uint32_t document_index) {
     entry->generation += 1;
     entry->pending_question = DocumentQuestion::None;
     tabs_handle_document_loaded(app, document_index);
+    session_request_write(app);
     if (was_for_room) {
         app_document_report(app, MessageKind::Warning, string_literal("saved and reloaded "), document_index,
                             string_literal(": there is room for edits again, and its undo history ended here"));

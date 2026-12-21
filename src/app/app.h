@@ -95,7 +95,7 @@ struct App {
     Theme theme;
     Arena settings_arena;             // the strings of `settings` and `theme`
     // The font size the font size commands chose, which stands in for the size of the settings and
-    // the theme until it is reset; 0 when they chose none. It is not written anywhere.
+    // the theme until it is reset; 0 when they chose none. The session keeps it (app/session.h).
     float chosen_font_size;
     uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
     bool should_read_settings;        // the watch reported a change: the next update reads the settings again

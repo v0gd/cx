@@ -292,6 +292,7 @@ void app_document_set_path(App *app, uint32_t document_index, String resolved_pa
     Language language = app_document_detect_language(app, document_index);
     if (language != entry->language) syntax_states_reset(&entry->syntax_states, document_line_count(&entry->document));
     entry->language = language;
+    session_request_write(app);
     app->is_draw_needed = true;
 }
 

@@ -76,7 +76,7 @@ static bool session_ask_recovery(App *app, uint32_t recovery_index) {
     options.topic = recovery_index;
     options.text = string_builder_string(&text);
     options.button_labels[(uint32_t)RecoveryAnswer::OpenBoth] = string_literal("Open both");
-    options.button_labels[(uint32_t)RecoveryAnswer::Discard] = string_literal("Discard the copy");
+    options.button_labels[(uint32_t)RecoveryAnswer::Discard] = string_literal("Discard the recovery file");
     options.button_labels[(uint32_t)RecoveryAnswer::Later] = string_literal("Later");
     options.button_count = 3;
     options.default_button_index = (uint32_t)RecoveryAnswer::OpenBoth;
@@ -90,9 +90,12 @@ static void session_open_recovery(App *app, const SessionRecovery *recovery) {
     bool is_file_open = app_open_path(app, recovery->path);
     String resolved_path = {};
     bool is_recovery_open = false;
-    if (is_file_open && file_path_resolve(recovery->recovery_path, arena, &resolved_path) == FileResult::Ok) {
-        is_recovery_open = tab_open(app, app->active_project_index, resolved_path) != INVALID_INDEX;
-    } else if (!is_file_open) {
+    FileResult resolve_result = FileResult::Ok;
+    if (is_file_open) {
+        resolve_result = file_path_resolve(recovery->recovery_path, arena, &resolved_path);
+        is_recovery_open =
+            resolve_result == FileResult::Ok && tab_open(app, app->active_project_index, resolved_path) != INVALID_INDEX;
+    } else {
         is_recovery_open = app_open_path(app, recovery->recovery_path);
     }
     arena_rewind(arena, used_size);
@@ -100,6 +103,9 @@ static void session_open_recovery(App *app, const SessionRecovery *recovery) {
         session_report(app, MessageKind::Information,
                        string_literal("the recovery file is kept: the next start asks again whether to discard it"),
                        FileResult::Ok);
+    } else if (resolve_result != FileResult::Ok) {
+        // Whatever else fails to open has its message from the core.
+        session_report(app, MessageKind::Warning, string_literal("the recovery file was not opened: "), resolve_result);
     }
 }
 
@@ -133,6 +139,16 @@ void session_update_recoveries(App *app) {
         if (button_index == (uint32_t)RecoveryAnswer::OpenBoth) session_open_recovery(app, recovery);
         if (button_index == (uint32_t)RecoveryAnswer::Discard) session_discard_recovery(app, recovery);
         app->is_draw_needed = true;
+    }
+    // A quit is "later" for every rewrite that has no answer yet: no question holds it up.
+    if (app->closing.kind == ClosingKind::Quit || app->should_quit) {
+        if (session->is_recovery_asked) {
+            question_close(app, QuestionOwner::Session);
+            session->is_recovery_asked = false;
+            // The closing looked at the question earlier in this frame and waits for it.
+            app_request_frame(app);
+        }
+        return;
     }
     if (session->is_recovery_asked) return;
     if (session->next_recovery < session->recovery_count) {

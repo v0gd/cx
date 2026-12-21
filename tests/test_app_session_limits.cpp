@@ -16,6 +16,7 @@ static String numbered_name(const char *prefix, uint32_t number) {
 }
 
 static void begin_again_timed(uint32_t width, uint32_t height, double *first_frame_milliseconds) {
+    app_require_test_user_directory();
     PlatformOptions platform_options = {};
     platform_options.is_headless = true;
     platform_options.headless_width = width;
@@ -80,6 +81,13 @@ static void test_maximum_session() {
     CHECK(file_write_all(test_path(&files, "session measured"), text) == FileResult::Ok);
     double write_milliseconds = test_seconds_since(write_start) * 1000.0;
     uint64_t text_size = text.size;
+    // With what is kept the main loop thread copies the text the file holds: the largest there is.
+    uint8_t *largest_text = arena_allocate(&files.arena, SESSION_FILE_SIZE_LIMIT, 1);
+    CHECK(largest_text != nullptr);
+    memset(largest_text, 'x', SESSION_FILE_SIZE_LIMIT);
+    uint64_t copy_start = time_now_nanoseconds();
+    CHECK(string_copy({largest_text, SESSION_FILE_SIZE_LIMIT}, &files.arena).data != nullptr);
+    double copy_milliseconds = test_seconds_since(copy_start) * 1000.0;
     arena_rewind(&files.arena, used_size);
     app_end();
     CHECK(session_file_is(&model));
@@ -106,11 +114,12 @@ static void test_maximum_session() {
     app_run_until_idle(&app);
     app_end();
     if (test_is_measuring()) {
-        printf("session of %u projects and %u tabs, %llu bytes: copied on the main loop thread in %.3f ms; in the job: "
-               "text made in %.3f ms, written in %.1f ms; restored until the first frame in %.1f ms (%.1f ms without a "
-               "session)\n",
+        printf("session of %u projects and %u tabs, %llu bytes: copied on the main loop thread in %.3f ms, and a text "
+               "of %llu bytes that the file holds in %.3f ms; in the job: text made in %.3f ms, written in %.1f ms; "
+               "restored until the first frame in %.1f ms (%.1f ms without a session)\n",
                SESSION_PROJECT_LIMIT, SESSION_TAB_LIMIT, (unsigned long long)text_size, gather_milliseconds,
-               format_milliseconds, write_milliseconds, first_frame_milliseconds, empty_first_frame_milliseconds);
+               (unsigned long long)SESSION_FILE_SIZE_LIMIT, copy_milliseconds, format_milliseconds, write_milliseconds,
+               first_frame_milliseconds, empty_first_frame_milliseconds);
     }
 }
 
@@ -219,11 +228,12 @@ static void test_huge_session_file() {
         CHECK(session_file_is(&model) && test_identity(session_file()).size < 4096);
         app_end();
     }
-    // A file of exactly the limit is read; this one holds nothing but its version.
+    // A file of exactly the limit is read; this one holds nothing but its version: a block of
+    // zero bytes that does not end, and no last block.
     app_forget_last_run();
     write_sparse_file(session_file(), SESSION_FILE_SIZE_LIMIT);
     app_begin_again(900, 500, 2.0f, nullptr, 0);
-    CHECK(message_is("restored without: 1 damaged part of the session file") && app.project_count == 0);
+    CHECK(message_is("restored without: 2 damaged parts of the session file") && app.project_count == 0);
     app_end();
 }
 
@@ -321,14 +331,32 @@ static void test_damaged_session_files() {
     CHECK(message_is("the session file is damaged and was not used") && app.project_count == 0);
     save_frame("session_file_damaged");
     app_end();
-    // A session file that is a directory cannot be read.
-    CHECK(unlink(test_c_string(session_file())) == 0 && mkdir(test_c_string(session_file()), 0700) == 0);
-    app_begin_again(900, 500, 2.0f, paths, 1);
-    CHECK(message_starts_with("the session file was not read: ") && app.project_count == 1);
-    session_pass_delay();
-    CHECK(message_starts_with("the session was not written: "));
-    app_end();
-    CHECK(rmdir(test_c_string(session_file())) == 0);
+    // A session file that is a directory cannot be read. It is set aside as any other; where
+    // that cannot be done, because what was set aside before is a file, the session is not written.
+    const char *unused_path = test_c_string(test_user_path(&files, "state/session.unused"));
+    for (uint32_t round = 0; round < 2; round += 1) {
+        unlink(test_c_string(session_file()));
+        unlink(unused_path);
+        CHECK(mkdir(test_c_string(session_file()), 0700) == 0);
+        if (round == 1) CHECK(test_file_write(string_from_c_string(unused_path), string_literal("set aside before\n")));
+        app_begin_again(900, 500, 2.0f, paths, 1);
+        CHECK(message_starts_with("the session file was not read: ") && app.project_count == 1);
+        CHECK(run("key Down\nwait"));
+        session_pass_delay();
+        if (round == 0) CHECK(message_is(""));
+        if (round == 1) CHECK(message_starts_with("the session was not written: "));
+        Model written;
+        model_take(&written);
+        app_end();
+        struct stat status = {};
+        if (round == 0) {
+            CHECK(session_file_is(&written) && lstat(unused_path, &status) == 0 && S_ISDIR(status.st_mode));
+            CHECK(rmdir(unused_path) == 0);
+        } else {
+            CHECK(test_file_equals(string_from_c_string(unused_path), string_literal("set aside before\n")));
+            CHECK(rmdir(test_c_string(session_file())) == 0);
+        }
+    }
 }
 
 // A state directory that cannot be written: one message, the editor goes on working, and the

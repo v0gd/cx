@@ -18,11 +18,24 @@ static App app;
 static TestFiles files;
 static String frame_directory;
 
-// Removes what a run leaves in the user's state directory for the next start: the session file
-// and the recovery files of unfinished rewrites.
+// Ends the test unless CX_USER_DIRECTORY is the user directory test_files_begin made: without it
+// the application, and app_forget_last_run, would read and remove files of the user's own directories.
+static inline void app_require_test_user_directory() {
+    const char *value = getenv("CX_USER_DIRECTORY");
+    bool is_of_test = value != nullptr && value[0] != 0 && files.user_directory.size > 0 &&
+                      string_equals(string_from_c_string(value), files.user_directory);
+    if (is_of_test) return;
+    fprintf(stderr, "CX_USER_DIRECTORY is not the user directory of this test: the application is not started\n");
+    exit(1);
+}
+
+// Removes what a run leaves in the user's state directory for the next start: the session file,
+// the session file that a start set aside, and the recovery files of unfinished rewrites.
 static inline void app_forget_last_run() {
+    app_require_test_user_directory();
     uint64_t used_size = files.arena.used_size;
     unlink(test_c_string(test_user_path(&files, "state/session")));
+    unlink(test_c_string(test_user_path(&files, "state/session.unused")));
     FileRecovery *recoveries = nullptr;
     uint32_t recovery_count = 0;
     if (file_recovery_list(256, &files.arena, &recoveries, &recovery_count) == FileResult::Ok) {
@@ -35,6 +48,7 @@ static inline void app_forget_last_run() {
 // rewrites the last run left.
 static inline void app_begin_again(uint32_t width, uint32_t height, float scale_factor, const String *paths,
                                    uint32_t path_count) {
+    app_require_test_user_directory();
     PlatformOptions platform_options = {};
     platform_options.is_headless = true;
     platform_options.headless_width = width;

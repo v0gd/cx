@@ -174,7 +174,19 @@ static void writer_add_tab(SessionWriter *writer, const SessionTab *tab, uint64_
     writer_end_block(writer);
 }
 
-// An upper bound of the text of `content` with every tab.
+static void writer_add_end_block(SessionWriter *writer, uint32_t project_count, uint32_t tab_count) {
+    uint64_t value_offset = 0;
+    writer->check = CHECK_START;
+    writer_begin_line(writer, string_literal("end"), &value_offset);
+    string_builder_append_uint64(&writer->text, project_count);
+    string_builder_append_byte(&writer->text, ' ');
+    string_builder_append_uint64(&writer->text, tab_count);
+    writer_end_line(writer, value_offset);
+    writer_end_block(writer);
+}
+
+// An upper bound of the text of `content` with every tab: the lines of the first and of the last
+// block, then the projects, then the tabs.
 static uint64_t session_content_text_size_bound(const SessionContent *content) {
     uint64_t size = 8 * LINE_OVERHEAD_SIZE;
     for (uint32_t index = 0; index < content->project_count; index += 1) {
@@ -210,7 +222,9 @@ bool session_content_format(const SessionContent *content, uint64_t size_limit, 
     uint64_t text_used_size = arena->used_size;
     SessionWriter writer = {};
     writer.text = string_builder_create(session_content_text_size_bound(content), arena);
-    if (is_left_out == nullptr || writer.text.capacity == 0) {
+    bool has_room = tab_offsets != nullptr && tab_sizes != nullptr && use_sequences != nullptr &&
+                    sorted_tabs != nullptr && is_left_out != nullptr && writer.text.capacity > 0;
+    if (!has_room) {
         arena_rewind(arena, used_size);
         return false;
     }
@@ -248,6 +262,9 @@ bool session_content_format(const SessionContent *content, uint64_t size_limit, 
             tab_sizes[tab_index] = writer.text.size - tab_offsets[tab_index];
         }
     }
+    // Written again below when tabs are left out: the count only gets smaller, and so does the text.
+    uint64_t end_block_offset = writer.text.size;
+    writer_add_end_block(&writer, content->project_count, tab_count);
     ASSERT(!writer.text.is_truncated);
 
     uint64_t size = writer.text.size;
@@ -269,6 +286,7 @@ bool session_content_format(const SessionContent *content, uint64_t size_limit, 
             return false;
         }
         // The blocks of the tabs ascend in the text: what is kept moves down over what is left out.
+        writer.text.size = end_block_offset;
         uint64_t read_offset = 0;
         uint64_t write_offset = 0;
         for (uint32_t index = 0; index < tab_count; index += 1) {
@@ -281,6 +299,7 @@ bool session_content_format(const SessionContent *content, uint64_t size_limit, 
         write_offset += writer.text.size - read_offset;
         *left_out_tab_count = left_out_count;
         writer.text.size = write_offset;
+        writer_add_end_block(&writer, content->project_count, tab_count - left_out_count);
     }
     arena_rewind(arena, text_used_size + writer.text.size);
     *text = string_builder_string(&writer.text);
@@ -331,7 +350,7 @@ static bool parse_scroll(String text, SessionPositions *positions) {
 
 static bool parse_path(String text, Arena *arena, String *path) {
     if (!unescape(text, arena, path)) return false;
-    if (path->size == 0 || path->size > SESSION_PATH_SIZE_LIMIT) return false;
+    if (path->size == 0 || path->size > SESSION_PATH_SIZE_LIMIT || path->data[0] != '/') return false;
     return string_find_byte(*path, 0, 0) == INVALID_OFFSET;
 }
 
@@ -341,6 +360,7 @@ enum struct SessionBlockKind : uint8_t {
     Header,
     Project,
     Tab,
+    End,
 };
 
 struct SessionParser {
@@ -353,6 +373,11 @@ struct SessionParser {
     SessionContent header;
     SessionProject project;
     SessionTab tab;
+    // What the `end` block that was read last says; has_end is false when it could not be used.
+    bool has_end_block;
+    bool has_end;
+    uint64_t end_project_count;
+    uint64_t end_tab_count;
 };
 
 static void parser_add_header_line(SessionParser *parser, String key, String value) {
@@ -427,6 +452,14 @@ static void parser_begin_block(SessionParser *parser, String key, String value, 
         if (parser->has_project) parser->check = parser->project_check;
         parser->is_block_usable =
             parser->has_project && parse_path(value, arena, &parser->tab.path) && content->tab_count < SESSION_TAB_LIMIT;
+    } else if (string_equals(key, string_literal("end"))) {
+        String parts[2];
+        parser->kind = SessionBlockKind::End;
+        parser->has_end_block = true;
+        parser->has_end = false;
+        parser->is_block_usable = split_numbers(value, parts, 2) &&
+                                  string_parse_uint64(parts[0], &parser->end_project_count) &&
+                                  string_parse_uint64(parts[1], &parser->end_tab_count);
     } else {
         parser->kind = SessionBlockKind::Unknown;
     }
@@ -453,6 +486,8 @@ static void parser_end_block(SessionParser *parser, SessionContent *content) {
         content->tabs[content->tab_count] = parser->tab;
         content->tab_count += 1;
         content->projects[content->project_count - 1].tab_count += 1;
+    } else if (parser->kind == SessionBlockKind::End) {
+        parser->has_end = true;
     }
 }
 
@@ -510,9 +545,20 @@ SessionParseResult session_content_parse(String text, Arena *arena, SessionConte
             parser_add_project_line(&parser, entry.key, entry.value, arena);
         } else if (parser.kind == SessionBlockKind::Tab) {
             parser_add_tab_line(&parser, entry.key, entry.value);
+        } else if (parser.kind == SessionBlockKind::End) {
+            parser.is_block_usable = false;
         }
         parser.check = check_add_line(parser.check, entry.key, entry.value);
     }
     if (parser.kind != SessionBlockKind::None) *left_out_block_count += 1;
+    if (!parser.has_end_block) *left_out_block_count += 1;
+    if (parser.has_end) {
+        uint64_t missing_project_count =
+            parser.end_project_count - minimum<uint64_t>(parser.end_project_count, content->project_count);
+        uint64_t missing_tab_count = parser.end_tab_count - minimum<uint64_t>(parser.end_tab_count, content->tab_count);
+        uint64_t missing_count =
+            minimum<uint64_t>(missing_project_count, UINT32_MAX) + minimum<uint64_t>(missing_tab_count, UINT32_MAX);
+        *left_out_block_count = (uint32_t)clamp<uint64_t>(missing_count, *left_out_block_count, UINT32_MAX);
+    }
     return SessionParseResult::Ok;
 }

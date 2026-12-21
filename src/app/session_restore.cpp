@@ -134,17 +134,24 @@ static void session_restore_tab(App *app, uint32_t slot, const SessionTab *tab, 
     if (previous_project_index != INVALID_INDEX) project_select(app, previous_project_index);
 }
 
-// Opens tabs of the session that wait, at most `tab_limit` and only while jobs are free for the
-// documents they load.
-static void session_restore_tabs(App *app, uint32_t tab_limit) {
+// Opens tabs of the session that wait: at most `tab_limit`, only while jobs are free for the
+// documents they load, and once it has looked at one tab only for `time_limit_nanoseconds`.
+static void session_restore_tabs(App *app, uint32_t tab_limit, uint64_t time_limit_nanoseconds) {
     Session *session = &app->session;
     const SessionContent *content = &session->restore_content;
     session_request_write(app);
     session->is_restore_step_running = true;
+    uint64_t start_nanoseconds = time_now_nanoseconds();
+    uint32_t first_tab = session->restore_next_tab;
     uint32_t slot = 0;
     uint32_t opened_count = 0;
+    bool is_waiting_for_jobs = false;
     while (session->restore_next_tab < content->tab_count && opened_count < tab_limit) {
-        if (session_free_job_count(app) < SESSION_JOB_RESERVE_COUNT) break;
+        is_waiting_for_jobs = session_free_job_count(app) < SESSION_JOB_RESERVE_COUNT;
+        if (is_waiting_for_jobs) break;
+        bool has_time =
+            time_limit_nanoseconds == UINT64_MAX || time_now_nanoseconds() - start_nanoseconds < time_limit_nanoseconds;
+        if (session->restore_next_tab > first_tab && !has_time) break;
         uint32_t tab_position = session->restore_next_tab;
         while (tab_position >= content->projects[slot].first_tab + content->projects[slot].tab_count) slot += 1;
         session->restore_next_tab += 1;
@@ -166,9 +173,43 @@ static void session_restore_tabs(App *app, uint32_t tab_limit) {
     session->followed_tab_index = app_active_tab(app);
     if (session->restore_next_tab == content->tab_count) {
         session_finish_restore(app);
-    } else {
+    } else if (!is_waiting_for_jobs) {
+        // A job that ends wakes the main loop, so waiting for jobs needs no frame of its own.
         app_request_frame(app);
     }
+}
+
+// A file may say that a tab was used later than Session.use_sequence can count on from: then the
+// tabs get their ranks in that order instead. O(tab_count).
+constexpr uint64_t SESSION_USE_SEQUENCE_LIMIT = 1ull << 62;
+
+static void session_renumber_use_sequences(SessionContent *content, Arena *scratch) {
+    uint64_t largest_use_sequence = 0;
+    for (uint32_t index = 0; index < content->tab_count; index += 1) {
+        largest_use_sequence = maximum(largest_use_sequence, content->tabs[index].use_sequence);
+    }
+    if (largest_use_sequence <= SESSION_USE_SEQUENCE_LIMIT) return;
+    uint64_t used_size = scratch->used_size;
+    // Twice the room, as sort_pairs_by_key takes the other half from the same arena.
+    uint64_t *use_sequences = arena_allocate_array<uint64_t>(scratch, 2ull * content->tab_count);
+    uint32_t *tab_indices = arena_allocate_array<uint32_t>(scratch, 2ull * content->tab_count);
+    bool has_room = use_sequences != nullptr && tab_indices != nullptr;
+    arena_rewind(scratch, used_size);
+    if (has_room) {
+        use_sequences = arena_allocate_array<uint64_t>(scratch, content->tab_count);
+        tab_indices = arena_allocate_array<uint32_t>(scratch, content->tab_count);
+    }
+    for (uint32_t index = 0; index < content->tab_count; index += 1) {
+        // Without room for the order nothing says which tab was shown last.
+        if (has_room) use_sequences[index] = content->tabs[index].use_sequence;
+        if (has_room) tab_indices[index] = index;
+        content->tabs[index].use_sequence = 0;
+    }
+    if (has_room) sort_pairs_by_key(use_sequences, tab_indices, content->tab_count, scratch);
+    for (uint32_t index = 0; index < content->tab_count && has_room; index += 1) {
+        if (use_sequences[index] > 0) content->tabs[tab_indices[index]].use_sequence = index + 1;
+    }
+    arena_rewind(scratch, used_size);
 }
 
 static void session_restore_header(App *app, const SessionContent *content) {
@@ -178,8 +219,10 @@ static void session_restore_header(App *app, const SessionContent *content) {
         if (app_font_size(app) != font_size) app_create_glyph_atlas(app);
     }
     if (content->has_soft_wrap && content->should_wrap_lines != app->settings.should_wrap_lines) {
+        // The command says what it did, which a start does not: the status line keeps what it said.
+        StatusLine status_line = app->status_line;
         app_toggle_soft_wrap(app);
-        status_line_set_message(app, MessageKind::Information, {});
+        app->status_line = status_line;
     }
     if (content->has_side_panel) {
         app->is_side_panel_visible = content->is_side_panel_visible;
@@ -247,6 +290,8 @@ void session_restore(App *app) {
         session_report(app, MessageKind::Warning, string_literal("the session file is damaged and was not used"),
                        FileResult::Ok);
     }
+    session->should_set_file_aside = result != FileResult::Ok || parse_result != SessionParseResult::Ok ||
+                                     session->restore_left_out_block_count > 0;
     if (result != FileResult::Ok || parse_result != SessionParseResult::Ok) {
         session->restore_content = {};
         arena_rewind(arena, 0);
@@ -254,15 +299,21 @@ void session_restore(App *app) {
     }
     arena_rewind(&session->text_arena, 0);
     session->written_text = string_copy(text, &session->text_arena);
+    session_renumber_use_sequences(&session->restore_content, &session->scratch);
     session_restore_header(app, &session->restore_content);
     session_restore_projects(app);
+    for (uint32_t index = 0; index < session->restore_content.tab_count; index += 1) {
+        session->use_sequence = maximum(session->use_sequence, session->restore_content.tabs[index].use_sequence);
+    }
     session->is_restore_running = true;
-    session_restore_tabs(app, UINT32_MAX);
+    session_restore_tabs(app, UINT32_MAX, app->is_headless ? UINT64_MAX : SESSION_RESTORE_START_NANOSECONDS);
 }
 
 void session_update_restore(App *app) {
     Session *session = &app->session;
-    if (session->is_restore_running) session_restore_tabs(app, SESSION_RESTORE_TABS_PER_FRAME);
+    if (session->is_restore_running) {
+        session_restore_tabs(app, SESSION_RESTORE_TABS_PER_FRAME, session->restore_step_nanoseconds);
+    }
     if (session->restore_pending_position_count == 0) return;
     for (uint32_t tab_index = 0; tab_index < APP_TAB_LIMIT; tab_index += 1) {
         SessionTabState *state = &session->tab_states.items[tab_index];

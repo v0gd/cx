@@ -259,3 +259,69 @@ static inline bool session_file_is(const Model *model) {
     }
     return is_equal;
 }
+
+static SessionProject wanted_projects[SESSION_PROJECT_LIMIT];
+static SessionTab wanted_tabs[SESSION_TAB_LIMIT];
+static SessionContent wanted;
+
+// A session that a test makes up: wanted_write makes it what the last run left.
+static inline void wanted_begin() {
+    memset((void *)wanted_projects, 0, sizeof(wanted_projects));
+    memset((void *)wanted_tabs, 0, sizeof(wanted_tabs));
+    wanted = {};
+    wanted.projects = wanted_projects;
+    wanted.tabs = wanted_tabs;
+    wanted.has_side_panel = true;
+    wanted.is_side_panel_visible = true;
+    wanted.side_panel_cell_count = SIDE_PANEL_CELL_COUNT_DEFAULT;
+}
+
+static inline SessionProject *wanted_add_project(String path) {
+    SessionProject *project = &wanted_projects[wanted.project_count];
+    wanted.project_count += 1;
+    project->path = path;
+    project->first_tab = wanted.tab_count;
+    return project;
+}
+
+// A tab of the project added last.
+static inline SessionTab *wanted_add_tab(String path) {
+    SessionTab *tab = &wanted_tabs[wanted.tab_count];
+    wanted.tab_count += 1;
+    wanted_projects[wanted.project_count - 1].tab_count += 1;
+    tab->path = path;
+    return tab;
+}
+
+static inline void wanted_set_caret(SessionTab *tab, uint64_t line, uint64_t line_offset) {
+    tab->positions.selection_count = 1;
+    tab->positions.selections[0] = {line, line_offset, line, line_offset};
+    tab->positions.top_line = line;
+}
+
+static inline void write_session_text(String text) {
+    mkdir(test_c_string(test_user_path(&files, "state")), 0700);
+    CHECK(test_file_write(session_file(), text));
+}
+
+// Makes the session file say `wanted`, as the only thing the last run left.
+static inline void wanted_write() {
+    app_forget_last_run();
+    String text = {};
+    uint32_t left_out_tab_count = 0;
+    CHECK(session_content_format(&wanted, SESSION_FILE_SIZE_LIMIT, &files.arena, &text, &left_out_tab_count));
+    CHECK(left_out_tab_count == 0);
+    write_session_text(text);
+}
+
+static inline uint32_t project_tab_count(uint32_t position) {
+    return app.projects[app.project_order[position]].tab_count;
+}
+
+static inline const Tab *tab_at(uint32_t project_position, uint32_t tab_position) {
+    return &app.tabs[app.projects[app.project_order[project_position]].tab_indices[tab_position]];
+}
+
+static inline String tab_path(uint32_t project_position, uint32_t tab_position) {
+    return app_document_path(&app, tab_at(project_position, tab_position)->document_index);
+}

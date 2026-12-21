@@ -328,7 +328,9 @@ static void test_format() {
                            "selection = 1 2 3 4\n"
                            "selection = 5 0 5 0\n"
                            "main_selection = 1\n"
-                           "check = 9F4F3EBB4A91BEFB\n";
+                           "check = 9F4F3EBB4A91BEFB\n"
+                           "end = 1 1\n"
+                           "check = C42D3A7628ABF2BF\n";
     if (!string_equals(text, string_from_c_string(expected))) {
         fprintf(stderr, "the text is:\n%.*s", (int)text.size, (const char *)text.data);
     }

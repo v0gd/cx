@@ -1,5 +1,6 @@
 #include "app/session.h"
 
+#include <stdio.h>
 #include <unistd.h>
 
 #include "app/app.h"
@@ -79,6 +80,48 @@ static String session_part_text(StringBuilder *builder, Arena *arena, uint64_t u
     return string_builder_string(builder);
 }
 
+// Adds the tabs of the session being restored that still wait to be opened in the project of
+// `kept`, behind the tabs it has and active as session_restore_tab would leave them. False when
+// `arena` is full.
+static bool session_content_add_waiting_tabs(const App *app, uint32_t project_index, Arena *arena, SessionContent *content,
+                                             SessionProject *kept) {
+    const Session *session = &app->session;
+    const SessionContent *restored = &session->restore_content;
+    const Project *project = &app->projects[project_index];
+    uint32_t active_tab_index = project->tab_count > 0 ? project->tab_indices[project->active_tab_position] : INVALID_INDEX;
+    uint32_t active_kept_tab = INVALID_INDEX;
+    for (uint32_t index = 0; index < kept->tab_count; index += 1) {
+        if (content->tabs[kept->first_tab + index].is_active) active_kept_tab = kept->first_tab + index;
+    }
+    bool has_tab = project->tab_count > 0;
+    bool is_active_tab_waiting = false;
+    for (uint32_t slot = 0; slot < restored->project_count; slot += 1) {
+        const SessionProject *waiting = &restored->projects[slot];
+        if (session->restore_project_indices[slot] != project_index) continue;
+        if (session->restore_project_generations[slot] != project->generation) continue;
+        bool is_chosen_by_restore = !is_active_tab_waiting && active_tab_index == session->restore_active_tab_indices[slot];
+        uint32_t end_tab = waiting->first_tab + waiting->tab_count;
+        for (uint32_t index = maximum(waiting->first_tab, session->restore_next_tab); index < end_tab; index += 1) {
+            if (content->tab_count == SESSION_TAB_LIMIT) return true;
+            SessionTab *tab = &content->tabs[content->tab_count];
+            *tab = restored->tabs[index];
+            tab->path = string_copy(tab->path, arena);
+            if (tab->path.data == nullptr) return false;
+            tab->is_active = !has_tab || (tab->is_active && is_chosen_by_restore);
+            if (tab->is_active) {
+                if (active_kept_tab != INVALID_INDEX) content->tabs[active_kept_tab].is_active = false;
+                active_kept_tab = content->tab_count;
+                is_chosen_by_restore = true;
+                is_active_tab_waiting = true;
+            }
+            has_tab = true;
+            content->tab_count += 1;
+            kept->tab_count += 1;
+        }
+    }
+    return true;
+}
+
 bool session_content_gather(App *app, Arena *arena, SessionContent *content) {
     Session *session = &app->session;
     uint64_t used_size = arena->used_size;
@@ -126,6 +169,9 @@ bool session_content_gather(App *app, Arena *arena, SessionContent *content) {
             content->tab_count += 1;
             kept->tab_count += 1;
         }
+        if (session->is_restore_running && has_room) {
+            has_room = session_content_add_waiting_tabs(app, project_index, arena, content, kept);
+        }
         content->project_count += 1;
     }
     if (has_room) return true;
@@ -156,6 +202,12 @@ void session_forget_tab(App *app, uint32_t tab_index) {
     if (state->is_restore_pending) session->restore_pending_position_count -= 1;
     *state = {};
     if (session->followed_tab_index == tab_index) session->followed_tab_index = INVALID_INDEX;
+    // Another tab may get this index: it is not the one the restoring left active.
+    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT && session->is_restore_running; slot += 1) {
+        if (session->restore_active_tab_indices[slot] == tab_index) {
+            session->restore_active_tab_indices[slot] = INVALID_INDEX;
+        }
+    }
 }
 
 static void session_set_written_text(Session *session, String text) {
@@ -193,9 +245,26 @@ static void session_start_write(App *app) {
         session_report(app, MessageKind::Error, string_literal("the session was not written: "), FileResult::ArenaFull);
         return;
     }
-    job->session_parameters.written_text = session->written_text;
+    // Without room for the copy the job has nothing to compare with and writes.
+    job->session_parameters.written_text = string_copy(session->written_text, &job->arena);
+    job->session_parameters.should_set_file_aside = session->should_set_file_aside;
     session->write_job_index = job_index;
     job_start(app, job_index, JOB_LANE_NONE);
+}
+
+// Renames the session file `path` to "session.unused" beside it; true when that happened.
+static bool session_set_file_aside(String path, Arena *scratch) {
+    uint64_t used_size = scratch->used_size;
+    String suffix = string_literal(".unused");
+    StringBuilder aside_path = string_builder_create(path.size + suffix.size + 1, scratch);
+    string_builder_append(&aside_path, path);
+    string_builder_append(&aside_path, suffix);
+    string_builder_append_byte(&aside_path, 0);
+    const char *from = string_to_c_string(path, scratch);
+    bool is_set_aside = from != nullptr && aside_path.capacity > 0 && !aside_path.is_truncated &&
+                        rename(from, (const char *)aside_path.data) == 0;
+    arena_rewind(scratch, used_size);
+    return is_set_aside;
 }
 
 static void session_execute_write(Job *job) {
@@ -216,6 +285,7 @@ static void session_execute_write(Job *job) {
         result->write_result = FileResult::Cancelled;
         return;
     }
+    if (parameters->should_set_file_aside) result->is_file_set_aside = session_set_file_aside(path, &job->arena);
     result->write_result = file_write_all(path, text);
     result->is_written = result->write_result == FileResult::Ok;
 }
@@ -229,6 +299,7 @@ static void session_handle_write(App *app, uint32_t job_index) {
         return;
     }
     if (result->is_written) session_set_written_text(session, result->text);
+    if (result->is_file_set_aside || result->is_written) session->should_set_file_aside = false;
     if (app->is_closing) return;
     if (result->write_result == FileResult::Ok) session_report_left_out_tabs(app, result->left_out_tab_count);
     if (result->write_result != FileResult::Ok && result->write_result != session->last_write_result) {
@@ -267,12 +338,14 @@ void session_update(App *app) {
     Session *session = &app->session;
     if (!session->is_created) return;
     if (session->should_read_wrap_setting) {
+        // Reading the settings again took the soft wrap the user toggled, which the session kept.
         session->should_read_wrap_setting = false;
         session->should_wrap_lines_by_settings = app->settings.should_wrap_lines;
+        session_request_write(app);
     }
     session_update_restore(app);
     session_update_recoveries(app);
-    if (!session->is_write_requested || session->write_job_index != INVALID_INDEX || session->is_restore_running) return;
+    if (!session->is_write_requested || session->write_job_index != INVALID_INDEX) return;
     if (app_time_nanoseconds(app) >= session->write_due_nanoseconds) {
         session_start_write(app);
     }
@@ -294,6 +367,7 @@ void session_create(App *app) {
     session->write_job_index = INVALID_INDEX;
     session->followed_tab_index = INVALID_INDEX;
     session->should_wrap_lines_by_settings = app->settings.should_wrap_lines;
+    session->restore_step_nanoseconds = app->is_headless ? UINT64_MAX : SESSION_RESTORE_FRAME_NANOSECONDS;
     session->is_created = true;
     session_begin_start(app);
     if (app->settings.should_restore_session) session_restore(app);
@@ -308,16 +382,20 @@ void session_destroy(App *app) {
         SessionContent content = {};
         bool is_write_due = session->is_write_requested || session->write_job_index != INVALID_INDEX;
         bool has_text =
-            is_write_due && !session->is_restore_running && session_content_gather(app, &session->scratch, &content) &&
+            is_write_due && session_content_gather(app, &session->scratch, &content) &&
             session_content_format(&content, SESSION_FILE_SIZE_LIMIT, &session->scratch, &text, &left_out_tab_count);
         if (session->write_job_index != INVALID_INDEX) job_request_cancel(app, session->write_job_index);
-        while (session->write_job_index != INVALID_INDEX) {
+        uint64_t wait_start_nanoseconds = time_now_nanoseconds();
+        while (session->write_job_index != INVALID_INDEX &&
+               time_now_nanoseconds() - wait_start_nanoseconds < SESSION_END_WAIT_NANOSECONDS) {
             if (jobs_take_finished(app) == 0) usleep(SESSION_JOB_POLL_MICROSECONDS);
         }
         String path = {};
         bool is_same = session->written_text.data != nullptr && string_equals(text, session->written_text);
-        if (has_text && !is_same && session_file_path(&session->scratch, &path) == FileResult::Ok)
+        if (has_text && !is_same && session_file_path(&session->scratch, &path) == FileResult::Ok) {
+            if (session->should_set_file_aside) session_set_file_aside(path, &session->scratch);
             file_write_all(path, text);
+        }
     }
     array_destroy(&session->tab_states);
     arena_destroy(&session->recovery_arena);
