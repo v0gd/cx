@@ -62,8 +62,7 @@ static bool editing_target(App *app, EditingTarget *target) {
 static void editing_report(App *app, MessageKind kind, String prefix, const EditingTarget *target, String suffix) {
     StringBuilder message = status_line_begin_message(app, kind);
     string_builder_append(&message, prefix);
-    if (target != nullptr)
-        string_builder_append(&message, path_file_name(app_document_path(app, target->tab->document_index)));
+    if (target != nullptr) string_builder_append(&message, app_document_name(app, target->tab->document_index));
     string_builder_append(&message, suffix);
     status_line_end_message(app, &message);
 }
@@ -82,7 +81,19 @@ static void editing_show_caret(App *app, EditingTarget *target) {
     target->tab->should_scroll_to_caret = true;
 }
 
-static void editing_report_refused(App *app, String what) {
+static void editing_report_refused(App *app, const EditingTarget *target, String what) {
+    // An edit takes up to two pieces per selection and the bytes it inserts. When that room is
+    // gone, only a save followed by a reload brings it back.
+    const Document *document = &target->entry->document;
+    bool is_out_of_pieces = document->piece_count + 2 * target->tab->view.selections.count > DOCUMENT_PIECE_LIMIT;
+    bool is_out_of_added_bytes = document->added.size + EDITING_CLIPBOARD_SIZE_LIMIT > DOCUMENT_ADDED_SIZE_LIMIT;
+    if (is_out_of_pieces || is_out_of_added_bytes) {
+        target->entry->should_reload_after_save = true;
+        editing_report(app, MessageKind::Warning, {}, target,
+                       string_literal(" has no room for more edits: save it to go on (it is reloaded then, and its undo "
+                                      "history ends)"));
+        return;
+    }
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     string_builder_append(&message, what);
     string_builder_append(&message,
@@ -130,7 +141,7 @@ static void editing_handle_view_result(App *app, EditingTarget *target, ViewComm
     if (result == ViewResult::Ok) {
         editing_show_caret(app, target);
     } else if (result == ViewResult::Refused) {
-        editing_report_refused(app, command_name((Command)((uint32_t)command + 1)));
+        editing_report_refused(app, target, command_name((Command)((uint32_t)command + 1)));
     } else if (result == ViewResult::Unfinished) {
         app->editing.unfinished_tab_index = target->tab_index;
         app->editing.unfinished_command = command;
@@ -165,7 +176,7 @@ void editing_insert_text(App *app, String text) {
     app->editing.last_text_nanoseconds = now;
     ViewResult result = view_insert_text(&target.tab->view, &target.entry->document, &target.options, text);
     if (result == ViewResult::Ok) editing_show_caret(app, &target);
-    if (result == ViewResult::Refused) editing_report_refused(app, string_literal("the text"));
+    if (result == ViewResult::Refused) editing_report_refused(app, &target, string_literal("the text"));
 }
 
 // Puts the selected text on the clipboard. False with a message when it did not get there.
@@ -211,7 +222,7 @@ void editing_cut(App *app) {
     ViewResult result = view_execute_command(view, &target.entry->document, &target.layout, &target.options,
                                              ViewCommand::DeleteLeft, false, 1);
     if (result == ViewResult::Ok) editing_show_caret(app, &target);
-    if (result == ViewResult::Refused) editing_report_refused(app, string_literal("cut"));
+    if (result == ViewResult::Refused) editing_report_refused(app, &target, string_literal("cut"));
 }
 
 void editing_paste(App *app) {
@@ -236,7 +247,7 @@ void editing_paste(App *app) {
         ViewResult result =
             view_paste_text(&target.tab->view, &target.entry->document, &target.options, text, &app->frame_arena);
         if (result == ViewResult::Ok) editing_show_caret(app, &target);
-        if (result == ViewResult::Refused) editing_report_refused(app, string_literal("paste"));
+        if (result == ViewResult::Refused) editing_report_refused(app, &target, string_literal("paste"));
     }
     arena_rewind(arena, 0);
 }

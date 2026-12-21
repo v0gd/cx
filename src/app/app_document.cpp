@@ -1,6 +1,7 @@
 #include "app/app_document.h"
 
 #include "app/app.h"
+#include "app/app_document_internal.h"
 
 void file_result_append_message(StringBuilder *message, FileResult result) {
     String text = {};
@@ -34,42 +35,97 @@ String app_document_path(const App *app, uint32_t document_index) {
 uint32_t app_document_find(const App *app, String resolved_path) {
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         const AppDocument *entry = &app->documents[index];
-        if (entry->is_used && !entry->is_closing && string_equals(app_document_path(app, index), resolved_path))
-            return index;
+        bool is_candidate = entry->is_used && !entry->is_closing && entry->path_size > 0;
+        if (is_candidate && string_equals(app_document_path(app, index), resolved_path)) return index;
     }
     return INVALID_INDEX;
 }
 
-static void app_document_report(App *app, String problem, String path, String reason) {
+// A limit of the application is in the way, not the path: the name is enough to say which file
+// or directory is meant, and leaves room for the reason.
+static void app_document_report_path(App *app, String problem, String path, String reason) {
     StringBuilder message = status_line_begin_message(app, MessageKind::Error);
     string_builder_append(&message, problem);
-    status_line_append_path(&message, path);
+    String name = path_file_name(path);
+    status_line_append_path(&message, name.size > 0 ? name : path);
     string_builder_append(&message, reason);
     status_line_end_message(app, &message);
+}
+
+// The generation goes on from the entry's last use, so that nobody takes the new document for the
+// one that was here before.
+static void app_document_begin_entry(const App *app, AppDocument *entry) {
+    uint32_t generation = entry->generation;
+    *entry = {};
+    entry->generation = generation;
+    entry->is_used = true;
+    entry->indent_width = app->settings.indent_width;
+    entry->should_indent_with_spaces = app->settings.should_indent_with_spaces;
+    entry->save_job_index = INVALID_INDEX;
+    entry->load_job_index = INVALID_INDEX;
+}
+
+uint32_t app_document_create_untitled(App *app) {
+    uint32_t document_index = INVALID_INDEX;
+    bool is_number_used[APP_DOCUMENT_LIMIT + 2] = {};
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
+        const AppDocument *other = &app->documents[index];
+        if (!other->is_used && document_index == INVALID_INDEX) document_index = index;
+        if (other->is_used && other->path_size == 0) is_number_used[other->untitled_number] = true;
+    }
+    if (document_index == INVALID_INDEX) {
+        status_line_set_message(app, MessageKind::Error,
+                                string_literal("cannot create a document: too many documents are open; close one first"));
+        return INVALID_INDEX;
+    }
+    AppDocument *entry = &app->documents[document_index];
+    app_document_begin_entry(app, entry);
+    entry->untitled_number = 1;
+    while (is_number_used[entry->untitled_number]) entry->untitled_number += 1;
+    StringBuilder name = {entry->untitled_name, 0, sizeof(entry->untitled_name), false};
+    string_builder_append(&name, string_literal("untitled"));
+    if (entry->untitled_number > 1) {
+        string_builder_append_byte(&name, ' ');
+        string_builder_append_uint64(&name, entry->untitled_number);
+    }
+    entry->untitled_name_size = (uint32_t)name.size;
+    Document document = {};
+    FileContent content = {};
+    content.text.is_valid_utf8 = true;
+    bool is_created = document_create(&document, {}, 1, nullptr);
+    ASSERT(is_created);
+    app_document_install(app, document_index, &document, &content, {});
+    entry->is_loaded = true;
+    app->is_draw_needed = true;
+    return document_index;
 }
 
 uint32_t app_document_open(App *app, String resolved_path) {
     uint32_t document_index = app_document_find(app, resolved_path);
     if (document_index != INVALID_INDEX) return document_index;
     if (resolved_path.size > APP_PATH_SIZE_LIMIT) {
-        app_document_report(app, string_literal("cannot open "), resolved_path, string_literal(": the path is too long"));
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": the path is too long"));
         return INVALID_INDEX;
     }
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT && document_index == INVALID_INDEX; index += 1) {
         if (!app->documents[index].is_used) document_index = index;
     }
     if (document_index == INVALID_INDEX) {
-        app_document_report(app, string_literal("cannot open "), resolved_path,
-                            string_literal(": too many documents are open; close one first"));
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": too many documents are open; close one first"));
         return INVALID_INDEX;
     }
     // An entry that is closing may still be saving this path; two saves of one path never overlap.
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         const AppDocument *other = &app->documents[index];
-        bool is_same_path = other->is_used && string_equals(app_document_path(app, index), resolved_path);
-        if (!is_same_path || other->save_job_index == INVALID_INDEX) continue;
-        app_document_report(app, string_literal("cannot open "), resolved_path,
-                            string_literal(": it is still being saved; try again"));
+        if (!other->is_used) continue;
+        bool is_saving_there = other->save_job_index != INVALID_INDEX && other->save_path_size == 0 &&
+                               string_equals(app_document_path(app, index), resolved_path);
+        bool is_saving_as = string_equals({other->save_path, other->save_path_size}, resolved_path);
+        if (!is_saving_there && !is_saving_as) continue;
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": it is still being saved; try again"));
         return INVALID_INDEX;
     }
     uint32_t job_index = job_allocate(app, (uint8_t)JobKind::DocumentLoad);
@@ -77,18 +133,14 @@ uint32_t app_document_open(App *app, String resolved_path) {
     if (job != nullptr) job->document_load_parameters.path = string_copy(resolved_path, &job->arena);
     if (job == nullptr || job->document_load_parameters.path.data == nullptr) {
         if (job != nullptr) job_discard(app, job_index);
-        app_document_report(app, string_literal("cannot open "), resolved_path,
-                            string_literal(": too many jobs are running; try again"));
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": too many jobs are running; try again"));
         return INVALID_INDEX;
     }
     AppDocument *entry = &app->documents[document_index];
-    *entry = {};
-    entry->is_used = true;
+    app_document_begin_entry(app, entry);
     memcpy(entry->path, resolved_path.data, resolved_path.size);
     entry->path_size = (uint32_t)resolved_path.size;
-    entry->indent_width = app->settings.indent_width;
-    entry->should_indent_with_spaces = app->settings.should_indent_with_spaces;
-    entry->save_job_index = INVALID_INDEX;
     entry->load_job_index = job_index;
     entry->job_count = 1;
     job->document_index = document_index;
@@ -97,16 +149,41 @@ uint32_t app_document_open(App *app, String resolved_path) {
     return document_index;
 }
 
-// Frees the entry when it is closing and no job reads it any more.
-static void app_document_finish_closing(App *app, uint32_t document_index) {
+String app_document_name(const App *app, uint32_t document_index) {
+    const AppDocument *entry = &app->documents[document_index];
+    if (entry->path_size == 0) return {entry->untitled_name, entry->untitled_name_size};
+    return path_file_name(app_document_path(app, document_index));
+}
+
+void app_document_finish_closing(App *app, uint32_t document_index) {
     AppDocument *entry = &app->documents[document_index];
-    if (!entry->is_closing || entry->job_count > 0) return;
+    if (!entry->is_closing) return;
+    if (app->asked_document_index == document_index) {
+        question_close(app, QuestionOwner::Core);
+        app->asked_document_index = INVALID_INDEX;
+    }
+    if (entry->job_count > 0) return;
+    if (entry->has_reloaded_document) app_document_dispose(app, &entry->reloaded_document, &entry->reloaded_content);
     if (entry->is_loaded) {
         syntax_states_destroy(&entry->syntax_states);
-        document_destroy(&entry->document);
-        file_content_destroy(&entry->content);
+        app_document_dispose(app, &entry->document, &entry->content);
     }
+    uint32_t generation = entry->generation + 1;
     *entry = {};
+    entry->generation = generation;
+}
+
+void app_document_dispose(App *app, Document *document, FileContent *content) {
+    uint32_t job_index = app->is_closing ? INVALID_INDEX : job_allocate(app, (uint8_t)JobKind::DocumentDispose);
+    if (job_index != INVALID_INDEX) {
+        app->jobs.items[job_index].document_dispose_parameters = {*document, *content};
+        job_start(app, job_index, JOB_LANE_NONE);
+    } else {
+        document_destroy(document);
+        file_content_destroy(content);
+    }
+    *document = {};
+    *content = {};
 }
 
 void app_document_retain(App *app, uint32_t document_index) {
@@ -125,19 +202,37 @@ void app_document_release(App *app, uint32_t document_index) {
 
 bool app_document_is_unsaved(const App *app, uint32_t document_index) {
     const AppDocument *entry = &app->documents[document_index];
-    return entry->is_loaded && entry->document.state_id != entry->saved_state_id;
+    return entry->is_loaded && (entry->document.state_id != entry->saved_state_id || entry->is_file_missing);
 }
 
-// SECOND HALF: detects the indentation of a loaded document here, from its first
-// APP_DOCUMENT_SAMPLE_SIZE bytes, when Settings.should_detect_indentation asks for it. Until then
-// every document has the indentation of the settings.
-static void app_document_detect_indentation(App *app, uint32_t document_index) {
+static void app_document_apply_indentation(App *app, uint32_t document_index) {
     AppDocument *entry = &app->documents[document_index];
-    entry->indent_width = app->settings.indent_width;
-    entry->should_indent_with_spaces = app->settings.should_indent_with_spaces;
+    IndentationStyle detected = entry->detected_indentation;
+    bool is_own = app->settings.should_detect_indentation && detected.is_detected;
+    entry->should_indent_with_spaces = is_own ? detected.should_indent_with_spaces : app->settings.should_indent_with_spaces;
+    entry->indent_width = is_own && detected.should_indent_with_spaces ? detected.indent_width : app->settings.indent_width;
 }
 
-static void app_document_handle_load(App *app, uint32_t job_index) {
+void app_documents_apply_settings(App *app) {
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
+        if (app->documents[index].is_used) app_document_apply_indentation(app, index);
+    }
+    app->is_draw_needed = true;
+}
+
+// Said once, when the document is loaded: what is unusual about its bytes.
+static void app_document_report_content(App *app, uint32_t document_index) {
+    const AppDocument *entry = &app->documents[document_index];
+    if (entry->is_read_only) {
+        app_document_report(app, MessageKind::Warning, {}, document_index,
+                            string_literal(" is read-only: it starts with a byte order mark and is kept byte for byte"));
+    } else if (!entry->is_valid_utf8) {
+        app_document_report(app, MessageKind::Warning, {}, document_index,
+                            string_literal(" is not valid UTF-8: such bytes are shown as escapes and saved as they are"));
+    }
+}
+
+void app_document_handle_load_job(App *app, uint32_t job_index) {
     Job *job = &app->jobs.items[job_index];
     uint32_t document_index = job->document_index;
     AppDocument *entry = &app->documents[document_index];
@@ -145,12 +240,13 @@ static void app_document_handle_load(App *app, uint32_t job_index) {
     entry->load_job_index = INVALID_INDEX;
     entry->job_count -= 1;
     if (app->is_closing || entry->is_closing) {
-        if (result->result == FileResult::Ok) {
-            document_destroy(&result->document);
-            file_content_destroy(&result->content);
-        }
+        if (result->result == FileResult::Ok) app_document_dispose(app, &result->document, &result->content);
         entry->is_closing = true;
         app_document_finish_closing(app, document_index);
+        return;
+    }
+    if (entry->is_loaded) {
+        app_document_handle_reload_result(app, document_index, result);
         return;
     }
     if (result->result != FileResult::Ok) {
@@ -167,10 +263,43 @@ static void app_document_handle_load(App *app, uint32_t job_index) {
         }
         return;
     }
-    entry->document = result->document;
-    entry->content = result->content;
-    result->document = {};
-    result->content = {};
+    app_document_install(app, document_index, &result->document, &result->content, result->indentation);
+    entry->is_loaded = true;
+    tabs_handle_document_loaded(app, document_index);
+    app_document_report_content(app, document_index);
+    app->is_draw_needed = true;
+}
+
+static Language app_document_detect_language(const App *app, uint32_t document_index) {
+    const AppDocument *entry = &app->documents[document_index];
+    LineRange first_line = document_line_range(&entry->document, 0);
+    uint8_t first_line_bytes[LANGUAGE_FIRST_LINE_SIZE_LIMIT];
+    uint64_t first_line_size = minimum(first_line.content_end_offset, LANGUAGE_FIRST_LINE_SIZE_LIMIT);
+    document_read(&entry->document, 0, first_line_size, first_line_bytes);
+    return language_detect(app_document_path(app, document_index), {first_line_bytes, first_line_size});
+}
+
+void app_document_set_path(App *app, uint32_t document_index, String resolved_path) {
+    AppDocument *entry = &app->documents[document_index];
+    ASSERT(resolved_path.size <= APP_PATH_SIZE_LIMIT);
+    memmove(entry->path, resolved_path.data, resolved_path.size);
+    entry->path_size = (uint32_t)resolved_path.size;
+    entry->untitled_name_size = 0;
+    entry->untitled_number = 0;
+    Language language = app_document_detect_language(app, document_index);
+    if (language != entry->language) syntax_states_reset(&entry->syntax_states, document_line_count(&entry->document));
+    entry->language = language;
+    app->is_draw_needed = true;
+}
+
+void app_document_install(App *app, uint32_t document_index, Document *document, FileContent *content,
+                          IndentationStyle indentation) {
+    AppDocument *entry = &app->documents[document_index];
+    entry->detected_indentation = indentation;
+    entry->document = *document;
+    entry->content = *content;
+    *document = {};
+    *content = {};
     const FileText *text = &entry->content.text;
     entry->identity = entry->content.identity;
     entry->encoding = text->encoding;
@@ -179,116 +308,20 @@ static void app_document_handle_load(App *app, uint32_t job_index) {
     entry->is_valid_utf8 = text->is_valid_utf8;
     entry->is_read_only = text->is_unconverted;
     entry->saved_state_id = entry->document.state_id;
-    entry->is_loaded = true;
+    entry->is_file_missing = false;
+    entry->noticed_identity = {};
 
-    LineRange first_line = document_line_range(&entry->document, 0);
-    uint8_t first_line_bytes[LANGUAGE_FIRST_LINE_SIZE_LIMIT];
-    uint64_t first_line_size = minimum(first_line.content_end_offset, LANGUAGE_FIRST_LINE_SIZE_LIMIT);
-    document_read(&entry->document, 0, first_line_size, first_line_bytes);
-    entry->language = language_detect(app_document_path(app, document_index), {first_line_bytes, first_line_size});
+    entry->language = app_document_detect_language(app, document_index);
     syntax_states_create(&entry->syntax_states, document_line_count(&entry->document));
     entry->syntax_change_sequence = entry->document.change_sequence;
-    app_document_detect_indentation(app, document_index);
-    tabs_handle_document_loaded(app, document_index);
-    app->is_draw_needed = true;
-}
-
-static void app_document_report_named(App *app, MessageKind kind, String prefix, uint32_t document_index, String suffix) {
-    StringBuilder message = status_line_begin_message(app, kind);
-    string_builder_append(&message, prefix);
-    string_builder_append(&message, path_file_name(app_document_path(app, document_index)));
-    string_builder_append(&message, suffix);
-    status_line_end_message(app, &message);
-}
-
-bool app_document_save(App *app, uint32_t document_index) {
-    AppDocument *entry = &app->documents[document_index];
-    if (!entry->is_loaded) return false;
-    if (entry->save_job_index != INVALID_INDEX) {
-        app_document_report_named(app, MessageKind::Warning, {}, document_index, string_literal(" is still being saved"));
-        return false;
-    }
-    uint32_t job_index = job_allocate(app, (uint8_t)JobKind::DocumentSave);
-    if (job_index == INVALID_INDEX) {
-        app_document_report_named(app, MessageKind::Error, string_literal("cannot save "), document_index,
-                                  string_literal(": too many jobs are running; try again"));
-        return false;
-    }
-    Job *job = &app->jobs.items[job_index];
-    DocumentSaveParameters *parameters = &job->document_save_parameters;
-    FileSaveRequest *request = &parameters->request;
-    request->path = string_copy(app_document_path(app, document_index), &job->arena);
-    if (request->path.data == nullptr || !document_snapshot_create(&parameters->snapshot, &entry->document, &job->arena)) {
-        job_discard(app, job_index);
-        app_document_report_named(app, MessageKind::Error, string_literal("cannot save "), document_index,
-                                  string_literal(": not enough memory is set aside for its pieces"));
-        return false;
-    }
-    // Typing that goes on after the save is undone apart from what was typed before it, so that
-    // undo stops at the saved state.
-    for (uint32_t tab_index = 0; tab_index < APP_TAB_LIMIT; tab_index += 1) {
-        Tab *tab = &app->tabs[tab_index];
-        if (tab->is_used && tab->document_index == document_index) view_begin_undo_group(&tab->view, &entry->document);
-    }
-    request->snapshot = &parameters->snapshot;
-    request->encoding = entry->encoding;
-    request->has_byte_order_mark = entry->has_byte_order_mark;
-    request->expected_identity = entry->identity;
-    job->document_index = document_index;
-    entry->save_job_index = job_index;
-    entry->job_count += 1;
-    job_start(app, job_index, JOB_LANE_NONE);
-    app->is_draw_needed = true;
-    return true;
-}
-
-// SECOND HALF: asks here for the results the user can decide about: ChangedOnDisk
-// (overwrite, reload, cancel), AccessDenied for a read-only file (replace, cancel) and
-// NeedsInPlaceRewrite (rewrite in place, cancel), and names the recovery file after
-// InPlaceRewriteIncomplete. Until then each of them says what happened and changes nothing.
-static void app_document_handle_save(App *app, uint32_t job_index) {
-    Job *job = &app->jobs.items[job_index];
-    uint32_t document_index = job->document_index;
-    AppDocument *entry = &app->documents[document_index];
-    const DocumentSaveResult *result = &job->document_save_result;
-    entry->save_job_index = INVALID_INDEX;
-    entry->job_count -= 1;
-    if (result->result == FileResult::Ok || result->result == FileResult::InPlaceRewriteIncomplete) {
-        entry->identity = result->outcome.identity;
-    }
-    if (result->result == FileResult::Ok) entry->saved_state_id = job->document_save_parameters.snapshot.state_id;
-    if (app->is_closing || entry->is_closing) {
-        app_document_finish_closing(app, document_index);
-        return;
-    }
-    if (result->result == FileResult::Ok) {
-        bool has_changed_owner = result->outcome.has_changed_owner;
-        app_document_report_named(app, has_changed_owner ? MessageKind::Warning : MessageKind::Information,
-                                  string_literal("saved "), document_index,
-                                  has_changed_owner ? string_literal("; its owner or group could not be kept") : String{});
-        return;
-    }
-    StringBuilder message = status_line_begin_message(app, MessageKind::Error);
-    string_builder_append(&message, path_file_name(app_document_path(app, document_index)));
-    string_builder_append(&message, string_literal(" was not saved: "));
-    if (result->result == FileResult::NeedsInPlaceRewrite) {
-        string_builder_append(&message, string_literal("its directory does not allow new files or the file has several "
-                                                       "names, so it can only be rewritten in place"));
-    } else if (result->result == FileResult::InPlaceRewriteIncomplete) {
-        string_builder_append(&message, string_literal("the rewrite in place did not finish and the file is damaged; "
-                                                       "the complete content is in a recovery file"));
-    } else if (result->result == FileResult::ChangedOnDisk) {
-        string_builder_append(&message, string_literal("the file changed on disk since it was loaded"));
-    } else {
-        file_result_append_message(&message, result->result);
-    }
-    status_line_end_message(app, &message);
+    app_document_apply_indentation(app, document_index);
 }
 
 void app_document_handle_job(App *app, uint32_t job_index) {
     uint8_t kind = app->jobs.items[job_index].kind;
-    if (kind == (uint8_t)JobKind::DocumentLoad) app_document_handle_load(app, job_index);
-    if (kind == (uint8_t)JobKind::DocumentSave) app_document_handle_save(app, job_index);
+    if (kind == (uint8_t)JobKind::DocumentLoad) app_document_handle_load_job(app, job_index);
+    if (kind == (uint8_t)JobKind::DocumentSave) app_document_handle_save_job(app, job_index);
+    if (kind == (uint8_t)JobKind::DocumentCheck) app_document_handle_check_job(app, job_index);
 }
 
 void app_documents_destroy(App *app) {
@@ -379,8 +412,6 @@ static void app_document_advance_syntax(AppDocument *entry, SyntaxBudget *budget
         }
     }
 }
-
-void app_documents_update_reload(App *) {}
 
 bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds) {
     SyntaxBudget budget = {};

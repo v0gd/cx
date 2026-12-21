@@ -342,21 +342,10 @@ static void test_key_table() {
     CHECK(string_equals(command_name(Command::ShowChanges), string_literal("show changes")));
 }
 
-// The commands of the second half say that they are missing; those of later parts do nothing.
+// The commands of later parts do nothing yet.
 static void test_commands_without_effect() {
     String paths[] = {join(alpha, "one.cpp")};
     app_begin(1000, 400, 1.0f, paths, 1);
-    const char *unavailable[] = {"Shift+Command+S", "Command+O", "Command+N", "Option+Z", "Command+=",
-                                 "Command+Plus",    "Command+-", "Command+0", "Command+,"};
-    for (const char *key : unavailable) {
-        status_line_set_message(&app, MessageKind::Information, {});
-        StringBuilder step = string_builder_create(64, &files.arena);
-        string_builder_append(&step, string_literal("key "));
-        string_builder_append(&step, string_from_c_string(key));
-        string_builder_append_byte(&step, 0);
-        CHECK(run((const char *)step.data));
-        CHECK(string_ends_with(status_line_message(&app), string_literal(" is not available yet")));
-    }
     const char *later[] = {"Command+F",       "Command+G", "Shift+Command+G", "Option+Command+F",
                            "Control+G",       "Command+P", "Shift+Command+B", "Shift+Command+E",
                            "Shift+Command+K", "F7",        "Shift+F7",        "Option+Command+G"};
@@ -429,14 +418,15 @@ static void test_save_without_changes() {
     CHECK(!file_identity_equals(&loaded_identity, &app.documents[document_index].identity));
     CHECK(!app_document_is_unsaved(&app, document_index) && app_wait_timeout_seconds(&app) < 0.0);
 
-    // Someone else writes the file: the next save says so and replaces nothing.
+    // Someone else writes the file: the next save asks and by itself replaces nothing.
     CHECK(test_file_write(path, string_literal("written by another program, and longer")));
-    CHECK(run("key Command+S\nwait"));
-    CHECK(message_is("saved.txt was not saved: the file changed on disk since it was loaded"));
-    CHECK(app.status_line.message_kind == MessageKind::Error);
+    CHECK(run("key Command+S\nwait") && app.question.is_open && run("answer Cancel\nwait"));
+    CHECK(message_is("saved.txt was not saved"));
     CHECK(test_file_equals(path, string_literal("written by another program, and longer")));
     // An error stays until the next command.
-    CHECK(run("move 10 10\nwait") && message_starts_with("saved.txt was not saved"));
+    status_line_set_message(&app, MessageKind::Error,
+                            string_literal("saved.txt was not saved: no space left on the volume"));
+    CHECK(run("move 10 10\nwait") && message_starts_with("saved.txt was not saved: no space"));
     CHECK(run("key Command+B\nwait") && message_is(""));
     app_end();
 }

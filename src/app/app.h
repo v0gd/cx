@@ -1,11 +1,13 @@
 #pragma once
 
 #include "app/app_document.h"
+#include "app/closing.h"
 #include "app/command.h"
 #include "app/editing.h"
 #include "app/find_strip.h"
 #include "app/job.h"
 #include "app/project.h"
+#include "app/question.h"
 #include "app/quick_open.h"
 #include "app/script.h"
 #include "app/session.h"
@@ -92,6 +94,11 @@ struct App {
     Settings settings;
     Theme theme;
     Arena settings_arena;             // the strings of `settings` and `theme`
+    // The font size the font size commands chose, which stands in for the size of the settings and
+    // the theme until it is reset; 0 when they chose none. It is not written anywhere.
+    float chosen_font_size;
+    uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
+    bool should_read_settings;        // the watch reported a change: the next update reads the settings again
     WindowState window;               // as the events delivered so far describe it
     GlyphAtlas atlas;
     DrawList draw_list;
@@ -121,7 +128,6 @@ struct App {
     // and when the settings turn blinking off.
     uint64_t caret_blink_start_nanoseconds;
     bool is_caret_visible;
-    bool is_quit_pending;                  // a quit request waits for the saves that are running
     PointerShape pointer_shape;       // what the platform was told last
     // What the platform was told last: "<file name> - <project name>" of the active tab, the name
     // of the active project without a tab, "cx" without a project.
@@ -150,13 +156,20 @@ struct App {
     bool is_closing;
     Jobs jobs;
     AppDocument documents[APP_DOCUMENT_LIMIT];
+    // The document the open question of the core is about; INVALID_INDEX when it asks nothing.
+    uint32_t asked_document_index;
+    // The job that looks at the files of documents (app_documents_update_reload); INVALID_INDEX
+    // when none runs.
+    uint32_t check_job_index;
     Project projects[APP_PROJECT_LIMIT];
     uint32_t project_order[APP_PROJECT_LIMIT];   // the projects in the order of their buttons
     uint32_t project_count;
     uint32_t active_project_index;               // INVALID_INDEX while no project is open
     Tab tabs[APP_TAB_LIMIT];
 
+    Closing closing;
     Editing editing;
+    Question question;
     FindStrip find_strip;
     QuickOpen quick_open;
     Session session;
@@ -168,11 +181,14 @@ struct App {
 // gets to app_run_frame, which is one pass in this order:
 //
 //   1. events    Waiting events of earlier frames first, then the new ones, in order.
-//                  WindowResize, QuitRequest, PathOpen: the core. DirectoryChange: project_files,
-//                  project_git, session, each of which looks for its own watch_id. Wake: nothing;
-//                  it only ends the wait so that step 2 runs.
+//                  WindowResize, PathOpen: the core. QuitRequest: closing_begin_quit
+//                  (app/closing.h). DirectoryChange: the core (the settings directory, the
+//                  directories of open documents), then project_files, project_git and session,
+//                  each of which looks for its own watch_id; the watch on a project's directory is
+//                  Project.watch_id. Wake: nothing; it only ends the wait so that step 2 runs.
 //                  Pointer, scroll, WindowFocus: to the Ui (ui_handle_event); the controls see
-//                  them when they are drawn in step 4.
+//                  them when they are drawn in step 4. A WindowFocus that gives the window the
+//                  focus also makes every document due for a look at its file.
 //                  KeyPress, TextInput, TextComposition: offered in turn to the question popup,
 //                  quick_open, project_git (its base picker), find_strip and side_panel
 //                  (<part>_handle_key; each takes them only while it has the focus or is open).
@@ -181,12 +197,16 @@ struct App {
 //                  waits for the next frame, so that the press is applied first.
 //   2. jobs      jobs_take_finished: every finished job goes to the handler of its part
 //                (app/job.h), which applies the result and frees the job.
-//   3. update    is_input_held is cleared, then: the quit that waited for saves, editing_update
-//                (an unfinished undo), the syntax states (app_documents_update_syntax), then
-//                project_files, project_git, side_panel, find_strip, quick_open and session, in
-//                this order, then the blinking caret. An update starts jobs, applies results in
-//                steps and asks for frames (app_request_frame, app_request_frame_at); it draws
-//                nothing.
+//   3. update    is_input_held is cleared, then: the settings when their directory changed
+//                (app_read_settings), the answer to the core's question and its next question
+//                (app_documents_update_questions), the closing that waits for answers and saves
+//                (closing_update), editing_update (an unfinished undo), the files of documents
+//                and their reloads (app_documents_update_reload), the syntax states
+//                (app_documents_update_syntax), then project_files, project_git, side_panel,
+//                find_strip, quick_open and session, in this order, then the blinking caret. An
+//                update starts jobs, applies results in steps and asks for frames
+//                (app_request_frame, app_request_frame_at); it draws nothing. A part that asked a
+//                question takes the answer in its update (question_take_answer).
 //   4. draw      Only when something changed (is_draw_needed) or a Ui frame was begun by an event:
 //                layout, glyph_atlas_begin_frame, then the title strip, the side panel, the tab
 //                strip, the editor area of the active tab (editing_draw), the find strip, the
@@ -198,7 +218,8 @@ struct App {
 // Whose state is whose. A part writes only its own state and reaches everything else through the
 // functions of the owner.
 //   core           App except what is named below; AppDocument (app/app_document.h); Project and
-//                  Tab except their part members (app/project.h); Jobs; StatusLine; Editing
+//                  Tab except their part members (app/project.h); Jobs; StatusLine; Editing;
+//                  Closing (app/closing.h); Settings and Theme, which everybody reads
 //   project_files  Project.files
 //   project_git    Project.git, Tab.git, and the base and hunks of Tab.diff
 //                  (document_diff_set_base, document_diff_set_hunks); the core only lets Tab.diff
@@ -208,11 +229,18 @@ struct App {
 //   find_strip     App.find_strip; the height of AppLayout.find_strip (find_strip_height)
 //   quick_open     App.quick_open
 //   session        App.session
-//   second half    the question popup, settings and themes after the start, read-only documents
+//   question       App.question (app/question.h); every part may ask
 // Every part may set App.focus to its own value and back to EditorArea, set is_draw_needed, write
 // the message of the status line (app/status_line.h), and open, select and close tabs and projects
 // through app/project.h. Jobs of a part carry its JobKind range, its parameters and its result
 // (app/job.h, app/job_kind.h).
+//
+// What a part must expect of a document. Its Document is replaced by a reload (app_document.h,
+// "Changes on disk"): AppDocument.generation tells, the tab's view starts anew at the same lines
+// and Tab.diff is back at DiffBaseKind::None, so project_git sets the base again. A job that reads
+// the document is announced with app_document_begin_job. A document may have no file
+// (path_size 0) and gets one, or another one, by a save as: a part that keys something by the
+// path compares the path again.
 //
 // Events that wait. A key, text, pointer or scroll event or a WindowFocus that cannot be handled in
 // this frame is copied to waiting_events, and so is every such event behind it; they are handled,
@@ -237,6 +265,30 @@ void app_create(App *app, const AppOptions *options);
 // Requests cancellation of every job, waits for the worker threads and frees everything.
 void app_destroy(App *app);
 
+// Settings and theme. Reads the settings file and the theme it names from the user's settings
+// directory (user_directory_path), applies them to everything that depends on them (glyph atlas,
+// appearance of the window, indentation of the documents) and reports in the status line the first
+// problem it found and how many there are. A file that does not exist is no problem: the defaults
+// and the built-in dark theme are used. Called at start and whenever the watch on the settings
+// directory reports a change; a part may call it too. On the main loop thread it reads two files
+// of at most SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
+void app_read_settings(App *app);
+void app_handle_settings_directory_change(App *app, const PlatformEvent *event);
+// Opens the settings file in a tab; a missing one is created from settings_default_text first
+// (one small file written and forced to storage on the main loop thread).
+void app_open_settings(App *app);
+// The size of the font in points: what the font size commands chose, else the settings, else the theme.
+float app_font_size(const App *app);
+// Makes the font one point larger (`step` 1) or smaller (-1) within FONT_SIZE_MINIMUM and
+// FONT_SIZE_MAXIMUM, or gives it the size of the settings and the theme again (0); the glyph atlas
+// is created anew and the status line shows the size.
+void app_change_font_size(App *app, int32_t step);
+// Creates the glyph atlas anew for the font of the settings, app_font_size and the scale factor
+// of the window.
+void app_create_glyph_atlas(App *app);
+// Turns Settings.should_wrap_lines around until the settings are read again.
+void app_toggle_soft_wrap(App *app);
+
 // The system panels, behind one function each so that a script can answer them: what `choose` left
 // is returned once, and otherwise the panel of the platform is asked, which blocks until the user
 // answers. False when the user cancels or `arena` is full. The path is not resolved yet.
@@ -247,10 +299,6 @@ bool app_choose_save_path(App *app, String suggested_directory, String suggested
 // command may change what is being drawn or wait for a system panel. Dropped when
 // APP_DEFERRED_COMMAND_LIMIT commands wait already.
 void app_defer_command(App *app, Command command);
-
-// SECOND HALF: the question popup. Until it exists no question is ever
-// open: presses the button `label` of the open question; false when there is no such button.
-bool app_answer_question(App *app, String label);
 
 // Draws `text` as one row of cells at (x, y) and returns the cells used, at most `cell_limit`. Text
 // that needs more is cut to `cell_limit` - 1 cells and ends in "…". O(cell_limit).

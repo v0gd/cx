@@ -166,17 +166,15 @@ static void test_undo_to_saved_state() {
     CHECK(run("key Shift+Command+Z\nwait") && is_unsaved());
     CHECK(run("key Shift+Command+Z\nwait") && is_unsaved() && document_is(string_literal("one \nbase\n")));
     CHECK(test_file_equals(path, string_literal("one base\n")));
-    // An unsaved document keeps its tab and its project open.
+    // An unsaved document keeps its tab and its project open until the user has answered.
     uint32_t project_index = app.active_project_index;
-    CHECK(run("key Command+W\nwait") && app_active_tab(&app) != INVALID_INDEX);
-    CHECK(message_is("undone.txt is unsaved: save it before closing it"));
-    press_item(ui_id(string_literal("strip button close"), ui_id(string_literal("project"), project_index)),
-               PointerButton::Left);
-    CHECK(app.project_count == 1 && message_is("undone.txt is unsaved: save it before closing it"));
+    CHECK(run("key Command+W\nwait") && app_active_tab(&app) != INVALID_INDEX && app.question.is_open);
+    CHECK(run("answer Cancel\nwait") && app_active_tab(&app) != INVALID_INDEX && is_unsaved());
+    CHECK(project_close(&app, project_index) == false && run("wait\nanswer Cancel\nwait") && app.project_count == 1);
     PlatformEvent quit = {};
     quit.kind = PlatformEventKind::QuitRequest;
     app_run_frame(&app, &quit, 1);
-    CHECK(!app.should_quit && message_is("1 document is unsaved: save it before quitting"));
+    CHECK(!app.should_quit && app.question.is_open && run("answer Cancel\nwait") && !app.should_quit);
     CHECK(run("key Command+S\nwait\nkey Command+W\nwait") && app_active_tab(&app) == INVALID_INDEX);
     app_run_frame(&app, &quit, 1);
     CHECK(app.should_quit);
@@ -511,7 +509,7 @@ static void test_quit_while_saving() {
     quit.kind = PlatformEventKind::QuitRequest;
     CHECK(run("text saved before the \nkey Command+S"));
     app_run_frame(&app, &quit, 1);
-    CHECK(app.should_quit || (app.is_quit_pending && active_entry()->save_job_index != INVALID_INDEX));
+    CHECK(app.should_quit || (app.closing.kind == ClosingKind::Quit && active_entry()->save_job_index != INVALID_INDEX));
     app_run_until_idle(&app);
     CHECK(app.should_quit && test_file_equals(path, string_literal("saved before the quit\n")));
     app_end();
@@ -703,26 +701,20 @@ static void test_failing_save() {
     app_begin(1000, 500, 1.0f, &path, 1);
     CHECK(run("text new \nwait") && is_unsaved());
     CHECK(chmod(test_c_string(directory), 0555) == 0 && chmod(test_c_string(path), 0444) == 0);
-    CHECK(run("key Command+S\nwait") && is_unsaved() && test_file_equals(path, string_literal("kept\n")));
-    CHECK(message_starts_with("locked.txt was not saved: ") && app.status_line.message_kind == MessageKind::Error);
-    String read_only_message = string_copy(status_line_message(&app), &files.arena);
+    // A read-only file and a directory that takes no new file are each asked about; "cancel" saves nothing.
+    CHECK(run("key Command+S\nwait") && app.question.is_open && run("answer Cancel\nwait"));
+    CHECK(is_unsaved() && test_file_equals(path, string_literal("kept\n")) && message_is("locked.txt was not saved"));
     CHECK(chmod(test_c_string(path), 0644) == 0);
-    CHECK(run("key Command+S\nwait") && is_unsaved() && test_file_equals(path, string_literal("kept\n")));
-    CHECK(message_starts_with("locked.txt was not saved: ") && !string_equals(status_line_message(&app), read_only_message));
-    fprintf(stderr,
-            "save into a directory without write permission: %.*s\n       and of a file without write permission: %.*s\n",
-            (int)app.status_line.message_size, (const char *)app.status_line.message, (int)read_only_message.size,
-            (const char *)read_only_message.data);
+    CHECK(run("key Command+S\nwait") && app.question.is_open && run("answer Cancel\nwait"));
+    CHECK(is_unsaved() && test_file_equals(path, string_literal("kept\n")) && message_is("locked.txt was not saved"));
     CHECK(app_wait_timeout_seconds(&app) < 0.0 && active_entry()->save_job_index == INVALID_INDEX);
     // The document is still complete and is saved once the directory allows it.
     CHECK(chmod(test_c_string(directory), 0755) == 0);
     CHECK(run("key Command+S\nwait") && message_is("saved locked.txt") &&
           test_file_equals(path, string_literal("new kept\n")));
-    // The file is gone: the save says so and writes nothing.
+    // The file is gone: the save writes it again.
     CHECK(unlink(test_c_string(path)) == 0 && run("text more \nkey Command+S\nwait"));
-    CHECK(message_starts_with("locked.txt was not saved: ") && is_unsaved());
-    fprintf(stderr, "save of a file that was removed: %.*s\n", (int)app.status_line.message_size,
-            (const char *)app.status_line.message);
+    CHECK(message_is("saved locked.txt") && !is_unsaved() && test_file_equals(path, string_literal("new more kept\n")));
     app_end();
 }
 

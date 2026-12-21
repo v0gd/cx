@@ -30,7 +30,7 @@ struct ProjectFilesJobResult {
 };
 
 struct ProjectFiles {
-    uint32_t watch_id;   // of the watch on the project's directory; INVALID_INDEX without one
+    uint8_t unused;
 };
 
 // Called when the project `project_index` was added, after its Project is filled in; and before
@@ -52,5 +52,6 @@ void project_files_execute_job(Job *job);
 // owns, start nothing). The core releases the job afterwards.
 void project_files_handle_job(App *app, uint32_t job_index);
 // For every DirectoryChange event, whatever watch it names: the part looks at event->watch_id.
-// event->text is valid during the call only.
+// The watch on the directory of a project is Project.watch_id, which the core owns. event->text is
+// valid during the call only.
 void project_files_handle_directory_change(App *app, const PlatformEvent *event);

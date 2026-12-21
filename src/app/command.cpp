@@ -173,15 +173,7 @@ bool command_view_command(Command command, ViewCommand *view_command) {
     return true;
 }
 
-// SECOND HALF: its commands end here until they are written.
-static void command_report_unavailable(App *app, Command command) {
-    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, command_name(command));
-    string_builder_append(&message, string_literal(" is not available yet"));
-    status_line_end_message(app, &message);
-}
-
-static void command_add_project(App *app) {
+static void command_open_chosen_path(App *app) {
     Arena *arena = &app->frame_arena;
     uint64_t used_size = arena->used_size;
     String path = {};
@@ -212,7 +204,19 @@ void command_execute(App *app, Command command, bool should_extend_selection) {
     case Command::CloseTab:
         if (tab_index != INVALID_INDEX) tab_close(app, tab_index);
         break;
-    case Command::AddProject: command_add_project(app); break;
+    case Command::Open:
+    case Command::AddProject: command_open_chosen_path(app); break;
+    case Command::SaveAs:
+        if (tab_index != INVALID_INDEX) app_document_save_as(app, app->tabs[tab_index].document_index);
+        break;
+    case Command::NewDocument:
+        if (app->active_project_index != INVALID_INDEX) {
+            tab_open_untitled(app, app->active_project_index);
+        } else {
+            status_line_set_message(app, MessageKind::Warning,
+                                    string_literal("a new document needs a project: add one first (Shift+Command+O)"));
+        }
+        break;
     case Command::NextTab: tab_select_relative(app, 1); break;
     case Command::PreviousTab: tab_select_relative(app, -1); break;
     case Command::SelectProject1:
@@ -229,14 +233,11 @@ void command_execute(App *app, Command command, bool should_extend_selection) {
         break;
     }
     case Command::ToggleSidePanel: app->is_side_panel_visible = !app->is_side_panel_visible; break;
-    case Command::SaveAs:
-    case Command::Open:
-    case Command::NewDocument:
-    case Command::ToggleSoftWrap:
-    case Command::IncreaseFontSize:
-    case Command::DecreaseFontSize:
-    case Command::ResetFontSize:
-    case Command::OpenSettings: command_report_unavailable(app, command); break;
+    case Command::ToggleSoftWrap: app_toggle_soft_wrap(app); break;
+    case Command::IncreaseFontSize: app_change_font_size(app, 1); break;
+    case Command::DecreaseFontSize: app_change_font_size(app, -1); break;
+    case Command::ResetFontSize: app_change_font_size(app, 0); break;
+    case Command::OpenSettings: app_open_settings(app); break;
     case Command::Find:
     case Command::FindNext:
     case Command::FindPrevious:

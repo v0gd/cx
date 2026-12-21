@@ -3,6 +3,7 @@
 #include <pthread.h>
 
 #include "app/find_strip.h"
+#include "app/indentation.h"
 #include "app/job_kind.h"
 #include "app/job_queue.h"
 #include "app/project_files.h"
@@ -45,6 +46,8 @@ struct App;
 enum struct JobKind : uint8_t {
     DocumentLoad = JOB_KIND_CORE_FIRST,
     DocumentSave,
+    DocumentCheck,
+    DocumentDispose,
 };
 
 constexpr uint64_t JOB_ARENA_SIZE = 256ull << 20;
@@ -62,11 +65,13 @@ struct DocumentLoadParameters {
 
 // After Ok the job hands over `content` and `document`, which was created from content.text.bytes;
 // after every other result both are zero-filled. The control counts two passes over the file, the
-// load and the scan for newlines, each from 0 to total_size.
+// load and the scan for newlines, each from 0 to total_size. `indentation` is what the first
+// APP_DOCUMENT_SAMPLE_SIZE bytes of the text use.
 struct DocumentLoadResult {
     FileResult result;
     FileContent content;
     Document document;
+    IndentationStyle indentation;
 };
 
 struct DocumentSaveParameters {
@@ -74,9 +79,40 @@ struct DocumentSaveParameters {
     DocumentSnapshot snapshot;
 };
 
+// Beside what file_save returned, what the application needs to decide how to go on, found by the
+// job because it takes system calls:
 struct DocumentSaveResult {
     FileResult result;
     FileSaveOutcome outcome;
+    // After AccessDenied: the file exists and the process may not write to it, which is what
+    // FileSaveRequest.should_replace_read_only_file overcomes.
+    bool is_file_read_only;
+    // After ChangedOnDisk: what the path holds now (file_identity_read).
+    FileIdentity found_identity;
+    // After InPlaceRewriteIncomplete: the recovery file that holds the complete content, in the
+    // job's arena; empty when file_recovery_list does not name one for the path.
+    String recovery_path;
+};
+
+// One document whose file a check job looks at: file_identity_read of `path`.
+struct DocumentCheckItem {
+    uint32_t document_index;
+    FileIdentity expected_identity;   // AppDocument.identity when the job started
+    String path;               // in the job's arena
+    FileResult result;
+    FileIdentity identity;
+};
+
+struct DocumentCheckParameters {
+    DocumentCheckItem *items;  // in the job's arena; the job fills in result and identity
+    uint32_t item_count;
+};
+
+// A Document and its FileContent that nobody uses any more: the job destroys them, which costs
+// O(size) of system calls.
+struct DocumentDisposeParameters {
+    Document document;
+    FileContent content;
 };
 
 struct Job {
@@ -95,6 +131,8 @@ struct Job {
     DocumentLoadResult document_load_result;
     DocumentSaveParameters document_save_parameters;
     DocumentSaveResult document_save_result;
+    DocumentCheckParameters document_check_parameters;
+    DocumentDisposeParameters document_dispose_parameters;
 
     ProjectFilesJobParameters project_files_parameters;
     ProjectFilesJobResult project_files_result;

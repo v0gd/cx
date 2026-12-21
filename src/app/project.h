@@ -44,6 +44,10 @@ struct Project {
     uint32_t generation;
     uint8_t path[APP_PATH_SIZE_LIMIT];   // the resolved directory
     uint32_t path_size;
+    // The watch on the directory (platform_watch_directory), which the core starts and stops with
+    // the project; INVALID_INDEX when the platform gave none. Every part that wants to know what
+    // changed below the directory compares the watch_id of DirectoryChange events with this.
+    uint32_t watch_id;
     uint32_t tab_indices[PROJECT_TAB_LIMIT];
     uint32_t tab_count;
     uint32_t active_tab_position;        // in tab_indices; meaningless while tab_count is 0
@@ -61,20 +65,37 @@ uint32_t project_find_containing(const App *app, String resolved_path);
 // The project of the directory `resolved_directory`, which is added behind the others when it is
 // not open yet; it becomes the active project. INVALID_INDEX with a message at APP_PROJECT_LIMIT.
 uint32_t project_add(App *app, String resolved_directory);
-// Closes the tabs of the project and removes it. Refused with a message (false) while one of its
-// tabs shows an unsaved document that no other tab shows.
+// Closes the tabs of the project and removes it. False when it is not closed yet: one of its tabs
+// shows an unsaved document that no other project shows, so the user is asked first (save,
+// discard, cancel; app/closing.h) and the project is closed when the answers allow it.
 bool project_close(App *app, uint32_t project_index);
+// Closes the tabs of the project and removes it at once, unsaved or not.
+void project_destroy(App *app, uint32_t project_index);
 void project_select(App *app, uint32_t project_index);
 
 // The tab of `project_index` that shows the file `resolved_path`, which is created behind the
 // project's tabs when there is none; it becomes the active tab. The document starts loading when
 // no other tab has it. INVALID_INDEX with a message at a limit.
 uint32_t tab_open(App *app, uint32_t project_index, String resolved_path);
-// Refused with a message (false) when it is the last tab of an unsaved document.
+// False when the project has PROJECT_TAB_LIMIT tabs or all APP_TAB_LIMIT tabs are used.
+bool project_has_room_for_tab(const App *app, uint32_t project_index);
+// A new tab of `project_index` for an open document, behind the project's tabs; it becomes the
+// active tab. Requires project_has_room_for_tab.
+uint32_t tab_open_document(App *app, uint32_t project_index, uint32_t document_index);
+// A new tab with a new document that has no file yet (app_document_create_untitled).
+// INVALID_INDEX with a message at a limit.
+uint32_t tab_open_untitled(App *app, uint32_t project_index);
+// False when the tab is not closed yet: it is the last tab of an unsaved document, so the user is
+// asked first (save, discard, cancel; app/closing.h) and the tab is closed when the answer allows it.
 bool tab_close(App *app, uint32_t tab_index);
+// Closes the tab at once, unsaved or not.
+void tab_destroy(App *app, uint32_t tab_index);
 void tab_select(App *app, uint32_t tab_index);
 // The tab `step` places behind the active one in the active project (negative: in front), wrapping.
 void tab_select_relative(App *app, int32_t step);
+// A tab that shows `document_index`, one of the active project when it has one; INVALID_INDEX
+// when no tab shows it. O(APP_TAB_LIMIT).
+uint32_t tab_find_for_document(const App *app, uint32_t document_index);
 // The tab shown in the editor area, or INVALID_INDEX.
 uint32_t app_active_tab(const App *app);
 // Closes every tab that shows `document_index`, unsaved or not: its file could not be loaded.

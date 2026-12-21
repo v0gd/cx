@@ -153,7 +153,7 @@ static inline uint32_t active_document() {
 static inline bool active_file_is(const char *name) {
     uint32_t document_index = active_document();
     return document_index != INVALID_INDEX &&
-           string_equals(path_file_name(app_document_path(&app, document_index)), string_from_c_string(name));
+           string_equals(app_document_name(&app, document_index), string_from_c_string(name));
 }
 
 static inline uint32_t used_document_count() {

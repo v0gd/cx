@@ -23,10 +23,13 @@ uint32_t project_find_containing(const App *app, String resolved_path) {
     return found_index;
 }
 
+// A limit of the application is in the way, not the path: the name is enough to say which file
+// or directory is meant, and leaves room for the reason.
 static void app_report_path(App *app, String problem, String path, String reason) {
     StringBuilder message = status_line_begin_message(app, MessageKind::Error);
     string_builder_append(&message, problem);
-    status_line_append_path(&message, path);
+    String name = path_file_name(path);
+    status_line_append_path(&message, name.size > 0 ? name : path);
     string_builder_append(&message, reason);
     status_line_end_message(app, &message);
 }
@@ -65,6 +68,7 @@ uint32_t project_add(App *app, String resolved_directory) {
     project->generation = generation;
     memcpy(project->path, resolved_directory.data, resolved_directory.size);
     project->path_size = (uint32_t)resolved_directory.size;
+    project->watch_id = platform_watch_directory(resolved_directory);
     app->project_order[app->project_count] = free_index;
     app->project_count += 1;
     project_files_create(app, free_index);
@@ -85,6 +89,17 @@ uint32_t app_active_tab(const App *app) {
     if (app->active_project_index == INVALID_INDEX) return INVALID_INDEX;
     const Project *project = &app->projects[app->active_project_index];
     return project->tab_count > 0 ? project->tab_indices[project->active_tab_position] : INVALID_INDEX;
+}
+
+uint32_t tab_find_for_document(const App *app, uint32_t document_index) {
+    uint32_t found_index = INVALID_INDEX;
+    for (uint32_t tab_index = 0; tab_index < APP_TAB_LIMIT; tab_index += 1) {
+        const Tab *tab = &app->tabs[tab_index];
+        if (!tab->is_used || tab->document_index != document_index) continue;
+        if (tab->project_index == app->active_project_index) return tab_index;
+        if (found_index == INVALID_INDEX) found_index = tab_index;
+    }
+    return found_index;
 }
 
 static void tab_begin_following(App *app, uint32_t tab_index) {
@@ -131,17 +146,31 @@ uint32_t tab_open(App *app, uint32_t project_index, String resolved_path) {
         tab_select(app, tab_index);
         return tab_index;
     }
-    uint32_t tab_index = INVALID_INDEX;
-    for (uint32_t index = 0; index < APP_TAB_LIMIT && tab_index == INVALID_INDEX; index += 1) {
-        if (!app->tabs[index].is_used) tab_index = index;
-    }
-    if (project->tab_count == PROJECT_TAB_LIMIT || tab_index == INVALID_INDEX) {
+    if (!project_has_room_for_tab(app, project_index)) {
         app_report_path(app, string_literal("cannot open "), resolved_path,
                         string_literal(": too many tabs are open; close one first"));
         return INVALID_INDEX;
     }
     uint32_t document_index = app_document_open(app, resolved_path);
     if (document_index == INVALID_INDEX) return INVALID_INDEX;
+    return tab_open_document(app, project_index, document_index);
+}
+
+bool project_has_room_for_tab(const App *app, uint32_t project_index) {
+    if (app->projects[project_index].tab_count == PROJECT_TAB_LIMIT) return false;
+    for (uint32_t index = 0; index < APP_TAB_LIMIT; index += 1) {
+        if (!app->tabs[index].is_used) return true;
+    }
+    return false;
+}
+
+uint32_t tab_open_document(App *app, uint32_t project_index, uint32_t document_index) {
+    Project *project = &app->projects[project_index];
+    uint32_t tab_index = INVALID_INDEX;
+    for (uint32_t index = 0; index < APP_TAB_LIMIT && tab_index == INVALID_INDEX; index += 1) {
+        if (!app->tabs[index].is_used) tab_index = index;
+    }
+    ASSERT(project->tab_count < PROJECT_TAB_LIMIT && tab_index != INVALID_INDEX);
     app_document_retain(app, document_index);
 
     Tab *tab = &app->tabs[tab_index];
@@ -160,7 +189,18 @@ uint32_t tab_open(App *app, uint32_t project_index, String resolved_path) {
     return tab_index;
 }
 
-static void tab_destroy(App *app, uint32_t tab_index) {
+uint32_t tab_open_untitled(App *app, uint32_t project_index) {
+    if (!project_has_room_for_tab(app, project_index)) {
+        status_line_set_message(app, MessageKind::Error,
+                                string_literal("cannot create a document: too many tabs are open; close one first"));
+        return INVALID_INDEX;
+    }
+    uint32_t document_index = app_document_create_untitled(app);
+    if (document_index == INVALID_INDEX) return INVALID_INDEX;
+    return tab_open_document(app, project_index, document_index);
+}
+
+void tab_destroy(App *app, uint32_t tab_index) {
     Tab *tab = &app->tabs[tab_index];
     Project *project = &app->projects[tab->project_index];
     uint32_t position = project_tab_position(project, tab_index);
@@ -184,19 +224,10 @@ static void tab_destroy(App *app, uint32_t tab_index) {
     app->is_draw_needed = true;
 }
 
-// SECOND HALF: asks here (save, discard, cancel). Until then an unsaved document
-// keeps its last tab.
-static void app_refuse_closing_unsaved(App *app, uint32_t document_index) {
-    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, path_file_name(app_document_path(app, document_index)));
-    string_builder_append(&message, string_literal(" is unsaved: save it before closing it"));
-    status_line_end_message(app, &message);
-}
-
 bool tab_close(App *app, uint32_t tab_index) {
     uint32_t document_index = app->tabs[tab_index].document_index;
     if (app_document_is_unsaved(app, document_index) && app->documents[document_index].tab_count == 1) {
-        app_refuse_closing_unsaved(app, document_index);
+        closing_begin_tab(app, tab_index);
         return false;
     }
     tab_destroy(app, tab_index);
@@ -211,23 +242,28 @@ void tabs_close_for_document(App *app, uint32_t document_index) {
 }
 
 bool project_close(App *app, uint32_t project_index) {
-    Project *project = &app->projects[project_index];
-    // O(tabs of the project squared) at worst, 65,536 comparisons at PROJECT_TAB_LIMIT.
+    const Project *project = &app->projects[project_index];
+    uint32_t tab_counts[APP_DOCUMENT_LIMIT] = {};
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
-        uint32_t document_index = app->tabs[project->tab_indices[position]].document_index;
-        if (!app_document_is_unsaved(app, document_index)) continue;
-        uint32_t project_tab_count = 0;
-        for (uint32_t other = 0; other < project->tab_count; other += 1) {
-            if (app->tabs[project->tab_indices[other]].document_index == document_index) project_tab_count += 1;
-        }
-        if (project_tab_count < app->documents[document_index].tab_count) continue;
-        app_refuse_closing_unsaved(app, document_index);
+        tab_counts[app->tabs[project->tab_indices[position]].document_index] += 1;
+    }
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
+        if (tab_counts[index] == 0 || tab_counts[index] < app->documents[index].tab_count) continue;
+        if (!app_document_is_unsaved(app, index)) continue;
+        closing_begin_project(app, project_index);
         return false;
     }
+    project_destroy(app, project_index);
+    return true;
+}
+
+void project_destroy(App *app, uint32_t project_index) {
+    Project *project = &app->projects[project_index];
     while (project->tab_count > 0) tab_destroy(app, project->tab_indices[project->tab_count - 1]);
     side_panel_destroy(app, project_index);
     project_git_destroy(app, project_index);
     project_files_destroy(app, project_index);
+    platform_unwatch_directory(project->watch_id);
     uint32_t order_position = 0;
     while (app->project_order[order_position] != project_index) order_position += 1;
     memmove(&app->project_order[order_position], &app->project_order[order_position + 1],
@@ -239,7 +275,6 @@ bool project_close(App *app, uint32_t project_index) {
         if (app->project_count > 0) project_select(app, app->project_order[minimum(order_position, app->project_count - 1)]);
     }
     app->is_draw_needed = true;
-    return true;
 }
 
 void projects_destroy(App *app) {
@@ -250,6 +285,7 @@ void projects_destroy(App *app) {
         side_panel_destroy(app, project_index);
         project_git_destroy(app, project_index);
         project_files_destroy(app, project_index);
+        platform_unwatch_directory(project->watch_id);
         project->is_used = false;
     }
     app->project_count = 0;

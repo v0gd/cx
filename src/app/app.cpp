@@ -105,26 +105,6 @@ uint64_t app_time_nanoseconds(const App *app) {
     return app->is_headless ? app->headless_time_nanoseconds : time_now_nanoseconds();
 }
 
-static float app_font_size(const App *app) {
-    return app->settings.font_size > 0.0f ? app->settings.font_size : app->theme.font_size;
-}
-
-static void app_create_glyph_atlas(App *app) {
-    glyph_atlas_destroy(&app->atlas);
-    glyph_atlas_create(&app->atlas, app->settings.font_family, app_font_size(app), app->window.scale_factor,
-                       app->settings.row_height_factor);
-    app->ui.metrics = ui_metrics(&app->atlas);
-    app->is_draw_needed = true;
-}
-
-// SECOND HALF: reads the settings file and the theme here and reports their
-// problems in the status line. Until then: the defaults and the built-in dark theme.
-static void app_read_settings(App *app) {
-    settings_set_defaults(&app->settings);
-    bool has_theme = theme_set_built_in(&app->theme, string_literal("dark"));
-    ASSERT(has_theme);
-}
-
 void app_create(App *app, const AppOptions *options) {
     memset((void *)app, 0, sizeof(*app));
     app->options = *options;
@@ -133,8 +113,10 @@ void app_create(App *app, const AppOptions *options) {
     app->frame_arena = arena_create(APP_FRAME_ARENA_SIZE);
     app->waiting_events = array_create<PlatformEvent>(APP_WAITING_EVENT_LIMIT);
     app->waiting_text = arena_create(APP_WAITING_TEXT_SIZE_LIMIT);
-    app_read_settings(app);
+    app->settings_watch_id = INVALID_INDEX;
     app->active_project_index = INVALID_INDEX;
+    app->asked_document_index = INVALID_INDEX;
+    app->check_job_index = INVALID_INDEX;
     app->is_side_panel_visible = true;
     app->side_panel_cell_count = SIDE_PANEL_CELL_COUNT_DEFAULT;
     app->next_due_nanoseconds = UINT64_MAX;
@@ -142,8 +124,7 @@ void app_create(App *app, const AppOptions *options) {
     app->window = platform_window_state();
     draw_list_create(&app->draw_list);
     ui_create(&app->ui);
-    app_create_glyph_atlas(app);
-    platform_set_window_is_dark(app->theme.is_dark);
+    app_read_settings(app);
     app->pointer_shape = PointerShape::Arrow;
     app->is_draw_needed = true;
     app->is_caret_visible = true;
@@ -156,6 +137,7 @@ void app_create(App *app, const AppOptions *options) {
 
 void app_destroy(App *app) {
     app->is_closing = true;
+    if (app->settings_watch_id != INVALID_INDEX) platform_unwatch_directory(app->settings_watch_id);
     session_destroy(app);
     jobs_destroy(app);
     projects_destroy(app);
@@ -211,10 +193,6 @@ bool app_choose_save_path(App *app, String suggested_directory, String suggested
     *path = {};
     if (app->script.has_chosen_path) return app_take_chosen_path(app, arena, path);
     return platform_choose_save_path(suggested_directory, suggested_name, arena, path);
-}
-
-bool app_answer_question(App *, String) {
-    return false;
 }
 
 void app_defer_command(App *app, Command command) {
@@ -384,36 +362,6 @@ static void app_begin_ui_frame(App *app) {
     app->is_draw_needed = true;
 }
 
-// SECOND HALF: asks here (save, discard, cancel). Until then a quit is refused
-// while a document is unsaved. A save that is running is waited for: app_update answers when it
-// has finished, because the process must not end while file_save runs.
-static void app_handle_quit_request(App *app) {
-    uint32_t unsaved_count = 0;
-    bool is_saving = false;
-    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
-        const AppDocument *entry = &app->documents[index];
-        if (!entry->is_used) continue;
-        if (entry->save_job_index != INVALID_INDEX)
-            is_saving = true;
-        else if (!entry->is_closing && app_document_is_unsaved(app, index))
-            unsaved_count += 1;
-    }
-    if (unsaved_count > 0) {
-        platform_answer_quit_request(false);
-        StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-        string_builder_append_uint64(&message, unsaved_count);
-        string_builder_append(&message, unsaved_count == 1
-                                            ? string_literal(" document is unsaved: save it before quitting")
-                                            : string_literal(" documents are unsaved: save them before quitting"));
-        status_line_end_message(app, &message);
-    } else if (is_saving) {
-        app->is_quit_pending = true;
-    } else {
-        platform_answer_quit_request(true);
-        app->should_quit = true;
-    }
-}
-
 static void app_handle_window_event(App *app, const PlatformEvent *event) {
     switch (event->kind) {
     case PlatformEventKind::WindowResize: {
@@ -428,12 +376,14 @@ static void app_handle_window_event(App *app, const PlatformEvent *event) {
         app->is_draw_needed = true;
         break;
     }
-    case PlatformEventKind::QuitRequest: app_handle_quit_request(app); break;
+    case PlatformEventKind::QuitRequest: closing_begin_quit(app); break;
     case PlatformEventKind::PathOpen:
         app_open_path(app, event->text);
         app->is_draw_needed = true;
         break;
     case PlatformEventKind::DirectoryChange:
+        app_handle_settings_directory_change(app, event);
+        app_documents_handle_directory_change(app, event);
         project_files_handle_directory_change(app, event);
         project_git_handle_directory_change(app, event);
         session_handle_directory_change(app, event);
@@ -442,16 +392,11 @@ static void app_handle_window_event(App *app, const PlatformEvent *event) {
     }
 }
 
-// SECOND HALF: gives the keys of an open question to its popup here.
-static bool app_handle_question_key(App *, const PlatformEvent *) {
-    return false;
-}
-
 // A KeyPress, TextInput or TextComposition goes to whoever has the keyboard focus; what nobody
 // takes is a command of the key table or text for the editor area.
 static void app_handle_key(App *app, const PlatformEvent *event) {
     app->is_draw_needed = true;
-    if (app_handle_question_key(app, event)) return;
+    if (question_handle_key(app, event)) return;
     if (quick_open_handle_key(app, event)) return;
     if (project_git_handle_key(app, event)) return;
     if (find_strip_handle_key(app, event)) return;
@@ -484,6 +429,7 @@ static bool app_handle_input_event(App *app, const PlatformEvent *event) {
     case PlatformEventKind::WindowFocus:
         if (!ui_handle_event(&app->ui, event)) return false;
         app->window.is_focused = event->is_focused;
+        if (event->is_focused) app_documents_check_files(app);
         app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
         app->is_draw_needed = true;
         return true;
@@ -518,9 +464,6 @@ static void app_handle_events(App *app, const PlatformEvent *events, uint32_t ev
     }
 }
 
-// SECOND HALF: the question popup is drawn here, over everything else, while a question is open.
-static void app_draw_question(App *) {}
-
 static void app_draw(App *app) {
     app_begin_ui_frame(app);
     app->is_draw_needed = false;
@@ -537,7 +480,7 @@ static void app_draw(App *app) {
     status_line_draw(app, app->layout.status_line);
     quick_open_draw(app, app->layout.window);
     project_git_draw(app, app->layout.window);
-    app_draw_question(app);
+    question_draw(app, app->layout.window);
 
     ui_end_frame(&app->ui);
     uint64_t render_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
@@ -564,7 +507,7 @@ static void app_update_window_title(App *app) {
     StringBuilder title = {title_bytes, 0, sizeof(title_bytes), false};
     uint32_t tab_index = app_active_tab(app);
     if (tab_index != INVALID_INDEX) {
-        string_builder_append(&title, path_file_name(app_document_path(app, app->tabs[tab_index].document_index)));
+        string_builder_append(&title, app_document_name(app, app->tabs[tab_index].document_index));
         string_builder_append(&title, string_literal(" - "));
     }
     if (app->active_project_index != INVALID_INDEX) {
@@ -599,10 +542,12 @@ static void app_update_caret(App *app) {
 }
 
 static void app_update(App *app) {
-    if (app->is_quit_pending) {
-        app->is_quit_pending = false;
-        app_handle_quit_request(app);
+    if (app->should_read_settings) {
+        app->should_read_settings = false;
+        app_read_settings(app);
     }
+    app_documents_update_questions(app);
+    closing_update(app);
     editing_update(app);
     app_documents_update_reload(app);
     if (app_documents_update_syntax(app, APP_SYNTAX_BUDGET_NANOSECONDS)) {

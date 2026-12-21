@@ -30,7 +30,7 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
     float active_end_x = 0.0f;
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         const Tab *tab = &app->tabs[project->tab_indices[position]];
-        float width = strip_button_width(app, path_file_name(app_document_path(app, tab->document_index)));
+        float width = strip_button_width(app, app_document_name(app, tab->document_index));
         if (position == project->active_tab_position) {
             active_start_x = total_width - metrics->border;
             active_end_x = active_start_x + width;
@@ -55,7 +55,7 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         uint32_t tab_index = project->tab_indices[position];
         const Tab *tab = &app->tabs[tab_index];
-        String label = path_file_name(app_document_path(app, tab->document_index));
+        String label = app_document_name(app, tab->document_index);
         float width = strip_button_width(app, label);
         Rectangle button = {x, rectangle.y, width, rectangle.height - metrics->border};
         x += width - metrics->border;

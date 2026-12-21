@@ -1,5 +1,7 @@
 #include "app/job.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "app/app.h"
@@ -7,6 +9,8 @@
 // A job arena that grew beyond this returns its memory to the OS when the job is released.
 constexpr uint64_t JOB_ARENA_KEPT_SIZE = 1ull << 20;
 constexpr uint32_t JOB_CLOSE_POLL_MICROSECONDS = 500;
+// Unfinished in-place rewrites a save job looks through for its own.
+constexpr uint32_t DOCUMENT_RECOVERY_LIMIT = 256;
 
 static void document_load_execute(Job *job) {
     const DocumentLoadParameters *parameters = &job->document_load_parameters;
@@ -15,15 +19,49 @@ static void document_load_execute(Job *job) {
     if (result->result != FileResult::Ok) return;
     job->control.done_size.store(0, std::memory_order_relaxed);
     job_control_set_total_size(&job->control, result->content.text.bytes.size);
-    if (!document_create(&result->document, result->content.text.bytes, parameters->first_change_sequence, &job->control)) {
+    String bytes = result->content.text.bytes;
+    if (!document_create(&result->document, bytes, parameters->first_change_sequence, &job->control)) {
         file_content_destroy(&result->content);
         result->result = FileResult::Cancelled;
+        return;
     }
+    result->indentation = indentation_detect({bytes.data, minimum(bytes.size, APP_DOCUMENT_SAMPLE_SIZE)});
 }
 
 static void document_save_execute(Job *job) {
     DocumentSaveResult *result = &job->document_save_result;
-    result->result = file_save(&job->document_save_parameters.request, &result->outcome, &job->control);
+    const FileSaveRequest *request = &job->document_save_parameters.request;
+    result->result = file_save(request, &result->outcome, &job->control);
+    if (result->result == FileResult::AccessDenied) {
+        FileIdentity identity = {};
+        bool is_file = file_identity_read(request->path, &identity) == FileResult::Ok && identity.is_present;
+        result->is_file_read_only =
+            is_file && faccessat(AT_FDCWD, (const char *)request->path.data, W_OK, AT_EACCESS) != 0 && errno == EACCES;
+    } else if (result->result == FileResult::ChangedOnDisk) {
+        if (file_identity_read(request->path, &result->found_identity) != FileResult::Ok) result->found_identity = {};
+    } else if (result->result == FileResult::InPlaceRewriteIncomplete) {
+        FileRecovery *recoveries = nullptr;
+        uint32_t recovery_count = 0;
+        FileResult list_result = file_recovery_list(DOCUMENT_RECOVERY_LIMIT, &job->arena, &recoveries, &recovery_count);
+        for (uint32_t index = 0; index < recovery_count && list_result == FileResult::Ok; index += 1) {
+            if (string_equals(recoveries[index].path, request->path))
+                result->recovery_path = recoveries[index].recovery_path;
+        }
+    }
+}
+
+static void document_check_execute(Job *job) {
+    DocumentCheckParameters *parameters = &job->document_check_parameters;
+    for (uint32_t index = 0; index < parameters->item_count; index += 1) {
+        DocumentCheckItem *item = &parameters->items[index];
+        item->result = job_control_is_cancel_requested(&job->control) ? FileResult::Cancelled
+                                                                      : file_identity_read(item->path, &item->identity);
+    }
+}
+
+static void document_dispose_execute(Job *job) {
+    document_destroy(&job->document_dispose_parameters.document);
+    file_content_destroy(&job->document_dispose_parameters.content);
 }
 
 void job_execute(Job *job) {
@@ -32,6 +70,10 @@ void job_execute(Job *job) {
         document_load_execute(job);
     else if (kind == (uint8_t)JobKind::DocumentSave)
         document_save_execute(job);
+    else if (kind == (uint8_t)JobKind::DocumentCheck)
+        document_check_execute(job);
+    else if (kind == (uint8_t)JobKind::DocumentDispose)
+        document_dispose_execute(job);
     else if (kind < JOB_KIND_PROJECT_FILES_FIRST)
         return;
     else if (kind < JOB_KIND_PROJECT_GIT_FIRST)

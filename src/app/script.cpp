@@ -225,7 +225,7 @@ bool script_run_step(App *app, String line, StringBuilder *message) {
     }
     if (string_equals(kind, string_literal("frame"))) return script_save_frame(app, rest, message);
     if (string_equals(kind, string_literal("answer"))) {
-        if (!app_answer_question(app, rest))
+        if (!question_answer(app, rest))
             return script_fail(message, string_literal("no open question has the button: "), rest);
         app_run_frame(app, nullptr, 0);
         return true;

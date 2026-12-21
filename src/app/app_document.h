@@ -1,9 +1,11 @@
 #pragma once
 
+#include "app/indentation.h"
 #include "base/base.h"
 #include "base/memory.h"
 #include "base/string.h"
 #include "file/file.h"
+#include "platform/platform.h"
 #include "syntax/syntax.h"
 #include "text/document.h"
 #include "view/view.h"
@@ -22,14 +24,32 @@ struct App;
 //                         Anything else: the message says why and the tabs of the entry are closed.
 //   app_document_retain / app_document_release
 //                         count the tabs. The entry is closed with its last tab.
+//   a reload              replaces the Document and the FileContent by new ones made from the file
+//                         as it is now (see "Changes on disk" below); `generation` tells.
 //   closing               Cancellation is requested for the jobs that read the entry; when the
 //                         last of them was taken (job_count is 0) the Document and the FileContent
 //                         are destroyed and the entry is free again. A save is not cancelled.
+//
+// Jobs of other parts. A part that gives a job a DocumentSnapshot of an entry, or anything else
+// that lives as long as its Document, calls app_document_begin_job before it starts the job and
+// app_document_end_job when it handles it: the Document is neither destroyed nor replaced before.
 
 constexpr uint32_t APP_DOCUMENT_LIMIT = 256;
 constexpr uint32_t APP_PATH_SIZE_LIMIT = 4096;
+constexpr uint32_t APP_UNTITLED_NAME_SIZE_LIMIT = 16;
 // The bytes of a document that language and indentation are detected from.
 constexpr uint64_t APP_DOCUMENT_SAMPLE_SIZE = 64 * 1024;
+
+// What a document asks the user: the topic of a question of QuestionOwner::Core (app/question.h)
+// about the document App.asked_document_index.
+enum struct DocumentQuestion : uint8_t {
+    None,
+    ChangedOnDisk,       // a save found another file than it expected: overwrite, reload, cancel
+    ReadOnlyFile,        // a save found a file the process may not write to: replace, cancel
+    InPlaceRewrite,      // a save can only rewrite the file in place: rewrite in place, cancel
+    RewriteIncomplete,   // a notice with one button that names the recovery file
+    CloseUnsaved,        // the document is about to lose its last tab: save, discard, cancel (app/closing.h)
+};
 
 struct AppDocument {
     bool is_used;
@@ -38,11 +58,26 @@ struct AppDocument {
     // The file is kept byte for byte although it starts with a UTF-16 or UTF-32 byte order mark
     // (FileText.is_unconverted): editing commands are refused.
     bool is_read_only;
-    uint8_t path[APP_PATH_SIZE_LIMIT];   // resolved
+    // Resolved. Empty for a document that has no file yet (app_document_create_untitled): it is
+    // loaded from the start, is called `untitled_name`, and its first save asks for a path.
+    uint8_t path[APP_PATH_SIZE_LIMIT];
     uint32_t path_size;
+    uint8_t untitled_name[APP_UNTITLED_NAME_SIZE_LIMIT];   // "untitled", "untitled 2", …
+    uint32_t untitled_name_size;
+    uint32_t untitled_number;                              // the smallest that no other document without a file has
+    // The path a save as writes to, from the moment the user chose it until that save has ended;
+    // it becomes `path` when the save succeeds. No other document is opened for it meanwhile.
+    uint8_t save_path[APP_PATH_SIZE_LIMIT];
+    uint32_t save_path_size;
 
     Document document;
     FileContent content;                 // what `document` was created from
+    // Incremented whenever `document` becomes another Document: a reload, and the entry being
+    // taken for another document after it was closed. Whoever derives
+    // something from the document (a diff, a list of matches) remembers the generation it was
+    // derived from and starts over when it has moved on; change sequences go on across a reload
+    // (text/document.h), but offsets and lines of the old document mean nothing in the new one.
+    uint32_t generation;
     // What the next save expects on disk and writes with.
     FileIdentity identity;
     FileEncoding encoding;
@@ -51,14 +86,48 @@ struct AppDocument {
     bool is_valid_utf8;
     // The state_id of the content that is on disk; the document is unsaved while it has another.
     uint64_t saved_state_id;
+    // The file was removed from disk: the document is unsaved whatever its state_id.
+    bool is_file_missing;
+    // The file may have changed: the next check job looks at it (app_documents_update_reload).
+    bool should_check_file;
+    // What a check found on disk in place of `identity` while the document had unsaved changes,
+    // so that the status line says so once per change and not once per check.
+    FileIdentity noticed_identity;
+    // An edit was refused because the document is at DOCUMENT_PIECE_LIMIT or its added store is
+    // nearly full: the next save that leaves nothing unsaved is followed by a reload, which gives
+    // the document a new piece list and an empty added store.
+    bool should_reload_after_save;
+    // The load job that runs is a reload, and it replaces the document even when it is unsaved.
+    bool is_reload_forced;
+    // The document was saved while its reload was reading the file or waiting: what was read is
+    // older than the file, so it is dropped and the file is looked at again.
+    bool is_reload_outdated;
+    // A reload has finished and waits for the jobs that read the old document (job_count).
+    bool has_reloaded_document;
+    Document reloaded_document;
+    FileContent reloaded_content;
+    IndentationStyle reloaded_indentation;
 
     Language language;
     SyntaxStates syntax_states;
     // The document changes up to here are reflected in syntax_states.
     uint64_t syntax_change_sequence;
-    // The indentation of this document: the settings, or what was detected in it.
+    // The indentation of this document: what was detected in it when the settings ask for that
+    // and it has indented lines, and otherwise the settings (app_documents_apply_settings).
     uint32_t indent_width;
     bool should_indent_with_spaces;
+    IndentationStyle detected_indentation;
+
+    // What the user allowed the save that is running or being asked about. Cleared when that save
+    // succeeds, fails for good or is cancelled, and by every save the user asks for anew.
+    bool should_overwrite_changed_file;
+    bool should_replace_read_only_file;
+    bool should_rewrite_in_place;
+    // What a save of this document needs to know from the user; asked as soon as no other
+    // question is open.
+    DocumentQuestion pending_question;
+    // The user chose "discard" for this document in the closing that runs (app/closing.h).
+    bool is_discard_allowed;
 
     uint32_t tab_count;
     // Jobs that read this entry (its path, a snapshot of its document) and were not taken yet.
@@ -68,6 +137,13 @@ struct AppDocument {
 };
 
 String app_document_path(const App *app, uint32_t document_index);
+// What tabs, the window title and messages call the document: the name of its file, or its
+// untitled name.
+String app_document_name(const App *app, uint32_t document_index);
+// A new, empty document without a file, loaded at once, with the line terminator "\n" and the
+// indentation of the settings. INVALID_INDEX with a message when APP_DOCUMENT_LIMIT documents are
+// open. The caller gives it a tab (tab_open_document) or closes it again.
+uint32_t app_document_create_untitled(App *app);
 // The entry that holds `resolved_path`, or INVALID_INDEX. O(APP_DOCUMENT_LIMIT).
 uint32_t app_document_find(const App *app, String resolved_path);
 // The entry of `resolved_path`, which is created and starts loading when there is none.
@@ -77,13 +153,41 @@ uint32_t app_document_open(App *app, String resolved_path);
 void app_document_retain(App *app, uint32_t document_index);
 void app_document_release(App *app, uint32_t document_index);
 bool app_document_is_unsaved(const App *app, uint32_t document_index);
+// The settings were read: every document takes its indentation from them again.
+// O(APP_DOCUMENT_LIMIT).
+void app_documents_apply_settings(App *app);
 // What view commands need to know about the document; the strings are literals.
 ViewOptions app_document_view_options(const App *app, uint32_t document_index);
 
-// Starts the save job of a loaded document that has a file: a snapshot of the document as it is
-// now is written while the document stays editable. Returns false with a message when the
+// Saving. The user asks for a save of a loaded document: a snapshot of the document as it is now
+// is written by a job while the document stays editable. Returns false with a message when the
 // document is still being saved, when the snapshot does not fit or when no job is free.
+//
+// Every FileResult ends in a message. The three the user can decide about are asked first
+// (DocumentQuestion): ChangedOnDisk, unless the file is merely gone, which is written again
+// without a question; AccessDenied for a file that exists and is read-only; NeedsInPlaceRewrite.
+// An answer that allows the save starts it again with that allowance added to the ones given
+// before, so that a file that is both changed and read-only is asked about twice and then saved.
+// "Reload" reloads the document from the file (app_document_reload); "cancel" leaves document and
+// file as they are. After InPlaceRewriteIncomplete the status line and a popup name the recovery
+// file, and the document stays unsaved.
+//
+// A document without a file is saved through app_document_save_as.
 bool app_document_save(App *app, uint32_t document_index);
+// Asks for a path with the save panel (app_choose_save_path, so this blocks until the user
+// answers) and saves the document there. The panel has asked already whether an existing file may
+// be replaced, so ChangedOnDisk is not asked again; the other questions are. The document takes
+// the path, and the language that goes with it, once the save has succeeded; until then, and when
+// it fails, the document stays what it was. Returns false when the user cancels, and with a
+// message when the path is the file of another open document or the save cannot start.
+bool app_document_save_as(App *app, uint32_t document_index);
+// Once per frame: takes the answer to a question of the core and asks the next one that waits.
+// O(APP_DOCUMENT_LIMIT).
+void app_documents_update_questions(App *app);
+
+// Replaces the document with the file as it is on disk now, whatever is unsaved in it. False with
+// a message when the reload cannot start: the document is being saved, or no job is free.
+bool app_document_reload(App *app, uint32_t document_index);
 
 // Follows the changes of every loaded document in its syntax states and advances the unfinished
 // passes, the document of the active tab first, until `budget_nanoseconds` are used (in a headless
@@ -98,10 +202,36 @@ bool app_document_save(App *app, uint32_t document_index);
 // again within the budget of the frames that follow. O(APP_DOCUMENT_LIMIT) otherwise.
 bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds);
 
-// SECOND HALF: notices that the file of a document changed on disk and reloads the document, or
-// asks when it is unsaved. Called once per frame from the update; does nothing yet, so a file that
-// changed is only noticed by the save that finds it changed (FileResult::ChangedOnDisk).
+// Changes on disk. The identity of a document's file is looked at by a job (one job for all
+// documents that are due: a system call each) when the window gets the focus, when a watch
+// reports the directory of the file (app_documents_handle_directory_change), and by every save.
+//   - The file is another one and the document has no unsaved changes: it is reloaded quietly. A
+//     load job reads the file while the old document stays in use; then the document is replaced,
+//     and every view of it keeps its place by line (its scroll position and its selections, of
+//     which only the main one is kept when there are more than APP_RELOAD_SELECTION_LIMIT).
+//     The undo history ends there.
+//   - The file is another one and the document has unsaved changes: the status line says so,
+//     once, and the next save asks (DocumentQuestion::ChangedOnDisk).
+//   - A save of a document that had no room left for edits (should_reload_after_save) is followed
+//     by a reload as well, and the status line says that the undo history ended.
+//   - The file is gone: the status line says so and the document counts as unsaved until it is
+//     saved, which writes the file again without a question, or the file is back.
+// A document that is being saved or loaded is looked at again when that has finished.
+constexpr uint32_t APP_RELOAD_SELECTION_LIMIT = 64;
+
+// Every loaded document is due for a check.
+void app_documents_check_files(App *app);
+// A DirectoryChange event: the documents of that directory are due for a check. O(APP_DOCUMENT_LIMIT).
+void app_documents_handle_directory_change(App *app, const PlatformEvent *event);
+// Once per frame: starts the check job when documents are due and none runs, and replaces the
+// documents whose reload has finished. O(APP_DOCUMENT_LIMIT); starting the check job copies the
+// paths of the documents that are due, at most APP_DOCUMENT_LIMIT * APP_PATH_SIZE_LIMIT bytes;
+// each document that is replaced costs, for each of its views (one per project at most), four line
+// lookups per selection kept. The old Document is destroyed by a job.
 void app_documents_update_reload(App *app);
+// False while the document is about to be replaced or closed: the part asks again in a later frame.
+bool app_document_begin_job(App *app, uint32_t document_index);
+void app_document_end_job(App *app, uint32_t document_index);
 
 // The handler of the core's job kinds (app/job.h).
 void app_document_handle_job(App *app, uint32_t job_index);
