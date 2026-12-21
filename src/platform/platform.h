@@ -139,7 +139,9 @@ enum struct PlatformEventKind : uint8_t {
     // lost or the watched directory itself was moved or removed.
     // A directory is reported once per call of platform_wait_events. At most
     // PLATFORM_WATCH_CHANGE_LIMIT directories are held per watch; beyond that they collapse into
-    // one event with empty text and is_subtree_changed.
+    // one event with empty text and is_subtree_changed. A directory whose `text` would be longer
+    // than PLATFORM_WATCH_PATH_SIZE_LIMIT bytes is reported as its nearest ancestor that fits, with
+    // is_subtree_changed.
     DirectoryChange,
     // Another thread called platform_wake.
     Wake,
@@ -199,6 +201,9 @@ struct WindowState {
     float corner_radius;
 };
 
+// False, with nothing created, when the system gives no Metal device or no window, when a platform
+// exists already, or when the headless size is not 1 to 16384 pixels each way or the headless scale
+// factor is not above 0 and at most 16.
 bool platform_create(const PlatformOptions *options);
 void platform_destroy();
 // Runs AppKit's loop; returns after platform_stop_system_loop.
@@ -212,12 +217,18 @@ constexpr uint64_t PLATFORM_EVENT_TEXT_SIZE_LIMIT = 4ull << 20;
 
 // Waits until an event is available or `timeout_seconds` passed (0: do not wait; negative: wait
 // without limit), then writes the events that are available, at most `event_capacity`, and returns
-// their number. The first call delivers a WindowResize with the initial size.
+// their number. The first call delivers a WindowResize with the initial size; with a window it
+// first waits, whatever the timeout, until AppKit has finished launching.
 //
 // The queue holds at most PLATFORM_EVENT_LIMIT events and PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes of
 // their text. A PointerMove that follows a PointerMove replaces it. When the queue is full, a
-// Scroll is added to the last queued Scroll of the same phase, WindowResize and WindowFocus
-// replace the queued one of their kind, and anything else is dropped.
+// Scroll is added to the last queued Scroll of the same phase and unit, WindowResize and
+// WindowFocus replace the queued one of their kind, and anything else is dropped; except that a
+// WindowResize, WindowFocus or QuitRequest with none of its kind queued is held back and delivered
+// when there is room.
+//
+// A call costs O(events written); the events and text that stay queued are moved once for every
+// PLATFORM_EVENT_LIMIT events and PLATFORM_EVENT_TEXT_SIZE_LIMIT bytes that pass through the queue.
 uint32_t platform_wait_events(PlatformEvent *events, uint32_t event_capacity, double timeout_seconds);
 
 // Makes platform_wait_events return with a Wake event. Any number of calls before it returns
@@ -233,7 +244,12 @@ void platform_answer_quit_request(bool should_quit);
 // can take another frame, which paces the main loop at the refresh rate while it keeps drawing.
 // While the window is being resized a frame may be shown that is smaller or larger than the
 // window: it stays anchored at the top-left corner, unscaled. While the window is not visible
-// nothing is drawn and the call returns after about one refresh interval.
+// nothing is drawn and the call returns after about one refresh interval. The window appears on
+// the screen with its first frame.
+//
+// On the calling thread a call costs one copy of the instances, the batches and the changed texels
+// and one draw call per batch; before it changes texels it waits for the GPU to finish the frames
+// that still read them. At most DRAW_INSTANCE_LIMIT instances and DRAW_BATCH_LIMIT batches are drawn.
 void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color background);
 // Headless only: copies the frame rendered last into `arena`, as `height` rows of `width` BGRA
 // pixels from the top. False when the arena is full or nothing was rendered.
@@ -252,7 +268,8 @@ enum struct ClipboardResult : uint8_t {
 
 // `text` is arbitrary bytes. Other applications receive it as UTF-8 in which every byte that is
 // not part of valid UTF-8 is replaced by U+FFFD. Anything but Ok leaves the clipboard unchanged,
-// and the caller must not delete what it meant to cut.
+// and the caller must not delete what it meant to cut. Both functions cost O(text.size) and wait
+// for the first thread, which copies the text.
 ClipboardResult platform_write_clipboard_text(String text);
 // For as long as the clipboard still holds what cx put there, exactly those bytes (they travel in
 // a second clipboard type that only cx reads). Otherwise the text of the clipboard as valid UTF-8,
@@ -274,7 +291,10 @@ void platform_set_text_input_rectangle(Rectangle rectangle);
 // shows another view while a composition is in progress, after deciding itself whether to insert
 // the text it was last shown.
 void platform_end_text_composition();
-// Shown by the system in Mission Control and the Window menu.
+constexpr uint64_t PLATFORM_TITLE_SIZE_LIMIT = 1024;
+
+// Shown by the system in Mission Control and the Window menu. A title of more than
+// PLATFORM_TITLE_SIZE_LIMIT bytes is cut there, between code points.
 void platform_set_window_title(String title);
 // Whether the system draws its window buttons for a dark or a light background.
 void platform_set_window_is_dark(bool is_dark);
@@ -295,9 +315,12 @@ bool platform_choose_save_path(String suggested_directory, String suggested_name
 
 constexpr uint32_t PLATFORM_WATCH_LIMIT = 64;
 constexpr uint32_t PLATFORM_WATCH_CHANGE_LIMIT = 256;
+constexpr uint64_t PLATFORM_WATCH_PATH_SIZE_LIMIT = 1024;
 
 // Starts reporting changes at or below the directory `path` (resolved, see file_path_resolve) as
 // DirectoryChange events, grouped over about a quarter of a second. Returns the watch id, or
 // INVALID_INDEX when PLATFORM_WATCH_LIMIT is reached or the directory cannot be watched.
 uint32_t platform_watch_directory(String path);
+// When this returns, no DirectoryChange of the watch is delivered any more, and its id is free for
+// the next platform_watch_directory. An id that names no watch is ignored.
 void platform_unwatch_directory(uint32_t watch_id);
