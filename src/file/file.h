@@ -142,7 +142,9 @@ struct FileSaveRequest {
 };
 
 struct FileSaveOutcome {
-    FileIdentity identity;    // fstat() of the descriptor that was written; never stat() of the path
+    // fstat() of the descriptor that was written, once the file has its name (some file systems
+    // number a file by its directory entry); never stat() of the path.
+    FileIdentity identity;
     bool has_changed_owner;   // the owner or group of the old file could not be kept
 };
 
@@ -166,14 +168,15 @@ struct FileSaveOutcome {
 //      that and answers ENOTSUP, ENOTTY or EINVAL).
 //   3. Reads the temporary file back and compares it with what the snapshot encodes to:
 //      VerifyFailed on a difference.
-//   4. Gives the temporary file, in this order: owner and group of the old file (fchown; when they
-//      cannot be kept the save goes on and has_changed_owner is set), its permission bits (fchmod),
-//      its flags UF_HIDDEN and UF_NODUMP (fchflags), its creation time (fsetattrlist with
-//      ATTR_CMN_CRTIME), its access control list (acl_get_fd, acl_set_fd) and every extended
-//      attribute that xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) keeps, plus
-//      com.apple.quarantine. An attribute or list the file system refuses is skipped, and so is
-//      an extended attribute larger than FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT: only content
-//      can fail a save. The modification time is never copied.
+//   4. Gives the temporary file, in this order: every extended attribute of the old file that
+//      xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) keeps, plus
+//      com.apple.quarantine (first, because the permission bits and the access control list may
+//      forbid writing them), its owner and group (fchown; when they cannot be kept the save goes on
+//      and has_changed_owner is set), its permission bits (fchmod), its flags UF_HIDDEN and
+//      UF_NODUMP (fchflags), its creation time (fsetattrlist with ATTR_CMN_CRTIME) and its access
+//      control list (acl_get_fd, acl_set_fd). An attribute or list the file system refuses is
+//      skipped, and so is an extended attribute larger than FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT:
+//      only content can fail a save. The modification time is never copied.
 //   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
 //      put in place with renamex_np(RENAME_EXCL) on a volume with VOL_CAP_INT_RENAME_EXCL; EEXIST
 //      gives ChangedOnDisk. Otherwise, on a
@@ -194,9 +197,12 @@ struct FileSaveOutcome {
 //      file system snapshot need new space when they are overwritten).
 //   b. The complete new content is written to "<UserDirectory::State>/recovery/<id>.content"
 //      and the path of the file to "<id>.path"; both and their directory are forced to stable
-//      storage, and the content file is read back and compared (VerifyFailed).
-//   c. The file is overwritten from offset 0 without O_TRUNC, cut to the new size, forced to stable
-//      storage and, only when that succeeded, read back and compared.
+//      storage, and the content file is read back and compared (VerifyFailed). Then a. is checked
+//      once more, because the recovery files may lie on the same volume (NoSpace; they are removed).
+//   c. The file is compared once more as in step 1 (ChangedOnDisk, also when the path leads to
+//      another file now; the recovery files are removed). Then it is overwritten from offset 0
+//      without O_TRUNC, cut to the new size, forced to stable storage and, only when that
+//      succeeded, read back and compared.
 //   d. The two recovery files are removed.
 // From the first overwritten byte on, cancel requests are ignored and every failure returns
 // InPlaceRewriteIncomplete with outcome->identity describing the file as it is now.

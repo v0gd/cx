@@ -45,7 +45,6 @@ struct LoadedBytes {
     uint64_t memory_size;   // what memory_reserve or mmap was asked for
     uint64_t size;
     bool is_mapped;
-    bool has_reported_progress;
 };
 
 static void loaded_bytes_release(LoadedBytes *loaded) {
@@ -60,7 +59,6 @@ static void loaded_bytes_release(LoadedBytes *loaded) {
 static FileResult load_into_memory(int32_t descriptor, uint64_t size, LoadedBytes *loaded, JobControl *control) {
     loaded->memory = memory_reserve(size);
     loaded->memory_size = size;
-    loaded->has_reported_progress = true;
     while (loaded->size < size) {
         if (job_control_is_cancel_requested(control)) return FileResult::Cancelled;
         uint64_t transfer_size = minimum(size - loaded->size, FILE_TRANSFER_SIZE);
@@ -198,7 +196,6 @@ static FileResult load_private_copy(int32_t descriptor, uint64_t size, LoadedByt
     if (!is_clone) result = private_copy_fill(descriptor, size, cache_descriptor, &copy_descriptor, control);
     file_descriptor_close(cache_descriptor);
     if (result != FileResult::Ok) return result;
-    loaded->has_reported_progress = true;
 
     struct stat status;
     if (fstat(copy_descriptor, &status) != 0) result = file_result_from_errno(errno);
@@ -235,12 +232,10 @@ static FileResult load_decode(LoadedBytes *loaded, FileContent *content, JobCont
         if (result != FileResult::Ok || !is_identical) memory_release(converted, format.converted_size);
         if (result != FileResult::Ok) return result;
         if (is_identical) {
-            bool has_reported_progress = loaded->has_reported_progress;
             loaded_bytes_release(loaded);
             loaded->memory = converted;
             loaded->memory_size = format.converted_size;
             loaded->size = format.converted_size;
-            loaded->has_reported_progress = has_reported_progress;
             content->text.bytes = {converted, format.converted_size};
             content->text.encoding = format.encoding;
             content->text.has_byte_order_mark = true;
@@ -251,7 +246,7 @@ static FileResult load_decode(LoadedBytes *loaded, FileContent *content, JobCont
     }
     if (format.encoding == FileEncoding::Utf8) file_text_keep(&content->text, file_bytes, &format);
 
-    result = file_text_scan(&content->text, control, !loaded->has_reported_progress);
+    result = file_text_scan(&content->text, control);
     if (result != FileResult::Ok) return result;
     if (!loaded->is_mapped) {
         memory_set_writable(loaded->memory, memory_round_up_to_page(maximum<uint64_t>(loaded->memory_size, 1)), false);

@@ -311,7 +311,7 @@ void file_text_keep(FileText *text, String file_bytes, const FileTextFormat *for
     text->is_unconverted = format->is_unconverted;
 }
 
-FileResult file_text_scan(FileText *text, JobControl *control, bool should_report_progress) {
+FileResult file_text_scan(FileText *text, JobControl *control) {
     String sample = string_slice(text->bytes, 0, FILE_LINE_TERMINATOR_SAMPLE_SIZE);
     uint64_t line_feed_count = 0;
     uint64_t carriage_return_line_feed_count = 0;
@@ -339,10 +339,8 @@ FileResult file_text_scan(FileText *text, JobControl *control, bool should_repor
         }
         if (!utf8_is_valid({text->bytes.data + offset, window_end_offset - offset})) {
             text->is_valid_utf8 = false;
-            if (should_report_progress) job_control_add_done_size(control, text->bytes.size - offset);
             break;
         }
-        if (should_report_progress) job_control_add_done_size(control, window_end_offset - offset);
         offset = window_end_offset;
     }
     return FileResult::Ok;
@@ -376,7 +374,7 @@ FileResult file_text_decode(String file_bytes, Arena *arena, FileText *text, Job
     }
     if (format.encoding == FileEncoding::Utf8) file_text_keep(text, file_bytes, &format);
 
-    result = file_text_scan(text, control, false);
+    result = file_text_scan(text, control);
     if (result != FileResult::Ok) {
         arena_rewind(arena, arena_used_size);
         *text = {};

@@ -114,8 +114,8 @@ FileResult file_text_convert(String file_bytes, const FileTextFormat *format, ui
 // Sets bytes, encoding, has_byte_order_mark and is_unconverted of `text` for bytes that are not converted.
 void file_text_keep(FileText *text, String file_bytes, const FileTextFormat *format);
 // Fills in what is found by reading text->bytes: the line terminator and whether the bytes are
-// valid UTF-8. With `should_report_progress` the bytes read are added to control's done_size.
-FileResult file_text_scan(FileText *text, JobControl *control, bool should_report_progress);
+// valid UTF-8.
+FileResult file_text_scan(FileText *text, JobControl *control);
 
 // Writes `text` to `descriptor` from offset 0, and reads it back and compares (VerifyFailed on a
 // difference, also when the file goes on behind the text). Both add the bytes they move to

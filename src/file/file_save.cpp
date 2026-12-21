@@ -360,6 +360,9 @@ static void access_control_list_keep(FileOperations *operations, int32_t old_des
 // Step 4. Nothing here can fail the save.
 static void metadata_keep(FileOperations *operations, const FileTarget *target, int32_t temporary_descriptor) {
     const struct stat *old_status = &target->old_status;
+    // The permission bits and the access control list of the old file may forbid writing extended
+    // attributes, so those come first.
+    if (target->old_descriptor >= 0) attributes_keep(operations, target->old_descriptor, temporary_descriptor);
     struct stat status;
     bool has_status = file_operation_read_status(operations, temporary_descriptor, &status) == 0;
     bool has_old_owner = has_status && status.st_uid == old_status->st_uid && status.st_gid == old_status->st_gid;
@@ -379,10 +382,7 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
     uint32_t flags = old_status->st_flags & (UF_HIDDEN | UF_NODUMP);
     if (flags != 0) file_operation_set_flags(operations, temporary_descriptor, flags);
     file_operation_set_creation_time(operations, temporary_descriptor, old_status->st_birthtimespec);
-    if (target->old_descriptor >= 0) {
-        access_control_list_keep(operations, target->old_descriptor, temporary_descriptor);
-        attributes_keep(operations, target->old_descriptor, temporary_descriptor);
-    }
+    if (target->old_descriptor >= 0) access_control_list_keep(operations, target->old_descriptor, temporary_descriptor);
 }
 
 // Everything one file_save call works with.
@@ -527,6 +527,10 @@ static FileResult save_replace(Save *save, bool *is_refused) {
         return result;
     }
 
+    // FAT and exFAT number an empty file by the place of its directory entry: under its own name it
+    // has another inode number than it had under the temporary one.
+    struct stat status_in_place;
+    if (file_operation_read_status(operations, temporary_descriptor, &status_in_place) == 0) status = status_in_place;
     save->outcome->identity = file_identity_from_status(&status);
     save->outcome->has_changed_owner =
         target->has_old_file && (status.st_uid != target->old_status.st_uid || status.st_gid != target->old_status.st_gid);
@@ -592,6 +596,15 @@ static FileResult save_rewrite_in_place(Save *save) {
     if (result == FileResult::Ok) {
         result = file_recovery_files_create(operations, &recovery_files, &save->text, request->path, save->buffer, save->read_buffer,
                                             save->control);
+    }
+    // The recovery file may lie on the volume of the file and have taken the room that was found there.
+    if (result == FileResult::Ok) {
+        if (file_operation_read_free_size(operations, descriptor, &free_size) != 0) {
+            result = file_result_from_errno(errno);
+        } else if (free_size < save->text.size) {
+            result = FileResult::NoSpace;
+        }
+        if (result != FileResult::Ok) file_recovery_files_remove(operations, &recovery_files);
     }
     if (result == FileResult::Ok && job_control_is_cancel_requested(save->control)) {
         result = FileResult::Cancelled;
