@@ -83,10 +83,10 @@ static void test_hand_written_hunks() {
          {"count += 1;", "draw_text(list, position, text, color);"},
          {"draw_text(list, position, text, color);", "count += 1;"},
          1, {{1, 0}}},
-        {"lines reordered that resemble each other: each is paired with the other",
+        {"lines reordered that resemble each other: the longer one still stays paired with itself",
          {"first_function(argument);", "second_function(argument, other_argument);"},
          {"second_function(argument, other_argument);", "first_function(argument);"},
-         2, {{0, 0}, {1, 1}}},
+         1, {{1, 0}}},
         {"one line split into two",
          {"    result = compute(first_argument, second_argument);"},
          {"    result = compute(first_argument,", "                     second_argument);"},
@@ -104,12 +104,56 @@ static void test_hand_written_hunks() {
         {"blank lines among edited lines",
          {"int width = 10;", "", "return width * height;"},
          {"int width = 100;", "", "\t  ", "return width * height * depth;"},
-         2, {{0, 0}, {2, 3}}},
-        {"blank lines do not pair with each other", {"", "  ", "\t"}, {"", "    "}, 0, {}},
+         3, {{0, 0}, {1, 1}, {2, 3}}},
+        {"blank lines pair with each other", {"", "  ", "\t"}, {"", "    "}, 2, {{0, 0}, {1, 1}}},
+        {"blank lines do not pair with other lines", {"", "}", ""}, {"{", "  ", "x"}, 1, {{0, 1}}},
+        {"a pair of blank lines gives way to a pair of lines that resemble each other",
+         {"", "", "", "count = 1;"},
+         {"count = 2;", "", "", ""},
+         1, {{3, 0}}},
         {"blank lines before the edited line on one side only",
          {"", "", "draw_text(list, position, text, color);"},
          {"draw_text(list, position, text, theme_color);", "", ""},
          1, {{2, 0}}},
+        {"three lines modified",
+         {"    uint32_t count = 0;", "    for (uint32_t i = 0; i < n; i++) {", "        count += items[i].size;"},
+         {"    uint64_t count = 0;", "    for (uint64_t i = 0; i < item_count; i++) {", "        total += items[i].size;"},
+         3, {{0, 0}, {1, 1}, {2, 2}}},
+        {"one modified, one replaced by an unrelated line, one unchanged",
+         {"    x = compute(a, b);", "    log(x);", "    return x;"},
+         {"    x = compute(a, b, c);", "    assert(x > 0);", "    return x;"},
+         2, {{0, 0}, {2, 2}}},
+        {"lines moved to the start",
+         {"    open_file(path);", "    read_header(file);", "    check_version(header);"},
+         {"    check_version(header);", "    open_file(path);", "    read_header(file);"},
+         2, {{0, 1}, {1, 2}}},
+        {"a line finds its old line and not a similar one in front of it",
+         {"    case 1: return \"one\";", "    case 2: return \"two\";", "    case 3: return \"three\";"},
+         {"    case 1: return \"uno\";", "    case 3: return \"tres\";", "    case 4: return \"cuatro\";"},
+         2, {{0, 0}, {2, 1}}},
+        {"lines sorted, one added",
+         {"import os", "import sys", "import json"},
+         {"import json", "import os", "import re", "import sys"},
+         2, {{0, 1}, {1, 3}}},
+        {"lines wrapped in a block",
+         {"    foo();", "    bar();"},
+         {"    if (is_enabled) {", "        foo();", "        bar();", "    }"},
+         2, {{0, 1}, {1, 2}}},
+        {"a block replaced by an unrelated block",
+         {"    for (auto &item : items) {", "        total += item.weight;", "    return total / items.size();"},
+         {"    if (!document->is_loaded) {", "        status_line_show(view, message);", "        view->is_stale = true;"},
+         0, {}},
+        {"fields of a struct",
+         {"    uint32_t first_line;", "    uint32_t line_count;", "    bool is_visible;"},
+         {"    uint64_t first_line;", "    uint64_t line_count;", "    uint32_t flags;", "    bool is_visible;"},
+         3, {{0, 0}, {1, 1}, {2, 3}}},
+        {"blank lines replaced by blank lines with other whitespace", {"", "", ""}, {"    ", "\t"}, 2, {{0, 0}, {1, 1}}},
+        {"short lines with one byte changed", {"x = 1;", "i++;"}, {"x = 2;", "j++;"}, 2, {{0, 0}, {1, 1}}},
+        {"short lines that share only their end", {"x = 1;", "i++;"}, {"y = 2;", "--j;"}, 0, {}},
+        {"a blank line that got whitespace between modified lines",
+         {"    int a = 1;", "", "    int b = 2;"},
+         {"    int a = 10;", "    ", "    int b = 20;"},
+         3, {{0, 0}, {1, 1}, {2, 2}}},
         {"changed indentation",
          {"return width * height;"},
          {"\t\t    return width * height;"},
@@ -204,31 +248,39 @@ static uint32_t model_shared_count(const ModelSummary *base, const ModelSummary 
     return shared_count;
 }
 
-// The most trigrams that ascending pairs can share when only lines pair that share at least
-// `percent` of the trigrams of the one that has fewer.
-static uint32_t model_best_shared_count(const ModelSummary *base, uint32_t base_line_count, const ModelSummary *document,
-                                        uint32_t document_line_count, uint32_t percent, Arena *scratch) {
+// What a pair is worth by the exact numbers: the trigrams of the line with fewer that are shared
+// less its other ones; 0 for lines that do not resemble each other.
+static uint32_t model_pair_worth(const ModelSummary *base, const ModelSummary *document) {
+    uint32_t shared_count = model_shared_count(base, document);
+    uint32_t fewer_count = minimum(base->trigram_count, document->trigram_count);
+    return 2 * shared_count > fewer_count ? 2 * shared_count - fewer_count : 0;
+}
+
+// The most that ascending pairs can be worth when only lines pair that share at least `percent` of
+// the trigrams of the one that has fewer.
+static uint32_t model_best_worth(const ModelSummary *base, uint32_t base_line_count, const ModelSummary *document,
+                                 uint32_t document_line_count, uint32_t percent, Arena *scratch) {
     uint64_t scratch_mark = scratch->used_size;
     uint32_t column_count = document_line_count + 1;
-    uint32_t *best_counts = arena_allocate_array<uint32_t>(scratch, (uint64_t)(base_line_count + 1) * column_count);
-    ASSERT(best_counts != nullptr);
+    uint32_t *best_worths = arena_allocate_array<uint32_t>(scratch, (uint64_t)(base_line_count + 1) * column_count);
+    ASSERT(best_worths != nullptr);
     for (uint32_t base_index = 1; base_index <= base_line_count; base_index += 1) {
         for (uint32_t document_index = 1; document_index <= document_line_count; document_index += 1) {
-            uint32_t best_count = maximum(best_counts[(base_index - 1) * column_count + document_index],
-                                          best_counts[base_index * column_count + document_index - 1]);
+            uint32_t best_worth = maximum(best_worths[(base_index - 1) * column_count + document_index],
+                                          best_worths[base_index * column_count + document_index - 1]);
             const ModelSummary *base_summary = &base[base_index - 1];
             const ModelSummary *document_summary = &document[document_index - 1];
-            uint32_t shared_count = model_shared_count(base_summary, document_summary);
             uint32_t fewer_count = minimum(base_summary->trigram_count, document_summary->trigram_count);
-            if (shared_count > 0 && 100 * shared_count >= percent * fewer_count) {
-                best_count = maximum(best_count, best_counts[(base_index - 1) * column_count + document_index - 1] + shared_count);
+            if (100 * model_shared_count(base_summary, document_summary) >= percent * fewer_count) {
+                best_worth = maximum(best_worth, best_worths[(base_index - 1) * column_count + document_index - 1] +
+                                                     model_pair_worth(base_summary, document_summary));
             }
-            best_counts[base_index * column_count + document_index] = best_count;
+            best_worths[base_index * column_count + document_index] = best_worth;
         }
     }
-    uint32_t best_count = best_counts[base_line_count * column_count + document_line_count];
+    uint32_t best_worth = best_worths[base_line_count * column_count + document_line_count];
     arena_rewind(scratch, scratch_mark);
-    return best_count;
+    return best_worth;
 }
 
 struct LineBuilder {
@@ -337,23 +389,27 @@ static bool random_hunk_check(uint64_t seed, uint64_t word_limit, Arena *scratch
             document_summaries[index] = model_summary_create(document_lines[index], scratch);
         }
         // The estimate of what two lines share is off by a few trigrams, more for long lines. So a
-        // pair must share clearly more than nothing, and the pairs together must share nearly as
-        // much as the best pairing of lines that clearly resemble each other.
-        uint32_t shared_count = 0;
+        // pair must share clearly more than nothing, and the pairs together must be worth nearly as
+        // much as the best pairing of lines that clearly resemble each other. A blank line pairs
+        // with a blank line only.
+        uint32_t worth = 0;
         for (uint32_t index = 0; index < pair_count; index += 1) {
             const ModelSummary *base_summary = &base_summaries[pairs[index].base_line];
             const ModelSummary *document_summary = &document_summaries[pairs[index].document_line];
             uint32_t pair_shared_count = model_shared_count(base_summary, document_summary);
             uint32_t fewer_count = minimum(base_summary->trigram_count, document_summary->trigram_count);
-            is_correct = is_correct && fewer_count > 0 && 100 * pair_shared_count >= 30 * fewer_count;
-            shared_count += pair_shared_count;
+            if (fewer_count == 0) {
+                is_correct = is_correct && base_summary->trigram_count == 0 && document_summary->trigram_count == 0;
+            } else {
+                is_correct = is_correct && 100 * pair_shared_count >= 30 * fewer_count;
+                worth += model_pair_worth(base_summary, document_summary);
+            }
         }
-        uint32_t model_shared_count_of_clear_pairs =
-            model_best_shared_count(base_summaries, base_line_count, document_summaries, document_line_count, 70, scratch);
-        uint32_t model_shared_count_of_all_pairs =
-            model_best_shared_count(base_summaries, base_line_count, document_summaries, document_line_count, 30, scratch);
-        is_correct = is_correct && 100 * shared_count >= 90 * model_shared_count_of_clear_pairs &&
-                     shared_count <= model_shared_count_of_all_pairs;
+        uint32_t model_worth_of_clear_pairs =
+            model_best_worth(base_summaries, base_line_count, document_summaries, document_line_count, 70, scratch);
+        uint32_t model_worth_of_all_pairs =
+            model_best_worth(base_summaries, base_line_count, document_summaries, document_line_count, 0, scratch);
+        is_correct = is_correct && 100 * worth >= 90 * model_worth_of_clear_pairs && worth <= model_worth_of_all_pairs;
     }
     if (!is_correct) {
         fprintf(stderr, "  random hunk failed: seed 0x%llx, word limit %llu\n", (unsigned long long)seed,
@@ -414,8 +470,8 @@ static uint64_t pairing_measure(const TestHunk *hunk, Arena *scratch) {
     return (time_now_nanoseconds() - start_time) / repeat_count;
 }
 
-// Fifty times what the slowest call at the limits took when it was measured (0.7 ms optimized,
-// 12 ms in the debug build): only work that the limits do not bound at all gets there.
+// Fifty to seventy times what the slowest call at the limits took when it was measured (0.5 ms
+// optimized, 12 ms in the debug build): only work that the limits do not bound at all gets there.
 #ifdef NDEBUG
 constexpr uint64_t PAIRING_TIME_BOUND_NANOSECONDS = 35 * 1000 * 1000;
 #else
@@ -598,8 +654,11 @@ static void test_pathological_empty_lines() {
     Arena arena = arena_create(TEST_ARENA_SIZE);
     Arena scratch = arena_create(TEST_ARENA_SIZE);
     TestHunk hunk = test_hunk_create(DIFF_PAIRING_LINE_LIMIT, &arena);
-    CHECK(pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, hunk.line_count, &scratch, hunk.pairs,
-                      hunk.line_count) == 0);
+    // Blank lines pair with each other, in their order.
+    CHECK(pairs_are_diagonal(hunk.pairs,
+                             pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, hunk.line_count, &scratch,
+                                         hunk.pairs, hunk.line_count),
+                             hunk.line_count));
     pairing_report_time("256 by 256 empty lines", &hunk, &scratch);
 
     // Lines of spaces and tab characters are as blank as empty ones.
@@ -610,8 +669,10 @@ static void test_pathological_empty_lines() {
         hunk.base_lines[index] = {bytes, DIFF_PAIRING_LINE_SIZE_LIMIT};
         hunk.document_lines[index] = {bytes, index};
     }
-    CHECK(pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, hunk.line_count, &scratch, hunk.pairs,
-                      hunk.line_count) == 0);
+    CHECK(pairs_are_diagonal(hunk.pairs,
+                             pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, hunk.line_count, &scratch,
+                                         hunk.pairs, hunk.line_count),
+                             hunk.line_count));
     pairing_report_time("256 by 256 lines of spaces", &hunk, &scratch);
     arena_destroy(&scratch);
     arena_destroy(&arena);
@@ -650,6 +711,61 @@ static void test_pathological_different_lines() {
     arena_destroy(&arena);
 }
 
+// A line of `size` bytes other than spaces and tab characters of which every trigram but those at
+// its end sets a bit in the same 64-bit word of the signature. The hash is copied from
+// diff_pairing.cpp: when it changes there, these lines are no longer crafted and the test below
+// says so.
+static String colliding_line_create(uint64_t size, uint64_t *random_state, Arena *arena) {
+    constexpr uint32_t LINE_START = 256;
+    constexpr uint32_t SIGNATURE_WORD = 5;
+    uint8_t *bytes = arena_allocate(arena, size, 1);
+    ASSERT(bytes != nullptr);
+    uint32_t trigram = (LINE_START << 9) | LINE_START;
+    for (uint64_t offset = 0; offset < size; offset += 1) {
+        uint32_t first_candidate = (uint32_t)(random_next(random_state) % 256);
+        uint32_t chosen = '#';
+        for (uint32_t step = 0; step < 256; step += 1) {
+            uint32_t candidate = (first_candidate + step) % 256;
+            uint32_t candidate_trigram = ((trigram << 9) | candidate) & ((1u << 27) - 1);
+            uint64_t bit = (candidate_trigram * 0x9E3779B97F4A7C15ull) >> 54;
+            if (candidate != ' ' && candidate != '\t' && bit / 64 == SIGNATURE_WORD) {
+                chosen = candidate;
+                break;
+            }
+        }
+        bytes[offset] = (uint8_t)chosen;
+        trigram = ((trigram << 9) | chosen) & ((1u << 27) - 1);
+    }
+    return {bytes, size};
+}
+
+// Lines built so that the signature holds almost nothing of them: every line fills the same 64
+// bits. They cost what other lines cost, and the pairs are well formed; lines that share nothing
+// are taken for the same line, which is what the estimate gives up.
+static void test_pathological_colliding_trigrams() {
+    Arena arena = arena_create(TEST_ARENA_SIZE);
+    Arena scratch = arena_create(TEST_ARENA_SIZE);
+    TestHunk hunk = test_hunk_create(DIFF_PAIRING_LINE_LIMIT, &arena);
+    uint64_t random_state = 0xc0111de;
+    for (uint32_t index = 0; index < hunk.line_count; index += 1) {
+        hunk.base_lines[index] = colliding_line_create(DIFF_PAIRING_LINE_SIZE_LIMIT, &random_state, &arena);
+        hunk.document_lines[index] = colliding_line_create(DIFF_PAIRING_LINE_SIZE_LIMIT, &random_state, &arena);
+    }
+    ModelSummary base_summary = model_summary_create(hunk.base_lines[0], &arena);
+    ModelSummary document_summary = model_summary_create(hunk.document_lines[0], &arena);
+    CHECK(base_summary.trigram_count > 400 && document_summary.trigram_count > 400);
+    CHECK(model_shared_count(&base_summary, &document_summary) < 50);
+
+    uint32_t pair_count = pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, hunk.line_count, &scratch,
+                                      hunk.pairs, hunk.line_count);
+    CHECK(pair_count != INVALID_INDEX);
+    printf("diff_pair_lines, 256 by 256 unrelated lines whose trigrams collide in the signature: %u pairs\n", pair_count);
+    CHECK(pair_count > 0);
+    pairing_report_time("256 by 256 lines of 512 bytes whose trigrams collide in the signature", &hunk, &scratch);
+    arena_destroy(&scratch);
+    arena_destroy(&arena);
+}
+
 int32_t main() {
     test_hand_written_hunks();
     test_random_hunks();
@@ -658,6 +774,7 @@ int32_t main() {
     test_line_limit();
     test_line_size_limit();
     test_pathological_identical_bytes();
+    test_pathological_colliding_trigrams();
     test_pathological_empty_lines();
     test_pathological_different_lines();
     return test_finish("diff_pairing");

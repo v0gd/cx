@@ -8,6 +8,7 @@ enum struct DiffIntralineTokenKind : uint8_t {
     Word,
     Number,
     Whitespace,
+    LongSequence,   // starts with a byte of 0xE0 and above
     Other,
 };
 

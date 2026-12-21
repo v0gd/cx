@@ -24,6 +24,18 @@ static void test_arena() {
     CHECK(is_zero_filled);
     CHECK(first[9] == 0xab);
 
+    // Rewinding into the last allocation shortens it: its start stays valid and the next
+    // allocation takes what was given back.
+    uint64_t *shortened = arena_allocate_array<uint64_t>(&arena, 6);
+    for (uint64_t i = 0; i < 6; i++) shortened[i] = 0x1111111111111111ull * (i + 1);
+    arena_rewind(&arena, arena.used_size - 4 * sizeof(uint64_t));
+    uint64_t *following = arena_allocate_array<uint64_t>(&arena, 4);
+    CHECK(following == shortened + 2 || memory_is_guarded());
+    CHECK(following[0] == 0 && following[1] == 0 && following[2] == 0 && following[3] == 0);
+    memset(following, 0xee, 4 * sizeof(uint64_t));
+    CHECK(shortened[0] == 0x1111111111111111ull && shortened[1] == 0x2222222222222222ull);
+    CHECK(first[9] == 0xab);
+
     CHECK(arena_allocate(&arena, arena.reserved_size, 1) == nullptr);
     CHECK(arena_allocate(&arena, UINT64_MAX, 1) == nullptr);
     CHECK(arena_allocate_array<uint64_t>(&arena, UINT64_MAX / 2) == nullptr);

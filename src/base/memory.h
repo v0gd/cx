@@ -113,6 +113,7 @@ void arena_destroy(Arena *arena);
 // than `size` bytes left.
 uint8_t *arena_allocate(Arena *arena, uint64_t size, uint64_t alignment);
 // Frees everything allocated since the arena had `used_size` bytes in use; physical memory stays committed.
+// `used_size` may lie inside the last allocation, which then keeps its start and gives back its end.
 void arena_rewind(Arena *arena, uint64_t used_size);
 // Returns the physical memory above used_size to the OS.
 void arena_release_unused(Arena *arena);

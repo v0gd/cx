@@ -91,10 +91,13 @@ struct DiffLinePair {
 //
 // Two lines resemble each other when they share at least half of the trigrams of the one that has
 // fewer: the trigrams of a line's bytes other than spaces and tab characters, with its start and
-// its end counting as two bytes each, as estimated from a signature of 1024 bits per line. Of all
-// ascending sets of such pairs the one whose pairs share the most trigrams is returned; of more
-// than `pair_capacity` pairs, the first ones. A line without such bytes is never paired, and
-// nothing is paired when a side has more than DIFF_PAIRING_LINE_LIMIT lines.
+// its end counting as two bytes each, as estimated from a signature of 1024 bits per line. A pair
+// of such lines counts for the trigrams that the line with fewer of them shares, less those it
+// does not share: a line goes to the line it equals rather than to one it merely resembles. Of all
+// ascending sets of pairs the one that counts for the most is returned; of more than
+// `pair_capacity` pairs, the first ones. A blank line, which has no such bytes, is paired only with
+// a blank line, and only where that takes no pair from lines that resemble each other. Nothing is
+// paired when a side has more than DIFF_PAIRING_LINE_LIMIT lines.
 //
 // Worst case O((base_line_count + document_line_count) * DIFF_PAIRING_LINE_SIZE_LIMIT +
 // base_line_count * document_line_count): at the limits 256 KB of text and 65,536 scores, below a
@@ -106,8 +109,9 @@ uint32_t diff_pair_lines(const String *base_lines, uint32_t base_line_count, con
 // Neither line passed to diff_intraline is longer than this; the caller shows longer lines as
 // changed as a whole.
 constexpr uint32_t DIFF_INTRALINE_SIZE_LIMIT = 16 * 1024;
-// Token comparisons per diff_intraline call, about 0.2 ms. When they are used up, the result is the
-// part between the common prefix and the common suffix of the two lines.
+// Token comparisons per diff_intraline call, about 0.25 ms; with the tokens of two lines at the
+// size limit cut and looked up before, a call takes up to about 0.4 ms. When the comparisons are
+// used up, the lines are taken to share nothing but their common prefix and their common suffix.
 constexpr uint32_t DIFF_INTRALINE_WORK_LIMIT = 1u << 17;
 // Free bytes of `arena` that are always enough for one diff_intraline call: its working memory,
 // which it rewinds before returning, and the ranges.
@@ -127,23 +131,32 @@ struct IntralineDiff {
 
 // The differing parts of two paired lines, allocated in `arena`. Ranges ascend and do not touch
 // each other; without them the two lines are the same bytes. Returns false, with no ranges and
-// `arena` as it was, when `arena` is full: it also provides the working memory of the call.
+// `arena` as it was, when `arena` is full (it also provides the working memory of the call) or a
+// line is 4 GB or larger.
 //
-// The lines are compared as tokens first. A word is a maximal run of ASCII letters, '_' and bytes
-// of 0x80 and above, with ASCII digits allowed after its first byte; a number is a maximal run of
-// ASCII digits elsewhere; a whitespace run is a maximal run of spaces and tab characters; every
-// other byte is a token of its own. A word that was replaced by a similar word is then narrowed to
-// the code points that changed, so renaming `count` to `item_count` marks "item_" and nothing else.
-// Two words are similar when the code points they share at their start and at their end are at
-// least half of the shorter word; what lies between those is marked. A whitespace run that was
-// replaced by another is narrowed in the same way, whatever the two share.
+// The lines are compared as tokens first. A word is a maximal run of ASCII letters and bytes of
+// 0x80..0xDF, with ASCII digits allowed after its first byte, that ends in front of an uppercase
+// letter which follows a lowercase one: the parts of `lineCount` and of `line_count` are words of
+// their own. A number is a maximal run of ASCII digits elsewhere; a whitespace run is a maximal run
+// of spaces and tab characters; a byte of 0xE0 and above is one token with the bytes of 0x80..0xBF
+// that follow it, so that text written without spaces (Chinese, Japanese) is compared character by
+// character; every other byte, '_' included, is a token of its own. Renaming `count` to
+// `item_count` marks "item_" and nothing else.
+//
+// A token that was replaced by a similar one is then narrowed to the code points that changed:
+// only what lies between their common start and their common end is marked. A whitespace run is
+// similar to every other one. Two words, or two numbers, are similar when the code points they
+// share at their start and at their end are more than half of the longer one: `getValue` to
+// `getValues` marks "s", 1000000 to 10000000 marks one "0", `first` to `last` and `i` to `index`
+// mark both words. Where several tokens were replaced by several, the tokens at the start of the
+// two runs, and those at their end, are narrowed for as long as they pair off as similar ones.
 // A range never starts or ends at a byte in 0x80..0xBF that follows a byte of 0x80 or above, so it
 // does not split a UTF-8 sequence. It may cover part of a cluster (a changed combining mark, one
 // regional indicator of a flag); the caller emphasizes every cluster a range overlaps.
 //
-// When the lines have too little in common for marks to mean anything, each line is returned as a
-// single range: that is when the code points outside the ranges, spaces and tab characters not
-// counted, are fewer than half of those of the line that has fewer of them. The same is returned
-// for a line above DIFF_INTRALINE_SIZE_LIMIT. Worst case O(DIFF_INTRALINE_SIZE_LIMIT +
-// DIFF_INTRALINE_WORK_LIMIT).
+// When the lines have too little in common for marks to mean anything, each line that is not empty
+// is returned as a single range: that is when the tokens found unchanged or narrowed, whitespace
+// runs not counted, are fewer than half of the tokens of the line that has fewer of them. The same
+// is returned, without a look at the bytes, when a line is above DIFF_INTRALINE_SIZE_LIMIT. Worst
+// case O(DIFF_INTRALINE_SIZE_LIMIT + DIFF_INTRALINE_WORK_LIMIT).
 bool diff_intraline(String base_line, String document_line, Arena *arena, IntralineDiff *diff);

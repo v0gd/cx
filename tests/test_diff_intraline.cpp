@@ -8,8 +8,8 @@
 
 constexpr uint64_t TEST_ARENA_SIZE = 16ull << 20;
 
-static bool model_is_word_byte(uint8_t byte) {
-    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_' || byte >= 0x80;
+static bool model_is_letter(uint8_t byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
 }
 
 static bool model_is_digit(uint8_t byte) {
@@ -20,63 +20,90 @@ static bool model_is_whitespace(uint8_t byte) {
     return byte == ' ' || byte == '\t';
 }
 
-// The model decides for every offset on its own whether a token starts there, by looking backwards,
-// where the tokenizer scans forwards from a known token start.
+static bool model_is_continuation(uint8_t byte) {
+    return byte >= 0x80 && byte <= 0xBF;
+}
+
+// The model decides for every offset on its own what the byte there belongs to and whether a token
+// starts there, by looking backwards, where the tokenizer scans forwards from a known token start.
+static bool model_is_in_long_sequence(String line, uint64_t offset) {
+    while (offset > 0 && model_is_continuation(line.data[offset])) offset -= 1;
+    return line.data[offset] >= 0xE0;
+}
+
+static bool model_is_in_word(String line, uint64_t offset) {
+    uint8_t byte = line.data[offset];
+    if (model_is_letter(byte) || (byte >= 0xC0 && byte <= 0xDF)) return true;
+    if (model_is_continuation(byte)) return !model_is_in_long_sequence(line, offset);
+    if (!model_is_digit(byte)) return false;
+    // Digits belong to a word exactly when a byte of a word precedes them.
+    while (offset > 0 && model_is_digit(line.data[offset - 1])) offset -= 1;
+    return offset > 0 && model_is_in_word(line, offset - 1);
+}
+
 static bool model_is_token_start(String line, uint64_t offset) {
     if (offset == 0) return true;
     uint8_t byte = line.data[offset];
     uint8_t previous = line.data[offset - 1];
     if (model_is_whitespace(byte)) return !model_is_whitespace(previous);
-    if (model_is_digit(byte)) return !model_is_digit(previous) && !model_is_word_byte(previous);
-    if (model_is_word_byte(byte)) {
-        if (model_is_word_byte(previous)) return false;
-        if (!model_is_digit(previous)) return true;
-        // Digits before a word byte belong to the word exactly when a word byte precedes them.
-        uint64_t digits_start = offset - 1;
-        while (digits_start > 0 && model_is_digit(line.data[digits_start - 1])) digits_start -= 1;
-        return digits_start == 0 || !model_is_word_byte(line.data[digits_start - 1]);
+    if (model_is_digit(byte)) return !model_is_digit(previous) && !model_is_in_word(line, offset - 1);
+    if (model_is_in_word(line, offset)) {
+        if (byte >= 'A' && byte <= 'Z' && previous >= 'a' && previous <= 'z') return true;
+        return !model_is_in_word(line, offset - 1);
     }
-    return true;
+    return !model_is_continuation(byte);
 }
 
 static DiffIntralineTokenKind model_token_kind(uint8_t first_byte) {
-    if (model_is_word_byte(first_byte)) return DiffIntralineTokenKind::Word;
+    if (model_is_letter(first_byte) || (first_byte >= 0x80 && first_byte <= 0xDF)) return DiffIntralineTokenKind::Word;
     if (model_is_digit(first_byte)) return DiffIntralineTokenKind::Number;
     if (model_is_whitespace(first_byte)) return DiffIntralineTokenKind::Whitespace;
+    if (first_byte >= 0xE0) return DiffIntralineTokenKind::LongSequence;
     return DiffIntralineTokenKind::Other;
 }
 
 struct TokenCase {
     const char *tokens;   // the line with '|' between its tokens
-    const char *kinds;    // one letter per token: Word, Number, Space, Other
+    const char *kinds;    // one letter per token: Word, Number, Space, Long sequence, Other
 };
 
 static void test_tokens_table() {
     const TokenCase cases[] = {
         {"a", "W"},
         {"count", "W"},
-        {"item_count", "W"},
-        {"_x1", "W"},
+        {"item|_|count", "WOW"},
+        {"_|x1", "OW"},
         {"x1y2", "W"},
+        {"line|Count", "WW"},
+        {"get|HTTPResponse", "WW"},
+        {"HTMLParser", "W"},
+        {"a|BCd", "WW"},
+        {"sha256Hash", "W"},
+        {"MAX|_|SIZE", "WOW"},
         {"123", "N"},
         {"123|abc", "NW"},
         {"1|a1", "NW"},
-        {"12|_3", "NW"},
+        {"12|_|3", "NON"},
         {"a| |b", "WSW"},
         {"a|  \t |b", "WSW"},
         {" |a", "SW"},
         {"\t\t", "S"},
         {"foo|(|a1|,| |12|ab|)|;", "WOWOSNWOO"},
-        {"x| |=| |0|xFF|;", "WSOSNWO"},
+        {"x| |=| |0|x|FF|;", "WSOSNWWO"},
         {"3|.|14", "NON"},
         {"a|-|>|b", "WOOW"},
         {"+|+|+", "OOO"},
         {"\"|a| |b|\"", "OWSWO"},
         {"\xC3\xA9t\xC3\xA9", "W"},
         {"na\xC3\xAFve| |caf\xC3\xA9", "WSW"},
-        {"\xE4\xB8\xAD\xE6\x96\x87" "1", "W"},
-        {"1|\xE4\xB8\xAD", "NW"},
-        {"\x80\xFF\xC0", "W"},
+        {"\xE4\xB8\xAD|\xE6\x96\x87|1", "LLN"},
+        {"1|\xE4\xB8\xAD|a", "NLW"},
+        {"a\xC3\xA9|\xE4\xB8\xAD|\xC3\xA9", "WLW"},
+        {"\xE2\x80\x9C|hello|\xE2\x80\x9D", "LWL"},
+        {"\xF0\x9F\x98\x80|\xF0\x9F\x98\x81", "LL"},
+        {"\x80\xBF\xC0", "W"},
+        {"\xFF|\xFE\x80\x80\x80\x80|\xC3", "LLW"},
+        {"a\x80|\xE4|b", "WLW"},
         {"a|\r", "WO"},
         {"\x01|\x7F|a", "OOW"},
         {"#|include| |<|a|.|h|>", "OWSOWOWO"},
@@ -104,7 +131,7 @@ static void test_tokens_table() {
         while (offset < line.size && token_count < expected_count) {
             DiffIntralineTokenKind kind = DiffIntralineTokenKind::Other;
             uint32_t end_offset = diff_intraline_token_end(line, offset, &kind);
-            const char kind_letters[] = {'W', 'N', 'S', 'O'};
+            const char kind_letters[] = {'W', 'N', 'S', 'L', 'O'};
             is_as_expected = is_as_expected && end_offset == expected_ends[token_count] &&
                              kind_letters[(uint8_t)kind] == token_case.kinds[token_count];
             offset = end_offset;
@@ -118,7 +145,7 @@ static void test_tokens_table() {
 
 static void test_tokens_against_model() {
     // Few distinct bytes, so that every class meets every other class at every position.
-    const uint8_t alphabet[] = {'a', 'Z', '_', '0', '9', ' ', '\t', '.', '(', 0x80, 0xBF, 0xC3, 0xFF, 0x00, '\r'};
+    const uint8_t alphabet[] = {'a', 'z', 'A', 'Z', '_', '0', '9', ' ', '\t', '.', 0x80, 0xBF, 0xC3, 0xDF, 0xE0, 0xFF, 0x00};
     uint64_t seed = 0x7001;
     uint32_t round_count = memory_is_guarded() ? 2000 : 20000;
     uint64_t mismatch_count = 0;
@@ -308,11 +335,13 @@ static void test_table() {
         {"word grown at its end", "getValue()", "getValue[s]()"},
         {"word changed at its start", "list.[add]Item(x)", "list.[remove]Item(x)"},
         {"word changed in its middle", "set_[top]_margin(4)", "set_[bottom]_margin(4)"},
-        {"word changed in its middle, sharing a letter", "set_[lef]t_margin(4)", "set_[righ]t_margin(4)"},
+        {"part of a name that shares a letter", "set_[left]_margin(4)", "set_[right]_margin(4)"},
         {"one letter of a word", "te[s]t", "te[x]t"},
-        {"word with a digit", "x[1] = y", "x[2] = y"},
+        {"word with a digit", "[x1] = item[1]", "[x2] = item[2]"},
         {"changed number", "x = [100];", "x = [250];"},
-        {"number is not narrowed", "x = [10];", "x = [100];"},
+        {"number grown by a digit", "x = 10;", "x = 10[0];"},
+        {"number with one digit changed", "year = 202[3];", "year = 202[4];"},
+        {"different number of the same size", "size = [16];", "size = [32];"},
         {"number to word", "x = [0];", "x = [zero];"},
         {"inserted argument", "foo(a, b);", "foo(a, [c, ]b);"},
         {"removed argument", "foo(a, [c, ]b);", "foo(a, b);"},
@@ -328,7 +357,8 @@ static void test_table() {
         {"prepended keyword", "int x;", "[const ]int x;"},
         {"text inside a string", "print(\"hello\")", "print(\"hello[ world]\")"},
         {"completely different", "[return 0;]", "[int main() {]"},
-        {"only punctuation in common", "[foo(a);]", "[bar(b);]"},
+        {"only punctuation in common", "[foo]([a]);", "[bar]([b]);"},
+        {"few tokens in common", "[    flush(output);]", "[    while (is_running) {]"},
         {"different single words", "[alpha]", "[omega]"},
         {"whitespace only", "[\t]", "[  ]"},
         {"two-byte letter", "h[\xC3\xA9]llo", "h[\xC3\xA8]llo"},
@@ -338,8 +368,70 @@ static void test_table() {
         {"added combining mark", "cafe au lait", "cafe[\xCC\x81] au lait"},
         {"four-byte character", "ok [\xF0\x9F\x98\x80]", "ok [\xF0\x9F\x98\x81]"},
         {"second regional indicator of a flag", "\xF0\x9F\x87\xA9[\xF0\x9F\x87\xAA]", "\xF0\x9F\x87\xA9[\xF0\x9F\x87\xB0]"},
-        {"stray continuation bytes", "[\x80\x80]a", "[\x80\x80\x80]a"},
-        {"invalid byte in a word", "ab[\xFF]cd", "abcd"},
+        {"stray continuation bytes", "[\x80\x80" "a] b", "[\x80\x80\x80" "a] b"},
+        {"invalid byte between words", "ab[\xFF]cd = 1", "ab[ ]cd = 1"},
+        {"text of three-byte characters", "// [\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E]\xE3\x81\xAE\xE7\xB7\xA8\xE9\x9B\x86",
+         "// [\xE4\xB8\xAD\xE6\x96\x87]\xE3\x81\xAE\xE7\xB7\xA8\xE9\x9B\x86"},
+        {"two characters of four changed", "[\xE4\xBB\x8A]\xE6\x97\xA5\xE3\x81\xAF[\xE5\xA4\xA9\xE6\xB0\x97]",
+         "[\xE6\x98\x8E]\xE6\x97\xA5\xE3\x81\xAF[\xE9\x9B\xA8]"},
+        {"unrelated text of three-byte characters", "[\xE8\xBF\x99\xE6\x98\xAF\xE4\xB8\x80\xE4\xB8\xAA\xE6\xB5\x8B\xE8\xAF\x95]",
+         "[\xE5\xAE\x8C\xE5\x85\xA8\xE4\xB8\x8D\xE5\x90\x8C\xE7\x9A\x84\xE5\x8F\xA5\xE5\xAD\x90]"},
+        {"typographic quotes", "s = \xE2\x80\x9Chello\xE2\x80\x9D", "s = \xE2\x80\x9Chello[ world]\xE2\x80\x9D"},
+
+        // What a person would mark in edits of ordinary code and prose.
+        {"both parts of a name", "return [g]et_item_[count](list);", "return [s]et_item_[size](list);"},
+        {"part of a name", "parse_[line](reader, &line);", "parse_[file](reader, &line);"},
+        {"part of a camel case name", "view->[first]Name = name;", "view->[last]Name = name;"},
+        {"part added to a camel case name", "handler.onClick(event);", "handler.on[Double]Click(event);"},
+        {"part of a constant", "DIFF_INTRALINE_[SIZE]_LIMIT", "DIFF_INTRALINE_[WORK]_LIMIT"},
+        {"both names of an assignment", "self.[width] = [width]", "self.[height] = [height]"},
+        {"name twice", "let user[Name] = getUser[Name]();", "let user[Id] = getUser[Id]();"},
+        {"unrelated names", "[foo]_[bar](x);", "[baz]_[qux](x);"},
+        {"similar words that are not narrowed", "const [result] = fetch(url);", "const [response] = fetch(url);"},
+        {"word that grew", "draw(item);", "draw(item[s]);"},
+        {"abbreviation written out", "[str] = text;", "[string] = text;"},
+        {"name of one letter written out", "for (int [i] = 0; [i] < n; [i]++)", "for (int [index] = 0; [index] < n; [index]++)"},
+        {"name of one letter that ends another name", "float x = [a];", "float x = [data];"},
+        {"words that share only their ends", "items.[add](value);", "items.[append](value);"},
+        {"letters swapped", "// Rec[ie]ve the next message", "// Rec[ei]ve the next message"},
+        {"letter removed", "color = theme.colo[u]r;", "color = theme.color;"},
+        {"short word", "printf(\"[Teh] quick fox\");", "printf(\"[The] quick fox\");"},
+        {"case of a word", "[assert](count > 0);", "[ASSERT](count > 0);"},
+        {"case of a letter", "[f]ooBar", "[F]ooBar"},
+        {"number in a long line of one name", "x = 1000000;", "x = 1000000[0];"},
+        {"digit of a fraction", "scale = 1.[5];", "scale = 1.[25];"},
+        {"digit of a long fraction", "scale = 1.125;", "scale = 1.[0]125;"},
+        {"hexadecimal digit", "mask = 0xFF[0]0;", "mask = 0xFF[F]0;"},
+        {"part of a version", "version = \"1.2.[3]\";", "version = \"1.2.[10]\";"},
+        {"number with a unit", "font-size: [12]px;", "font-size: [14]px;"},
+        {"numbers in a list", "{1, 2, 3, [4], 5, 6, [7], 8},", "{1, 2, 3, [40], 5, 6, [70], 8},"},
+        {"argument in the middle", "draw_text(list, position, color);", "draw_text(list, position, [text, ]color);"},
+        {"argument at the end", "open(path);", "open(path[, flags]);"},
+        {"argument extended", "memcpy(target, source, size);", "memcpy(target[ + offset], source, size);"},
+        {"punctuation in a string", "title = \"Hello world\";", "title = \"Hello[,] world[!]\";"},
+        {"words in a string", "message = \"File not found\";", "message = \"File [could ]not[ be] found\";"},
+        {"part of a path", "path = \"/usr/[local/]bin\";", "path = \"/usr/bin\";"},
+        {"condition extended", "if (count > 0) {", "if (count > 0[ && is_enabled]) {"},
+        {"comparison added", "if (pointer) {", "if (pointer[ != nullptr]) {"},
+        {"comment edited", "x = y; // [old] note", "x = y; // [new] note[ about y]"},
+        {"trailing whitespace", "return value;[   ]", "return value;"},
+        {"operator made longer", "if (a < b) {", "if (a <[=] b) {"},
+        {"both characters of an operator", "x = a [&&] b;", "x = a [||] b;"},
+        {"operator of another size", "p[->]next = q;", "p[.]next = q;"},
+        {"operator moved", "[i]++;", "++[i];"},
+        {"cast added", "size = text.size;", "size = [(uint32_t)]text.size;"},
+        {"call wrapped", "value = compute(x);", "value = [clamp(]compute(x[), 0, 1]);"},
+        {"word narrowed at the end of a longer run", "return getValue();", "return [this.]getValue[s]();"},
+        {"word narrowed at the start of a longer run", "total = count;", "total = count[s.size];"},
+        {"word kept at the end of a longer run", "x = [a.]count;", "x = [b->item_]count;"},
+        {"type of a few letters in a longer run", "for ([int] i = 0; i < n; i++) {", "for ([size_t] i = 0; i < n; i++) {"},
+        {"whitespace and word in one run", "return [ count];", "return [total];"},
+        {"prose", "The quick [brown] fox jump[s] over the lazy dog.", "The quick [red] fox jump[ed] over the lazy dog[s]."},
+        {"words in another order", "[alpha beta gamma delta]", "[delta gamma beta alpha]"},
+        {"two words of two-byte letters", "\xD0\x9F\xD1\x80\xD0\xB8 \xD0\xBC\xD0\xB8\xD1\x80",
+         "\xD0\x9F\xD1\x80\xD0\xB8[,] \xD0\xBC\xD0\xB8\xD1\x80[\xD1\x8B]"},
+        {"unrelated lines", "[    return 0;]", "[int main() {]"},
+        {"unrelated lines that share punctuation", "[#include <stdio.h>]", "[static int counter;]"},
     };
     Arena arena = arena_create(TEST_ARENA_SIZE);
     Arena scratch = arena_create(TEST_ARENA_SIZE);
@@ -803,9 +895,10 @@ static void test_lines_above_size_limit() {
     // At the limit the lines are compared.
     CHECK(intraline_run(at_limit_line, above_limit_line, &arenas.arena, &arenas.scratch, &diff));
     CHECK(diff_is_whole_lines(at_limit_line, above_limit_line, &diff));
-    CHECK(intraline_run(at_limit_line, short_line, &arenas.arena, &arenas.scratch, &diff));
-    ByteRange added = {1, DIFF_INTRALINE_SIZE_LIMIT};
-    CHECK(diff_equals(&diff, &added, 1, nullptr, 0));
+    String below_limit_line = {above_limit.bytes, DIFF_INTRALINE_SIZE_LIMIT - 1};
+    CHECK(intraline_run(at_limit_line, below_limit_line, &arenas.arena, &arenas.scratch, &diff));
+    ByteRange removed = {DIFF_INTRALINE_SIZE_LIMIT - 1, DIFF_INTRALINE_SIZE_LIMIT};
+    CHECK(diff_equals(&diff, &removed, 1, nullptr, 0));
     test_arenas_destroy(&arenas);
 }
 
