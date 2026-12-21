@@ -223,7 +223,11 @@ static GitResult git_pack_directory_list(GitRepository *repository, uint32_t dir
     GitList<String> new_names = {};
     result = GitResult::Ok;
     GitDirectoryEntry entry;
-    while (result == GitResult::Ok && directory.handle != nullptr && git_directory_read_next(&directory, &entry)) {
+    bool has_entry = directory.handle != nullptr;
+    while (result == GitResult::Ok && has_entry) {
+        // After a listing that broke off, the packs known so far stay as well.
+        result = git_directory_read_next(&directory, &entry, &has_entry);
+        if (result != GitResult::Ok || !has_entry) break;
         String extension = string_literal(".idx");
         if (!string_ends_with(entry.name, extension) || entry.name.size == extension.size) continue;
         String name = string_slice(entry.name, 0, entry.name.size - extension.size);

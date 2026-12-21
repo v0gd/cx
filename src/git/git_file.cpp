@@ -247,17 +247,21 @@ GitResult git_directory_open(GitDirectory *directory, const GitPathBuffer *path)
     return GitResult::Ok;
 }
 
-bool git_directory_read_next(GitDirectory *directory, GitDirectoryEntry *entry) {
+GitResult git_directory_read_next(GitDirectory *directory, GitDirectoryEntry *entry, bool *has_entry) {
+    *has_entry = false;
     for (;;) {
+        // readdir() returns null at the end and after an error alike; only errno tells them apart.
+        errno = 0;
         struct dirent *system_entry = readdir((DIR *)directory->handle);
-        if (system_entry == nullptr) return false;
+        if (system_entry == nullptr) return errno == 0 ? GitResult::Ok : GitResult::SystemError;
         String name = {(const uint8_t *)system_entry->d_name, system_entry->d_namlen};
         if (string_equals(name, string_literal(".")) || string_equals(name, string_literal(".."))) continue;
         entry->name = name;
         entry->kind = GitDirectoryEntryKind::Other;
         if (system_entry->d_type == DT_REG) entry->kind = GitDirectoryEntryKind::File;
         if (system_entry->d_type == DT_DIR) entry->kind = GitDirectoryEntryKind::Directory;
-        return true;
+        *has_entry = true;
+        return GitResult::Ok;
     }
 }
 

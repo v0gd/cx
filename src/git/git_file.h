@@ -6,10 +6,13 @@
 #include "base/memory.h"
 #include "git/git_repository.h"
 
-// File access for the readers in src/git; private to the module. Every system call the module makes
-// goes through these functions, which count it, so that a test can state how many a call costs.
-// Descriptors are opened read-only, close-on-exec and non-blocking, so that a pipe or device placed
-// where a file is expected cannot stop the reader.
+// File access for the readers in src/git; private to the module. The system calls made here are
+// counted, so that a test can state how many a call costs. The object reader (repository, refs,
+// packs, objects) makes every system call through these functions. git_changed_files.cpp makes the
+// calls that are relative to a directory descriptor or must not follow a symbolic link itself and
+// counts them in git_system_call_count as well; git_index.cpp and git_ignore.cpp read their files
+// themselves and are not counted. Descriptors are opened read-only, close-on-exec and non-blocking,
+// so that a pipe or device placed where a file is expected cannot stop the reader.
 
 extern std::atomic<uint64_t> git_system_call_count;   // a directory listing counts as its open and its close
 extern std::atomic<uint64_t> git_pread_call_count;    // the part of git_system_call_count that is pread()
@@ -92,8 +95,10 @@ struct GitDirectory {
 };
 
 GitResult git_directory_open(GitDirectory *directory, const GitPathBuffer *path);
-// False at the end of the listing. "." and ".." are not listed.
-bool git_directory_read_next(GitDirectory *directory, GitDirectoryEntry *entry);
+// The next entry, with `*has_entry` set; at the end of the listing Ok without an entry. SystemError
+// when the directory could not be read to its end: the entries read so far are not all it holds.
+// "." and ".." are not listed.
+GitResult git_directory_read_next(GitDirectory *directory, GitDirectoryEntry *entry, bool *has_entry);
 void git_directory_close(GitDirectory *directory);
 
 // The value of an environment variable; empty when it is not set.

@@ -237,7 +237,8 @@ constexpr uint32_t GIT_REF_LIMIT = 100000;
 // A ref that cannot be read or does not lead to a commit is left out. Stops at GIT_REF_LIMIT refs
 // with LimitExceeded and a partial list; so it ends when refs/ holds more directory entries than it
 // looks at or the repository's scratch cannot hold their names. Every ref of a partial list leads
-// to the commit it leads to now. Reads every ref and peels every tag: for the base picker, not for
+// to the commit it leads to now. SystemError, and no list, when the listing of a directory below
+// refs/ broke off with an error. Reads every ref and peels every tag: for the base picker, not for
 // noticing changes. Worst case: packed-refs is read again (at most GIT_PACKED_REFS_SIZE_LIMIT), at
 // most 4 * GIT_REF_LIMIT directory entries below refs/ are looked at, and for every ref its file
 // and its object are read. Cancellation is checked before every directory entry and every ref;

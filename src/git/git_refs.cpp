@@ -417,13 +417,15 @@ GitResult git_head_read(GitRepository *repository, Arena *arena, GitHead *head) 
 
 // Collects the names of the ref files below `root_name` ("refs/heads") into `names`, in no order.
 // Directories are listed one after the other, a directory found in one waiting in `pending_names`.
-// False when `*scanned_entry_count` reached `scanned_entry_limit`, scratch is full or `control` asks
-// to stop: the names are incomplete then.
-static bool git_refs_collect_files(const GitRepository *repository, String root_name, Arena *scratch, GitList<String> *names,
-                                   uint64_t *scanned_entry_count, uint64_t scanned_entry_limit, const JobControl *control) {
+// LimitExceeded when `*scanned_entry_count` reached `scanned_entry_limit`, scratch is full or
+// `control` asks to stop, SystemError when the listing of a directory broke off: the names are
+// incomplete then.
+static GitResult git_refs_collect_files(const GitRepository *repository, String root_name, Arena *scratch,
+                                        GitList<String> *names, uint64_t *scanned_entry_count, uint64_t scanned_entry_limit,
+                                        const JobControl *control) {
     GitList<String> pending_names = {};
     String *root = git_list_append(&pending_names, scratch);
-    if (root == nullptr) return false;
+    if (root == nullptr) return GitResult::LimitExceeded;
     *root = root_name;
     while (pending_names.count > 0) {
         pending_names.count -= 1;
@@ -434,8 +436,12 @@ static bool git_refs_collect_files(const GitRepository *repository, String root_
         GitDirectory directory;
         if (git_directory_open(&directory, &path) != GitResult::Ok) continue;
         bool is_complete = true;
+        bool has_entry = true;
+        GitResult read_result = GitResult::Ok;
         GitDirectoryEntry entry;
-        while (is_complete && git_directory_read_next(&directory, &entry)) {
+        while (is_complete) {
+            read_result = git_directory_read_next(&directory, &entry, &has_entry);
+            if (read_result != GitResult::Ok || !has_entry) break;
             if (*scanned_entry_count == scanned_entry_limit || job_control_is_cancel_requested(control)) {
                 is_complete = false;
                 break;
@@ -475,9 +481,10 @@ static bool git_refs_collect_files(const GitRepository *repository, String root_
             *added = name;
         }
         git_directory_close(&directory);
-        if (!is_complete) return false;
+        if (read_result != GitResult::Ok) return read_result;
+        if (!is_complete) return GitResult::LimitExceeded;
     }
-    return true;
+    return GitResult::Ok;
 }
 
 // One reading of all refs, as git_refs_list describes, from the packed-refs kept at its start.
@@ -497,8 +504,16 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
     uint64_t scanned_entry_count = 0;
     for (uint8_t kind = 0; kind < 3 && !is_limit_exceeded; kind += 1) {
         String prefix = git_ref_kind_prefix((GitRefKind)kind);
-        is_limit_exceeded = !git_refs_collect_files(repository, string_slice(prefix, 0, prefix.size - 1), scratch, &loose_names,
-                                                    &scanned_entry_count, GIT_REF_SCAN_FACTOR * GIT_REF_LIMIT, control);
+        GitResult collect_result =
+            git_refs_collect_files(repository, string_slice(prefix, 0, prefix.size - 1), scratch, &loose_names,
+                                   &scanned_entry_count, GIT_REF_SCAN_FACTOR * GIT_REF_LIMIT, control);
+        if (collect_result == GitResult::SystemError) {
+            git_object_reader_note_scratch_use(&reader);
+            arena_rewind(scratch, scratch_mark);
+            git_object_reader_destroy(&reader);
+            return collect_result;
+        }
+        is_limit_exceeded = collect_result != GitResult::Ok;
     }
     uint32_t *sorted_indices = arena_allocate_array<uint32_t>(scratch, loose_names.count);
     uint32_t *sort_temporary = arena_allocate_array<uint32_t>(scratch, loose_names.count);

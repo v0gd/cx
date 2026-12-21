@@ -167,11 +167,24 @@ struct TrackedChild {
 
 // One entry of a directory on disk.
 struct DiskChild {
-    String name;             // in git's spelling
-    const char *disk_name;   // as the directory lists it
+    String name;                   // in git's spelling
+    const char *disk_name;         // as the directory lists it
     uint64_t inode;
+    uint32_t first_alias_source;   // of a directory, in its frame's child_alias_sources; INVALID_INDEX when none
     DiskKind kind;
-    bool is_claimed;         // it is a tracked child, or a submodule: not untracked
+    bool is_claimed;               // it is a tracked child, or a submodule: not untracked
+};
+
+// The paths that the index and the base hold below a directory under another spelling of its name
+// than the one the walk lists it under (rule 9). They are examined where the walk meets that
+// spelling; where the directory is listed they only keep their files from being taken for untracked.
+struct AliasSource {
+    uint32_t first_index_entry;
+    uint32_t index_entry_count;
+    uint32_t first_base_file;
+    uint32_t base_file_count;
+    uint64_t prefix_size;          // of the directory's path in that spelling, with its '/'
+    uint32_t next_alias_source;    // of the same directory entry; INVALID_INDEX at the end
 };
 
 // A directory the walk is in.
@@ -187,6 +200,11 @@ struct WalkFrame {
     uint32_t base_file_count;
     TrackedChild *tracked_children;
     DiskChild *disk_children;
+    GitList<AliasSource> child_alias_sources;   // of its disk children, chained from first_alias_source
+    AliasSource *alias_sources;                 // its own
+    TrackedChild *other_spellings;              // directories that a filter_path left out and that may be its child
+    uint32_t alias_source_count;
+    uint32_t other_spelling_count;
     uint32_t tracked_child_count;
     uint32_t disk_child_count;
     uint32_t next_tracked_child;
@@ -507,17 +525,33 @@ static String filter_path_split(String filter_path, String *rest) {
     return string_slice(filter_path, 0, end_offset);
 }
 
-static bool walk_build_tracked_children(Walk *walk, WalkFrame *frame) {
+static bool name_is_ascii(String name) {
+    for (uint64_t offset = 0; offset < name.size; offset += 1) {
+        if (name.data[offset] >= 0x80) return false;
+    }
+    return true;
+}
+
+// Whether a file system that ignores case and composition may take the two names for one: lstat()
+// has the last word. How it folds letters beyond ASCII is not known here.
+static bool names_can_be_one(String a, String b) {
+    if (!name_is_ascii(a) && !name_is_ascii(b)) return true;
+    return string_equals_ignoring_ascii_case(a, b);
+}
+
+// Appends the children of a directory whose path has `prefix_size` bytes with its '/': the names
+// that `source`, the index entries and base files below it, continue with. With a `filter_name`,
+// only the child of that name; the directories that may be that child in another spelling go to
+// `other_spellings`.
+static bool walk_build_children(Walk *walk, const AliasSource *source, String filter_name, GitList<TrackedChild> *children,
+                                GitList<TrackedChild> *other_spellings) {
     const GitIndexEntry *entries = walk->index.entries;
     const GitTreeFile *base_files = walk->request->base_files;
-    uint32_t index_entry = frame->first_index_entry;
-    uint32_t index_end = index_entry + frame->index_entry_count;
-    uint32_t base_file = frame->first_base_file;
-    uint32_t base_end = base_file + frame->base_file_count;
-    uint64_t prefix_size = frame->prefix.size;
-    String filter_rest = {};
-    String filter_name = filter_path_split(frame->filter_path, &filter_rest);
-    GitList<TrackedChild> children = {};
+    uint32_t index_entry = source->first_index_entry;
+    uint32_t index_end = index_entry + source->index_entry_count;
+    uint32_t base_file = source->first_base_file;
+    uint32_t base_end = base_file + source->base_file_count;
+    uint64_t prefix_size = source->prefix_size;
     while (index_entry < index_end || base_file < base_end) {
         if (walk_is_cancelled_after_work(walk)) return false;
         String index_name = {};
@@ -549,17 +583,38 @@ static bool walk_build_tracked_children(Walk *walk, WalkFrame *frame) {
             child.base_file_count = base_file - child.first_base_file;
         }
         if (!tracked_name_is_valid(child.name)) continue;
-        if (frame->filter_path.size > 0 && !string_equals(child.name, filter_name)) continue;
-        TrackedChild *kept = git_list_append(&children, walk_scratch(walk));
+        bool is_filtered_out = filter_name.size > 0 && !string_equals(child.name, filter_name);
+        if (is_filtered_out &&
+            !(child.is_directory && walk->repository->is_case_insensitive && names_can_be_one(child.name, filter_name))) {
+            continue;
+        }
+        TrackedChild *kept = git_list_append(is_filtered_out ? other_spellings : children, walk_scratch(walk));
         if (kept == nullptr) {
             walk->result = GitResult::TooLarge;
             return false;
         }
         *kept = child;
     }
-    ASSERT(children.count <= UINT32_MAX);
+    ASSERT(children->count <= UINT32_MAX);
+    return true;
+}
+
+static bool walk_build_tracked_children(Walk *walk, WalkFrame *frame) {
+    AliasSource source = {};
+    source.first_index_entry = frame->first_index_entry;
+    source.index_entry_count = frame->index_entry_count;
+    source.first_base_file = frame->first_base_file;
+    source.base_file_count = frame->base_file_count;
+    source.prefix_size = frame->prefix.size;
+    String filter_rest = {};
+    String filter_name = filter_path_split(frame->filter_path, &filter_rest);
+    GitList<TrackedChild> children = {};
+    GitList<TrackedChild> other_spellings = {};
+    if (!walk_build_children(walk, &source, filter_name, &children, &other_spellings)) return false;
     frame->tracked_children = children.items;
     frame->tracked_child_count = (uint32_t)children.count;
+    frame->other_spellings = other_spellings.items;
+    frame->other_spelling_count = (uint32_t)other_spellings.count;
     return true;
 }
 
@@ -573,7 +628,8 @@ enum struct DirectoryReadResult : uint8_t {
     Read,
     Absent,       // no directory is at the path
     HoldsGit,     // it holds a ".git" entry and is not the work tree: it is not looked into
-    Failed,       // walk->result says why, or the directory could not be read
+    Unreadable,   // it could not be opened
+    Failed,       // walk->result says why, or the listing broke off with an error
 };
 
 // Lists the directory of `frame` into disk_children, ascending by child_key_compare. On Read
@@ -586,7 +642,7 @@ static DirectoryReadResult walk_read_disk_children(Walk *walk, WalkFrame *frame,
         descriptor =
             openat(walk->work_tree_descriptor, frame->disk_path[0] == 0 ? "." : frame->disk_path, DIRECTORY_OPEN_FLAGS);
     } while (descriptor < 0 && errno == EINTR);
-    if (descriptor < 0) return error_is_missing_path(errno) ? DirectoryReadResult::Absent : DirectoryReadResult::Failed;
+    if (descriptor < 0) return error_is_missing_path(errno) ? DirectoryReadResult::Absent : DirectoryReadResult::Unreadable;
     DIR *opened = fdopendir(descriptor);
     if (opened == nullptr) {
         git_file_close(descriptor);
@@ -612,6 +668,7 @@ static DirectoryReadResult walk_read_disk_children(Walk *walk, WalkFrame *frame,
         }
         DiskChild child = {};
         child.inode = (uint64_t)entry->d_ino;
+        child.first_alias_source = INVALID_INDEX;
         child.kind = DiskKind::Other;
         if (entry->d_type == DT_REG) child.kind = DiskKind::File;
         if (entry->d_type == DT_LNK) child.kind = DiskKind::SymbolicLink;
@@ -729,8 +786,8 @@ static bool tracked_child_is_submodule(const Walk *walk, const TrackedChild *chi
     return false;
 }
 
-// The directory entries nobody claimed, ascending by inode: for finding the entry that lstat() of
-// a tracked name reached under another spelling (rule 9).
+// The directory entries ascending by inode: for finding the entry that lstat() of a tracked name
+// reached under another spelling (rule 9).
 struct InodeTable {
     uint64_t *inodes;
     uint32_t *disk_child_indices;
@@ -751,20 +808,16 @@ static bool walk_build_inode_table(Walk *walk, const WalkFrame *frame, InodeTabl
         return false;
     }
     for (uint32_t child_index = 0; child_index < count; child_index += 1) {
-        if (frame->disk_children[child_index].is_claimed) continue;
-        table->inodes[table->count] = frame->disk_children[child_index].inode;
-        table->disk_child_indices[table->count] = child_index;
-        table->count += 1;
+        table->inodes[child_index] = frame->disk_children[child_index].inode;
+        table->disk_child_indices[child_index] = child_index;
     }
+    table->count = (uint32_t)count;
     sort_pairs_by_key(table->inodes, table->disk_child_indices, table->count, scratch);
     table->is_built = true;
     return true;
 }
 
-// The unclaimed directory entry with this inode that can be the child `name`, or INVALID_INDEX.
-// Among hard links the one whose name differs from `name` only in the case of ASCII letters wins.
-static uint32_t inode_table_find(const InodeTable *table, const WalkFrame *frame, uint64_t inode, String name,
-                                 bool is_directory) {
+static uint32_t inode_table_find_first(const InodeTable *table, uint64_t inode) {
     uint32_t first_pair = 0;
     uint32_t end_pair = table->count;
     while (first_pair < end_pair) {
@@ -775,14 +828,53 @@ static uint32_t inode_table_find(const InodeTable *table, const WalkFrame *frame
             end_pair = middle_pair;
         }
     }
+    return first_pair;
+}
+
+// The unclaimed directory entry with this inode that can be the child `name`, or INVALID_INDEX: one
+// whose name differs from `name` only in the case of ASCII letters, else the first that names_can_be_one allows.
+static uint32_t inode_table_find(const InodeTable *table, const WalkFrame *frame, uint64_t inode, String name,
+                                 bool is_directory) {
     uint32_t found_child_index = INVALID_INDEX;
-    for (uint32_t pair = first_pair; pair < table->count && table->inodes[pair] == inode; pair += 1) {
+    for (uint32_t pair = inode_table_find_first(table, inode); pair < table->count && table->inodes[pair] == inode;
+         pair += 1) {
         const DiskChild *child = &frame->disk_children[table->disk_child_indices[pair]];
         if (child->is_claimed || (child->kind == DiskKind::Directory) != is_directory) continue;
         if (string_equals_ignoring_ascii_case(child->name, name)) return table->disk_child_indices[pair];
-        if (found_child_index == INVALID_INDEX) found_child_index = table->disk_child_indices[pair];
+        if (found_child_index == INVALID_INDEX && names_can_be_one(child->name, name))
+            found_child_index = table->disk_child_indices[pair];
     }
     return found_child_index;
+}
+
+// The directory with this inode, claimed or not, or INVALID_INDEX. A directory has one name.
+static uint32_t inode_table_find_directory(const InodeTable *table, const WalkFrame *frame, uint64_t inode) {
+    for (uint32_t pair = inode_table_find_first(table, inode); pair < table->count && table->inodes[pair] == inode;
+         pair += 1) {
+        if (frame->disk_children[table->disk_child_indices[pair]].kind == DiskKind::Directory)
+            return table->disk_child_indices[pair];
+    }
+    return INVALID_INDEX;
+}
+
+// Notes that the paths of `child`, a directory in a spelling the walk does not list it under, lie
+// below the directory entry `disk_child_index` of `frame`. False with the result set when the scratch is full.
+static bool walk_add_alias_source(Walk *walk, WalkFrame *frame, uint32_t disk_child_index, const TrackedChild *child,
+                                  uint64_t prefix_size) {
+    AliasSource *source = git_list_append(&frame->child_alias_sources, walk_scratch(walk));
+    if (source == nullptr || frame->child_alias_sources.count >= INVALID_INDEX) {
+        walk->result = GitResult::TooLarge;
+        return false;
+    }
+    DiskChild *disk_child = &frame->disk_children[disk_child_index];
+    source->first_index_entry = child->first_index_entry;
+    source->index_entry_count = child->index_entry_count;
+    source->first_base_file = child->first_base_file;
+    source->base_file_count = child->base_file_count;
+    source->prefix_size = prefix_size + child->name.size + 1;
+    source->next_alias_source = disk_child->first_alias_source;
+    disk_child->first_alias_source = (uint32_t)(frame->child_alias_sources.count - 1);
+    return true;
 }
 
 static bool index_entry_has_base_content(const GitIndexEntry *entry, const GitTreeFile *base_file) {
@@ -808,7 +900,15 @@ static bool walk_index_entry_holds_file(const Walk *walk, const GitIndexEntry *e
         entry->changed_nanoseconds != status->changed_nanosecond_part) {
         return false;
     }
-    return status->modified_nanoseconds < walk->index.file_modified_nanoseconds;
+    int64_t index_nanoseconds = walk->index.file_modified_nanoseconds;
+    if (entry->modified_nanoseconds == 0 || status->modified_nanosecond_part == 0) {
+        // Whole seconds were compared: git may have looked at the file earlier in the second of its
+        // modification time, so only a file modified in a second before the index was written is
+        // known not to have changed since.
+        int64_t index_seconds = index_nanoseconds / 1000000000 - (index_nanoseconds % 1000000000 < 0 ? 1 : 0);
+        return status->modified_seconds < index_seconds;
+    }
+    return status->modified_nanoseconds < index_nanoseconds;
 }
 
 static void tracked_child_list(TrackedChild *child, GitChangeKind change_kind) {
@@ -850,7 +950,10 @@ static void walk_examine_file(Walk *walk, const WalkFrame *frame, TrackedChild *
         return;
     }
     if (child->disk_kind != DiskKind::File && child->disk_kind != DiskKind::SymbolicLink) {
-        return tracked_child_list(child, GitChangeKind::Modified);
+        tracked_child_list(child, GitChangeKind::Modified);
+        // lstat() that failed for another reason than a missing path says nothing about the path.
+        child->is_unverified = !has_status && status->kind == DiskKind::Other;
+        return;
     }
 
     if (!has_status && !disk_status_read(directory_descriptor, child->disk_name, status)) {
@@ -900,7 +1003,8 @@ static void walk_examine_file(Walk *walk, const WalkFrame *frame, TrackedChild *
 }
 
 // Finds for every tracked child what the directory holds under its name and examines the files.
-static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t directory_descriptor) {
+static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t directory_descriptor,
+                                          InodeTable *inode_table) {
     uint32_t next_disk_child = 0;
     for (uint32_t child_index = 0; child_index < frame->tracked_child_count; child_index += 1) {
         TrackedChild *child = &frame->tracked_children[child_index];
@@ -921,9 +1025,17 @@ static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t 
         child->disk_name = disk_child->disk_name;
     }
 
+    // A path that rule 5 keeps from being examined is still looked for where the directory holds
+    // entries that could be it under another spelling, so that its file is not taken for untracked.
+    bool has_unclaimed_disk_child = false;
+    for (uint32_t disk_child_index = 0; disk_child_index < frame->disk_child_count && !has_unclaimed_disk_child;
+         disk_child_index += 1) {
+        has_unclaimed_disk_child = !frame->disk_children[disk_child_index].is_claimed;
+    }
+    bool looks_for_every_child = has_unclaimed_disk_child && walk->repository->is_case_insensitive;
+
     String filter_rest = {};
     filter_path_split(frame->filter_path, &filter_rest);
-    InodeTable inode_table = {};
     for (uint32_t child_index = 0; child_index < frame->tracked_child_count && walk->result == GitResult::Ok;
          child_index += 1) {
         if (walk_is_cancelled_after_work(walk)) return;
@@ -938,7 +1050,7 @@ static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t 
                 if (!child->is_directory && tracked_child_is_submodule(walk, child)) {
                     other_child->is_claimed = true;
                 }
-            } else if (walk_tracked_state(walk, frame, child) == TrackedState::Examined) {
+            } else if (looks_for_every_child || walk_tracked_state(walk, frame, child) == TrackedState::Examined) {
                 child->disk_name = string_to_c_string(child->name, walk_scratch(walk));
                 if (child->disk_name == nullptr) {
                     walk->result = GitResult::TooLarge;
@@ -950,14 +1062,21 @@ static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t 
                 bool can_be_child = has_status && (is_directory == child->is_directory ||
                                                    (!child->is_directory && tracked_child_is_submodule(walk, child)));
                 if (can_be_child && walk->repository->is_case_insensitive) {
-                    if (!inode_table.is_built && !walk_build_inode_table(walk, frame, &inode_table)) return;
+                    if (!inode_table->is_built && !walk_build_inode_table(walk, frame, inode_table)) return;
                     uint32_t found_child_index =
-                        inode_table_find(&inode_table, frame, status.inode, child->name, is_directory);
+                        inode_table_find(inode_table, frame, status.inode, child->name, is_directory);
                     if (found_child_index != INVALID_INDEX) {
                         DiskChild *found_child = &frame->disk_children[found_child_index];
                         found_child->is_claimed = true;
                         child->disk_child_index = found_child_index;
                         child->disk_name = found_child->disk_name;
+                    } else if (child->is_directory) {
+                        // Another spelling of the name has the directory entry already.
+                        uint32_t owner_child_index = inode_table_find_directory(inode_table, frame, status.inode);
+                        if (owner_child_index != INVALID_INDEX &&
+                            !walk_add_alias_source(walk, frame, owner_child_index, child, frame->prefix.size)) {
+                            return;
+                        }
                     }
                 }
             }
@@ -968,6 +1087,82 @@ static void walk_examine_tracked_children(Walk *walk, WalkFrame *frame, int32_t 
         }
         if (!child->is_directory) walk_add_progress(walk, (uint64_t)child->index_entry_count + child->base_file_count);
     }
+}
+
+// Finds the directory entries that the alias sources of `frame` track: their files are claimed,
+// and their directories take the paths below them as alias sources of their own.
+static void walk_claim_alias_children(Walk *walk, WalkFrame *frame, int32_t directory_descriptor, InodeTable *inode_table) {
+    for (uint32_t child_index = 0; child_index < frame->other_spelling_count; child_index += 1) {
+        if (walk_is_cancelled_after_work(walk)) return;
+        const TrackedChild *child = &frame->other_spellings[child_index];
+        const char *name = string_to_c_string(child->name, walk_scratch(walk));
+        if (name == nullptr || (!inode_table->is_built && !walk_build_inode_table(walk, frame, inode_table))) {
+            walk->result = GitResult::TooLarge;
+            return;
+        }
+        DiskStatus status = {};
+        if (!disk_status_read(directory_descriptor, name, &status) || status.kind != DiskKind::Directory) continue;
+        uint32_t disk_child_index = inode_table_find_directory(inode_table, frame, status.inode);
+        if (disk_child_index != INVALID_INDEX &&
+            !walk_add_alias_source(walk, frame, disk_child_index, child, frame->prefix.size)) {
+            return;
+        }
+    }
+    for (uint32_t source_index = 0; source_index < frame->alias_source_count; source_index += 1) {
+        const AliasSource *source = &frame->alias_sources[source_index];
+        GitList<TrackedChild> children = {};
+        if (!walk_build_children(walk, source, String{}, &children, nullptr)) return;
+        for (uint64_t child_index = 0; child_index < children.count; child_index += 1) {
+            if (walk_is_cancelled_after_work(walk)) return;
+            const TrackedChild *child = &children.items[child_index];
+            bool is_submodule = !child->is_directory && tracked_child_is_submodule(walk, child);
+            uint32_t disk_child_index = disk_children_find(frame, child->name, child->is_directory);
+            if (disk_child_index == INVALID_INDEX && is_submodule)
+                disk_child_index = disk_children_find(frame, child->name, true);
+            if (disk_child_index == INVALID_INDEX) {
+                const char *name = string_to_c_string(child->name, walk_scratch(walk));
+                if (name == nullptr || (!inode_table->is_built && !walk_build_inode_table(walk, frame, inode_table))) {
+                    walk->result = GitResult::TooLarge;
+                    return;
+                }
+                DiskStatus status = {};
+                if (!disk_status_read(directory_descriptor, name, &status)) continue;
+                bool is_directory = status.kind == DiskKind::Directory;
+                if (is_directory != child->is_directory && !is_submodule) continue;
+                disk_child_index = child->is_directory
+                                       ? inode_table_find_directory(inode_table, frame, status.inode)
+                                       : inode_table_find(inode_table, frame, status.inode, child->name, is_directory);
+                if (disk_child_index == INVALID_INDEX) continue;
+            }
+            if (!child->is_directory) {
+                frame->disk_children[disk_child_index].is_claimed = true;
+            } else if (!walk_add_alias_source(walk, frame, disk_child_index, child, source->prefix_size)) {
+                return;
+            }
+        }
+    }
+}
+
+// Gives the frame that was just pushed for the directory entry `disk_child` of `parent` the alias
+// sources of that entry. False with the result set when the scratch is full.
+static bool walk_take_alias_sources(Walk *walk, WalkFrame *frame, const WalkFrame *parent, const DiskChild *disk_child) {
+    uint32_t count = 0;
+    for (uint32_t source_index = disk_child->first_alias_source; source_index != INVALID_INDEX;
+         source_index = parent->child_alias_sources.items[source_index].next_alias_source) {
+        count += 1;
+    }
+    if (count == 0) return true;
+    frame->alias_sources = arena_allocate_array<AliasSource>(walk_scratch(walk), count);
+    if (frame->alias_sources == nullptr) {
+        walk->result = GitResult::TooLarge;
+        return false;
+    }
+    for (uint32_t source_index = disk_child->first_alias_source; source_index != INVALID_INDEX;
+         source_index = parent->child_alias_sources.items[source_index].next_alias_source) {
+        frame->alias_sources[frame->alias_source_count] = parent->child_alias_sources.items[source_index];
+        frame->alias_source_count += 1;
+    }
+    return true;
 }
 
 static void walk_pop_frame(Walk *walk) {
@@ -1083,11 +1278,16 @@ static void walk_enter_tracked_directory(Walk *walk, WalkFrame *parent, const Tr
     frame->disk_path = walk_join_disk_path(walk, parent->disk_path, child->disk_name);
     // A directory that lstat() reached under a name its parent does not list is listed, with all
     // that is untracked in it, under the name it has there.
-    frame->is_tracked_only = parent->is_tracked_only || child->disk_child_index == INVALID_INDEX ||
-                             git_ignore_is_ignored(&walk->ignore, child->name, true);
+    frame->is_tracked_only = parent->is_tracked_only || child->disk_child_index == INVALID_INDEX;
     if (frame->is_tracked_only) return;
-    git_ignore_enter_directory(&walk->ignore, child->name);
+    // git matches the ignore rules against the name it reads from the directory, which the index
+    // may spell otherwise (decomposed, or in another case).
+    String ignore_name = parent->disk_children[child->disk_child_index].name;
+    frame->is_tracked_only = git_ignore_is_ignored(&walk->ignore, ignore_name, true);
+    if (frame->is_tracked_only) return;
+    git_ignore_enter_directory(&walk->ignore, ignore_name);
     frame->has_entered_ignore = true;
+    walk_take_alias_sources(walk, frame, parent, &parent->disk_children[child->disk_child_index]);
 }
 
 static void walk_enter_untracked_directory(Walk *walk, WalkFrame *parent, const DiskChild *child, String filter_rest) {
@@ -1105,10 +1305,12 @@ static void walk_enter_untracked_directory(Walk *walk, WalkFrame *parent, const 
     prefix[parent->prefix.size + child->name.size] = '/';
     frame->prefix = {prefix, parent->prefix.size + child->name.size + 1};
     frame->filter_path = filter_rest;
-    frame->is_untracked = true;
     git_ignore_enter_directory(&walk->ignore, child->name);
     frame->has_entered_ignore = true;
-    if (walk->untracked_root == nullptr && filter_rest.size == 0) {
+    if (!walk_take_alias_sources(walk, frame, parent, child)) return;
+    // A directory that only another spelling of its name leads to is still a tracked one.
+    frame->is_untracked = frame->alias_source_count == 0;
+    if (frame->is_untracked && walk->untracked_root == nullptr && filter_rest.size == 0) {
         walk->untracked_root = frame;
         walk->untracked_item_mark = walk->items.count;
         walk->untracked_arena_mark = walk->changed_files->arena.used_size;
@@ -1122,9 +1324,11 @@ static void walk_prepare_frame(Walk *walk, WalkFrame *frame) {
     DIR *directory = nullptr;
     if (!frame->is_absent) {
         DirectoryReadResult read_result = walk_read_disk_children(walk, frame, &directory);
-        if (read_result == DirectoryReadResult::Failed) {
-            // An untracked directory that cannot be read holds nothing that could be listed.
-            if (walk->result == GitResult::Ok && !frame->is_untracked) walk->result = GitResult::SystemError;
+        if (read_result == DirectoryReadResult::Failed || read_result == DirectoryReadResult::Unreadable) {
+            // An untracked directory that cannot be opened holds nothing that could be listed. A
+            // listing that broke off is no listing: what it lacks would be taken for removed.
+            bool is_left_out = read_result == DirectoryReadResult::Unreadable && frame->is_untracked;
+            if (walk->result == GitResult::Ok && !is_left_out) walk->result = GitResult::SystemError;
             frame->tracked_child_count = 0;
             return;
         }
@@ -1140,7 +1344,11 @@ static void walk_prepare_frame(Walk *walk, WalkFrame *frame) {
             return;
         }
     }
-    walk_examine_tracked_children(walk, frame, directory != nullptr ? dirfd(directory) : -1);
+    InodeTable inode_table = {};
+    walk_examine_tracked_children(walk, frame, directory != nullptr ? dirfd(directory) : -1, &inode_table);
+    if (directory != nullptr && walk->result == GitResult::Ok) {
+        walk_claim_alias_children(walk, frame, dirfd(directory), &inode_table);
+    }
     if (directory != nullptr) {
         system_call_count_add();
         closedir(directory);
