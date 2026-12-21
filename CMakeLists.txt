@@ -38,12 +38,20 @@ endif()
 
 enable_testing()
 
-# cx_module(<name> [DEPENDS <module>...] [LIBRARIES <library>...])
-# Declares the static library cx_<name> from src/<name>/*.cpp and *.mm, and the test executable
-# test_<name> from tests/test_<name>*.cpp when such files exist. A module without sources is skipped.
+# cx_module(<name> [DEPENDS <module>...] [LIBRARIES <library>...] [NO_GUARDED_TESTS])
+#
+# Declares the static library cx_<name> from src/<name>/*.cpp and *.mm (main.cpp excluded).
+# A module without sources is skipped.
+#
+# Every tests/test_<name>.cpp and tests/test_<name>_<part>.cpp (or .mm) becomes a test executable
+# of the same name with its own main(), registered with ctest twice: as <name>_<part>, and as
+# <name>_<part>_guarded, which runs it with every arena allocation as its own block under Guard
+# Malloc (see base/memory.h). NO_GUARDED_TESTS leaves the second one out, for tests that spend
+# their time inside system frameworks.
 function(cx_module name)
-    cmake_parse_arguments(MODULE "" "" "DEPENDS;LIBRARIES" ${ARGN})
+    cmake_parse_arguments(MODULE "NO_GUARDED_TESTS" "" "DEPENDS;LIBRARIES" ${ARGN})
     file(GLOB sources CONFIGURE_DEPENDS src/${name}/*.cpp src/${name}/*.mm)
+    list(FILTER sources EXCLUDE REGEX "/main\\.cpp$")
     if(NOT sources)
         return()
     endif()
@@ -56,24 +64,52 @@ function(cx_module name)
     endforeach()
     target_link_libraries(cx_${name} PUBLIC ${MODULE_LIBRARIES})
 
-    file(GLOB test_sources CONFIGURE_DEPENDS tests/test_${name}*.cpp tests/test_${name}*.mm)
-    if(test_sources)
-        add_executable(test_${name} ${test_sources} tests/test.cpp)
-        target_include_directories(test_${name} PRIVATE tests)
-        target_link_libraries(test_${name} PRIVATE cx_${name})
-        add_test(NAME ${name} COMMAND test_${name} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-        # The same tests with every arena allocation as its own block under Guard Malloc (see base/memory.h).
-        add_test(NAME ${name}_guarded COMMAND test_${name} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-        set_tests_properties(${name}_guarded PROPERTIES
-            ENVIRONMENT "CX_GUARD_MEMORY=1;DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
-    endif()
+    file(GLOB test_sources CONFIGURE_DEPENDS
+        tests/test_${name}.cpp tests/test_${name}.mm tests/test_${name}_*.cpp tests/test_${name}_*.mm)
+    foreach(test_source ${test_sources})
+        get_filename_component(test_target ${test_source} NAME_WE)
+        string(REGEX REPLACE "^test_" "" test_name ${test_target})
+        add_executable(${test_target} ${test_source} tests/test.cpp)
+        target_include_directories(${test_target} PRIVATE tests)
+        target_link_libraries(${test_target} PRIVATE cx_${name})
+        add_test(NAME ${test_name} COMMAND ${test_target} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+        if(NOT MODULE_NO_GUARDED_TESTS)
+            add_test(NAME ${test_name}_guarded COMMAND ${test_target} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+            set_tests_properties(${test_name}_guarded PROPERTIES
+                TIMEOUT 1800
+                ENVIRONMENT "CX_GUARD_MEMORY=1;DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+        endif()
+    endforeach()
 endfunction()
 
 # Modules in dependency order: a module may include headers only from the modules it DEPENDS on.
 cx_module(base)
 cx_module(text DEPENDS base)
+cx_module(file DEPENDS base text)
 cx_module(syntax DEPENDS base)
 cx_module(diff DEPENDS base)
 cx_module(git DEPENDS base LIBRARIES z)
 cx_module(render DEPENDS base text
-    LIBRARIES "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText")
+    LIBRARIES "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO")
+cx_module(view DEPENDS base text syntax diff)
+cx_module(platform DEPENDS base render NO_GUARDED_TESTS
+    LIBRARIES "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework CoreServices"
+              "-framework ImageIO" "-framework UniformTypeIdentifiers")
+cx_module(app DEPENDS base text file syntax diff git render view platform)
+
+if(EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)
+    add_executable(cx MACOSX_BUNDLE src/app/main.cpp)
+    target_link_libraries(cx PRIVATE cx_app)
+    set_target_properties(cx PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/resources/Info.plist)
+endif()
+
+# Generators for checked-in tables. They are built with everything else so that they keep compiling,
+# and run only on request: cmake --build <dir> --target unicode_tables
+if(EXISTS ${CMAKE_SOURCE_DIR}/tools/generate_unicode_tables.cpp)
+    add_executable(generate_unicode_tables tools/generate_unicode_tables.cpp)
+    target_link_libraries(generate_unicode_tables PRIVATE cx_base icucore)
+    add_custom_target(unicode_tables
+        COMMAND generate_unicode_tables ${CMAKE_SOURCE_DIR}/src/text/unicode_tables.inc
+        COMMENT "Regenerating src/text/unicode_tables.inc from the ICU library of the SDK")
+endif()

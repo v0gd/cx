@@ -1,0 +1,47 @@
+#pragma once
+
+#include "base/base.h"
+
+// The text format shared by the settings file, theme files and the session file: one
+// `key = value` per line.
+//   - Lines end with "\n" or "\r\n".
+//   - Spaces and tabs around the key and around the value are ignored.
+//   - Empty lines and lines whose first character after spaces and tabs is '#' are skipped.
+//   - The value runs to the end of the line and may itself contain '=' and '#'; it may be empty.
+//   - The same key may appear on several lines; what that means is up to the file.
+
+struct KeyValueReader {
+    String text;
+    uint64_t offset;        // where the next line to read starts
+    uint32_t line_number;   // 1-based number of the line read last; 0 before the first read
+};
+
+enum struct KeyValueLine : uint8_t {
+    End,       // no line is left
+    Entry,
+    Invalid,   // a line without '=' or with an empty key
+};
+
+struct KeyValueEntry {
+    String key;             // slices of the reader's text; for Invalid, `key` is the whole trimmed line
+    String value;
+    uint32_t line_number;
+};
+
+// Reads on until a line holds an entry or cannot be understood.
+KeyValueLine key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry);
+
+// What is wrong with one line of a file, in words fit for the status line: "unknown key 'fnot_size'".
+struct KeyValueProblem {
+    uint32_t line_number;
+    String text;
+};
+
+constexpr uint32_t KEY_VALUE_PROBLEM_LIMIT = 16;
+
+// The first problems found while a file was applied; further ones are only counted.
+struct KeyValueProblems {
+    KeyValueProblem items[KEY_VALUE_PROBLEM_LIMIT];
+    uint32_t count;           // of `items`
+    uint32_t dropped_count;
+};

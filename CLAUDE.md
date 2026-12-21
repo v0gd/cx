@@ -26,7 +26,8 @@ from `src`, e.g. `#include "text/document.h"`.
 | Module | Contents | May include |
 |---|---|---|
 | `src/base` | integers, assertions, memory (arena, array, hash index), strings, sorting | — |
-| `src/text` | UTF-8, Unicode clusters, the document (pieces, lines, undo), file loading and saving | base |
+| `src/text` | UTF-8, Unicode clusters, the document (pieces, lines, undo), line hashes, search | base |
+| `src/file` | loading and saving files, directories, user directories | base, text |
 | `src/syntax` | lexers per language, line start states | base |
 | `src/diff` | line diff, line pairing, intraline diff | base |
 | `src/git` | read-only reader of `.git`: refs, objects, index, ignore rules, changed files | base |
@@ -34,7 +35,7 @@ from `src`, e.g. `#include "text/document.h"`.
 | `src/view` | layout (segments, rows, wrap, ghost rows), editor (selections, commands) | base, text, syntax, diff |
 | `src/platform` | window, input, Metal, clipboard, file watching; the only Objective-C++ | base, render |
 | `src/app` | settings, themes, jobs, panels, application state, main loop | everything |
-| `tests` | `test_<module>*.cpp`, one executable per module | |
+| `tests` | `test_<module>_<part>.cpp`, each an executable with its own `main` | |
 | `tools` | generators and fixture scripts | |
 
 ## Code rules
