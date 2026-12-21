@@ -158,15 +158,6 @@ static String access_control_list_text(TestFiles *files, String path) {
     return copy;
 }
 
-static void command_run(TestFiles *files, const char *command, String path) {
-    StringBuilder builder = string_builder_create(PATH_MAX + 256, &files->arena);
-    string_builder_append(&builder, string_from_c_string(command));
-    string_builder_append(&builder, string_literal(" '"));
-    string_builder_append(&builder, path);
-    string_builder_append(&builder, string_literal("'"));
-    CHECK(test_command_run(string_builder_string(&builder), &files->arena, 0, nullptr) == 0);
-}
-
 // The value of an extended attribute; data is null when the file does not have it.
 static String attribute_value(TestFiles *files, String path, const char *name) {
     ssize_t size = getxattr(test_c_string(path), name, nullptr, 0, 0, 0);
@@ -205,15 +196,15 @@ static void test_save_keeps_metadata() {
     // Changing the group takes the bit that lends the identity of the owner away again.
     CHECK(chmod(test_c_string(path), 04751) == 0);
     CHECK(chflags(test_c_string(path), UF_HIDDEN | UF_NODUMP) == 0);
-    command_run(&files, "/bin/chmod +a 'everyone allow read,execute'", path);
-    command_run(&files, "/bin/chmod +a 'everyone deny writeextattr'", path);
+    test_command_run_with_path(&files, "/bin/chmod +a 'everyone allow read,execute'", path);
+    test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny writeextattr'", path);
     const char *attribute_names[] = {"user.comment",       "com.apple.metadata:kMDItemWhereFroms", "com.apple.quarantine",
                                      "com.apple.FinderInfo", "com.apple.TextEncoding",              "cx.never#N",
                                      "cx.content#C",       "cx.large",                             "cx.empty"};
     constexpr uint32_t ATTRIBUTE_COUNT = sizeof(attribute_names) / sizeof(attribute_names[0]);
     uint64_t seed = 0xA77B;
     String attribute_values[ATTRIBUTE_COUNT];
-    command_run(&files, "/bin/chmod -a 'everyone deny writeextattr'", path);
+    test_command_run_with_path(&files, "/bin/chmod -a 'everyone deny writeextattr'", path);
     for (uint32_t index = 0; index < ATTRIBUTE_COUNT; index += 1) {
         uint64_t size = 20 + index;
         if (strcmp(attribute_names[index], "com.apple.FinderInfo") == 0) size = 32;
@@ -297,7 +288,7 @@ static void test_save_keeps_metadata() {
     String plain_path = path_join(plain_directory, string_literal("plain.txt"), &files.arena);
     CHECK(test_file_write(plain_path, old_text));
     CHECK(chmod(test_c_string(plain_path), 0640) == 0);
-    command_run(&files, "/bin/chmod +a 'everyone allow read,file_inherit'", plain_directory);
+    test_command_run_with_path(&files, "/bin/chmod +a 'everyone allow read,file_inherit'", plain_directory);
     CHECK(access_control_list_text(&files, plain_path).size == 0);
     String witness_path = path_join(plain_directory, string_literal("witness.txt"), &files.arena);
     CHECK(test_file_write(witness_path, old_text));
@@ -1143,7 +1134,7 @@ static void test_save_in_place() {
         // A file that may be written to but not removed, which is what replacing it comes to.
         String kept_path = test_path(&files, "not-to-be-removed.txt");
         CHECK(test_file_write(kept_path, old_text));
-        command_run(&files, "/bin/chmod +a 'everyone deny delete'", kept_path);
+        test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny delete'", kept_path);
         FileIdentity kept_identity = test_identity(kept_path);
         CHECK(save_bytes(kept_path, shorter_text, kept_identity, &outcome) == FileResult::NeedsInPlaceRewrite);
         CHECK(test_file_equals(kept_path, old_text) && temporary_file_count(&files, files.directory) == 0);
@@ -1156,7 +1147,7 @@ static void test_save_in_place() {
         CHECK(access_control_list_text(&files, kept_path).size > 0);
         CHECK(control.done_size.load() == 4 * shorter_text.size);
         CHECK(temporary_file_count(&files, files.directory) == 0 && test_directory_entry_count(recovery_directory) == 0);
-        command_run(&files, "/bin/chmod -N", kept_path);
+        test_command_run_with_path(&files, "/bin/chmod -N", kept_path);
     }
 
     test_files_end(&files);

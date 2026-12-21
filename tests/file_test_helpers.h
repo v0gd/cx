@@ -332,6 +332,16 @@ static inline FileSaveRequest test_save_request(String path, const DocumentSnaps
     return request;
 }
 
+// Saves `text` to `path` as UTF-8 with file_save and returns what file_save returned.
+static inline FileResult test_save_text(String path, String text, FileIdentity expected_identity,
+                                   bool should_replace_read_only_file, FileSaveOutcome *outcome) {
+    Piece piece;
+    DocumentSnapshot snapshot = test_snapshot_of_bytes(text, &piece);
+    FileSaveRequest request = test_save_request(path, &snapshot, expected_identity);
+    request.should_replace_read_only_file = should_replace_read_only_file;
+    return file_save(&request, outcome, nullptr);
+}
+
 // What became of a child process that ran a save with a fault that ends the process.
 struct TestChildOutcome {
     bool is_killed;         // ended by SIGKILL, as the fault does it
@@ -533,4 +543,24 @@ static inline bool test_volume_detach(TestFiles *files, TestVolume *volume) {
     test_command_append_quoted(&command, volume->path);
     test_command_run(string_builder_string(&command), &files->arena, 0, nullptr);
     return false;
+}
+
+// The number of descriptors this process has open, of the first 1024: equal before and after a
+// call that closed everything it opened.
+static inline uint32_t test_open_descriptor_count() {
+    uint32_t count = 0;
+    for (int32_t descriptor = 0; descriptor < 1024; descriptor += 1) {
+        if (fcntl(descriptor, F_GETFD) != -1) count += 1;
+    }
+    return count;
+}
+
+// Runs `command` with `path` in single quotes behind it and checks that it succeeded.
+static inline void test_command_run_with_path(TestFiles *files, const char *command, String path) {
+    StringBuilder builder = string_builder_create(PATH_MAX + 256, &files->arena);
+    string_builder_append(&builder, string_from_c_string(command));
+    string_builder_append(&builder, string_literal(" '"));
+    string_builder_append(&builder, path);
+    string_builder_append(&builder, string_literal("'"));
+    CHECK(test_command_run(string_builder_string(&builder), &files->arena, 0, nullptr) == 0);
 }

@@ -1,4 +1,4 @@
-// Review tests of the live document diff. The checker and the sequences here were written from
+// A second check of the live document diff. The checker and the sequences here were written from
 // app/document_diff.h alone: lines are compared as bytes, follow is checked against one
 // diff_hunks_apply_change per change on a plain array, refine against diff_lines on each hunk, and a
 // compute result that is installed late against a twin that had it at once and only followed.

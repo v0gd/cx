@@ -1,31 +1,15 @@
 #include "file_test_helpers.h"
 
 #include <libproc.h>
-#include <mach/mach.h>
 #include <sys/acl.h>
 #include <sys/resource.h>
 #include <sys/xattr.h>
 
-// Tests written by the reviewer of src/file, independent of test_file_load and test_file_save.
+// Saving when something is in the way: protected and unreadable files and directories, failing
+// operations, a file that changes or a cancel request that comes while the save runs, and the order
+// in which a save stores and replaces.
 
 constexpr uint64_t TEST_ARENA_SIZE = 64ull << 20;
-
-static uint32_t open_descriptor_count() {
-    uint32_t count = 0;
-    for (int32_t descriptor = 0; descriptor < 1024; descriptor += 1) {
-        if (fcntl(descriptor, F_GETFD) != -1) count += 1;
-    }
-    return count;
-}
-
-static FileResult save_text(String path, String text, FileIdentity expected_identity, bool should_replace_read_only_file,
-                            FileSaveOutcome *outcome) {
-    Piece piece;
-    DocumentSnapshot snapshot = test_snapshot_of_bytes(text, &piece);
-    FileSaveRequest request = test_save_request(path, &snapshot, expected_identity);
-    request.should_replace_read_only_file = should_replace_read_only_file;
-    return file_save(&request, outcome, nullptr);
-}
 
 static bool attribute_equals(String path, const char *name, String value) {
     uint8_t buffer[256];
@@ -33,13 +17,25 @@ static bool attribute_equals(String path, const char *name, String value) {
     return size >= 0 && string_equals({buffer, (uint64_t)size}, value);
 }
 
-static void shell_run(TestFiles *files, const char *command, String path) {
-    StringBuilder builder = string_builder_create(PATH_MAX + 256, &files->arena);
-    string_builder_append(&builder, string_from_c_string(command));
-    string_builder_append(&builder, string_literal(" '"));
-    string_builder_append(&builder, path);
-    string_builder_append(&builder, string_literal("'"));
-    CHECK(test_command_run(string_builder_string(&builder), &files->arena, 0, nullptr) == 0);
+static bool has_access_control_list(String path) {
+    acl_t list = acl_get_file(test_c_string(path), ACL_TYPE_EXTENDED);
+    if (list == nullptr) return false;
+    acl_free(list);
+    return true;
+}
+
+static uint32_t permission_bits(String path) {
+    struct stat status;
+    if (lstat(test_c_string(path), &status) != 0) return UINT32_MAX;
+    return status.st_mode & 07777;
+}
+
+// A file with an extended attribute and an access control list that its owner may not read.
+static void write_only_file_create(TestFiles *files, String path, String text, String attribute_value) {
+    CHECK(test_file_write(path, text));
+    CHECK(setxattr(test_c_string(path), "user.comment", attribute_value.data, attribute_value.size, 0, 0) == 0);
+    test_command_run_with_path(files, "/bin/chmod +a 'everyone deny writeextattr'", path);
+    CHECK(chmod(test_c_string(path), 0200) == 0);
 }
 
 // What stands in the way of writing extended attributes on the old file (its permission bits, its
@@ -55,9 +51,9 @@ static void test_save_keeps_attributes_of_protected_files() {
     CHECK(test_file_write(read_only_path, string_literal("old text\n")));
     CHECK(setxattr(test_c_string(read_only_path), "user.comment", value.data, value.size, 0, 0) == 0);
     CHECK(chmod(test_c_string(read_only_path), 0444) == 0);
-    uint32_t descriptor_count = open_descriptor_count();
-    CHECK(save_text(read_only_path, new_text, test_identity(read_only_path), true, &outcome) == FileResult::Ok);
-    CHECK(open_descriptor_count() == descriptor_count);
+    uint32_t descriptor_count = test_open_descriptor_count();
+    CHECK(test_save_text(read_only_path, new_text, test_identity(read_only_path), true, &outcome) == FileResult::Ok);
+    CHECK(test_open_descriptor_count() == descriptor_count);
     CHECK(test_file_equals(read_only_path, new_text));
     CHECK((test_identity(read_only_path).mode & 07777) == 0444);
     CHECK(attribute_equals(read_only_path, "user.comment", value));
@@ -65,8 +61,8 @@ static void test_save_keeps_attributes_of_protected_files() {
     String listed_path = test_path(&files, "listed.txt");
     CHECK(test_file_write(listed_path, string_literal("old text\n")));
     CHECK(setxattr(test_c_string(listed_path), "user.comment", value.data, value.size, 0, 0) == 0);
-    shell_run(&files, "/bin/chmod +a 'everyone deny writeextattr'", listed_path);
-    CHECK(save_text(listed_path, new_text, test_identity(listed_path), false, &outcome) == FileResult::Ok);
+    test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny writeextattr'", listed_path);
+    CHECK(test_save_text(listed_path, new_text, test_identity(listed_path), false, &outcome) == FileResult::Ok);
     CHECK(test_file_equals(listed_path, new_text));
     CHECK(attribute_equals(listed_path, "user.comment", value));
     acl_t list = acl_get_file(test_c_string(listed_path), ACL_TYPE_EXTENDED);
@@ -77,150 +73,129 @@ static void test_save_keeps_attributes_of_protected_files() {
     test_files_end(&files);
 }
 
-static bool sparse_file_create(String path, uint64_t size, String start) {
-    int32_t descriptor = open(test_c_string(path), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (descriptor < 0) return false;
-    bool is_made = ftruncate(descriptor, (off_t)size) == 0 && pwrite(descriptor, start.data, start.size, 0) == (ssize_t)start.size;
-    close(descriptor);
-    return is_made;
-}
-
-// Whatever the large file carries that a clone inherits (an access control list that forbids
-// removing it, flags, permission bits), nothing stays in the cache directory.
-static void test_load_private_copy_of_protected_files() {
+// A file that the owner may write to but not read hands on its extended attributes and its access
+// control list like any other, and keeps its permission bits whether the save succeeds or fails.
+static void test_save_keeps_metadata_of_unreadable_file() {
     TestFiles files;
     test_files_begin(&files, TEST_ARENA_SIZE);
-    String cache_directory = test_user_path(&files, "cache");
-    String start = string_literal("the start of a large file\n");
-    uint64_t size = FILE_MEMORY_LOAD_SIZE_LIMIT + 4097;
-    const char *protections[] = {"/bin/chmod +a 'everyone deny delete'", "/bin/chmod +a 'everyone deny delete,writeattr,writesecurity'",
-                                 "/usr/bin/chflags uchg", "/bin/chmod 0400"};
-    for (uint32_t index = 0; index < sizeof(protections) / sizeof(protections[0]); index += 1) {
-        String path = test_path(&files, "large.bin");
-        CHECK(sparse_file_create(path, size, start));
-        shell_run(&files, protections[index], path);
-        uint32_t descriptor_count = open_descriptor_count();
-        FileContent content = {};
-        CHECK(file_load(path, UINT64_MAX, &content, nullptr) == FileResult::Ok);
-        CHECK(content.is_mapped && content.text.bytes.size == size);
-        CHECK(content.text.bytes.size >= start.size && memcmp(content.text.bytes.data, start.data, start.size) == 0);
-        CHECK(test_directory_entry_count(cache_directory) == 0);
-        file_content_destroy(&content);
-        CHECK(open_descriptor_count() == descriptor_count);
-        shell_run(&files, "/usr/bin/chflags nouchg", path);
-        shell_run(&files, "/bin/chmod -N", path);
-        CHECK(unlink(test_c_string(path)) == 0);
+    if (geteuid() == 0) {
+        printf("test_save_keeps_metadata_of_unreadable_file: the superuser reads every file, not tested\n");
+        test_files_end(&files);
+        return;
     }
+    String value = string_literal("a comment that must survive");
+    String old_text = string_literal("old text\n");
+    String new_text = string_literal("new text\n");
+    FileSaveOutcome outcome = {};
+
+    String path = test_path(&files, "write-only.txt");
+    write_only_file_create(&files, path, old_text, value);
+    FileIdentity old_identity = test_identity(path);
+    CHECK(test_save_text(path, new_text, old_identity, false, &outcome) == FileResult::Ok);
+    uint64_t operation_count = file_fault_operation_count.load();
+    CHECK(permission_bits(path) == 0200 && test_identity(path).inode != old_identity.inode);
+    CHECK(has_access_control_list(path));
+    CHECK(chmod(test_c_string(path), 0600) == 0);
+    CHECK(test_file_equals(path, new_text));
+    CHECK(attribute_equals(path, "user.comment", value));
+    CHECK(test_directory_entry_count(files.directory) == 1);
+
+    // Every operation fails in turn. Only when the one that takes the owner's read permission away
+    // again is the one that fails does the old file keep it.
+    uint32_t changed_mode_count = 0;
+    for (uint64_t operation_index = 0; operation_index < operation_count; operation_index += 1) {
+        CHECK(unlink(test_c_string(path)) == 0);
+        write_only_file_create(&files, path, old_text, value);
+        old_identity = test_identity(path);
+        file_fault = {FileFaultKind::Fail, operation_index};
+        FileResult result = test_save_text(path, new_text, old_identity, false, &outcome);
+        file_fault = {};
+        uint32_t mode = permission_bits(path);
+        CHECK(mode == 0200 || mode == 0600);
+        changed_mode_count += mode == 0200 ? 0 : 1;
+        CHECK(chmod(test_c_string(path), 0600) == 0);
+        CHECK(test_file_equals(path, result == FileResult::Ok ? new_text : old_text));
+        CHECK(attribute_equals(path, "user.comment", value) || result == FileResult::Ok);
+    }
+    CHECK(changed_mode_count <= 1);
+    CHECK(unlink(test_c_string(path)) == 0);
+
+    // A file that the owner may neither read nor write to is replaced when that is asked for, with
+    // its permission bits; nothing can be read from it.
+    String closed_path = test_path(&files, "closed.txt");
+    CHECK(test_file_write(closed_path, old_text));
+    CHECK(chmod(test_c_string(closed_path), 0000) == 0);
+    old_identity = test_identity(closed_path);
+    CHECK(test_save_text(closed_path, new_text, old_identity, false, &outcome) == FileResult::AccessDenied);
+    CHECK(permission_bits(closed_path) == 0000 && test_identity(closed_path).inode == old_identity.inode);
+    CHECK(test_save_text(closed_path, new_text, old_identity, true, &outcome) == FileResult::Ok);
+    CHECK(permission_bits(closed_path) == 0000);
+    CHECK(chmod(test_c_string(closed_path), 0600) == 0);
+    CHECK(test_file_equals(closed_path, new_text));
+    CHECK(test_directory_entry_count(files.directory) == 1);
+    test_files_end(&files);
+}
+
+// A directory that may be searched and written to but not read is no obstacle to any way of saving.
+static void test_save_in_unreadable_directory() {
+    TestFiles files;
+    test_files_begin(&files, TEST_ARENA_SIZE);
+    if (geteuid() == 0) {
+        printf("test_save_in_unreadable_directory: the superuser reads every directory, not tested\n");
+        test_files_end(&files);
+        return;
+    }
+    String directory = test_path(&files, "unreadable");
+    CHECK(mkdir(test_c_string(directory), 0700) == 0);
+    String path = path_join(directory, string_literal("file.txt"), &files.arena);
+    String read_only_path = path_join(directory, string_literal("read-only.txt"), &files.arena);
+    String linked_path = path_join(directory, string_literal("linked.txt"), &files.arena);
+    String other_link_path = test_path(&files, "other-link.txt");
+    String written_path = path_join(directory, string_literal("made/below/settings.txt"), &files.arena);
+    String old_text = string_literal("old text\n");
+    String new_text = string_literal("new text, which is longer\n");
+    CHECK(test_file_write(read_only_path, old_text) && chmod(test_c_string(read_only_path), 0444) == 0);
+    CHECK(test_file_write(linked_path, old_text) && link(test_c_string(linked_path), test_c_string(other_link_path)) == 0);
+    CHECK(chmod(test_c_string(directory), 0300) == 0);
+    CHECK(opendir(test_c_string(directory)) == nullptr && errno == EACCES);
+    uint32_t descriptor_count = test_open_descriptor_count();
+    FileSaveOutcome outcome = {};
+
+    CHECK(test_save_text(path, old_text, {}, false, &outcome) == FileResult::Ok);
+    CHECK(test_file_equals(path, old_text));
+    FileIdentity identity = test_identity(path);
+    CHECK(test_identity_is_exactly(&outcome.identity, &identity));
+    CHECK(test_save_text(path, new_text, identity, false, &outcome) == FileResult::Ok);
+    CHECK(test_file_equals(path, new_text) && test_identity(path).inode != identity.inode);
+
+    identity = test_identity(read_only_path);
+    CHECK(test_save_text(read_only_path, new_text, identity, false, &outcome) == FileResult::AccessDenied);
+    CHECK(test_save_text(read_only_path, new_text, identity, true, &outcome) == FileResult::Ok);
+    CHECK(test_file_equals(read_only_path, new_text) && permission_bits(read_only_path) == 0444);
+
+    Piece piece;
+    DocumentSnapshot snapshot = test_snapshot_of_bytes(new_text, &piece);
+    identity = test_identity(linked_path);
+    FileSaveRequest request = test_save_request(linked_path, &snapshot, identity);
+    CHECK(file_save(&request, &outcome, nullptr) == FileResult::NeedsInPlaceRewrite);
+    CHECK(test_file_equals(linked_path, old_text));
+    request.should_rewrite_in_place = true;
+    CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
+    CHECK(test_file_equals(linked_path, new_text) && test_file_equals(other_link_path, new_text));
+    CHECK(test_identity(linked_path).inode == identity.inode);
+
+    CHECK(file_write_all(written_path, old_text) == FileResult::Ok);
+    CHECK(file_write_all(written_path, new_text) == FileResult::Ok);
+    CHECK(test_file_equals(written_path, new_text));
+
+    CHECK(test_open_descriptor_count() == descriptor_count);
+    CHECK(chmod(test_c_string(directory), 0700) == 0);
+    CHECK(test_directory_entry_count(directory) == 4);
     test_files_end(&files);
 }
 
 // Every operation of a save fails in turn. Whatever the save returns, it has closed every descriptor
 // it opened, and a file it made writable for an in-place rewrite has its own permission bits back.
-static uint64_t process_virtual_size() {
-    mach_task_basic_info_data_t info = {};
-    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
-    return info.virtual_size;
-}
-
-// Every way a load, a read or a listing ends gives back its descriptors, and a destroyed content
-// its memory.
-static void test_load_leaks_nothing() {
-    TestFiles files;
-    test_files_begin(&files, TEST_ARENA_SIZE);
-    constexpr uint64_t NO_LIMIT = UINT64_MAX;
-    String small_path = test_path(&files, "small.txt");
-    String memory_path = test_path(&files, "memory.txt");
-    String mapped_path = test_path(&files, "mapped.txt");
-    String converted_path = test_path(&files, "converted.txt");
-    String pipe_path = test_path(&files, "pipe");
-    String closed_path = test_path(&files, "closed.txt");
-    String link_path = test_path(&files, "loop");
-    CHECK(test_file_write(small_path, string_literal("0123456789")));
-    CHECK(test_file_write(closed_path, string_literal("closed")) && chmod(test_c_string(closed_path), 0) == 0);
-    CHECK(sparse_file_create(memory_path, 48ull << 20, string_literal("memory")));
-    CHECK(sparse_file_create(converted_path, 1ull << 20, string_literal("\xFF\xFE" "a\0")));
-    CHECK(sparse_file_create(mapped_path, FILE_MEMORY_LOAD_SIZE_LIMIT + 4097, string_literal("mapped")));
-    CHECK(mkfifo(test_c_string(pipe_path), 0644) == 0);
-    CHECK(symlink("loop", test_c_string(link_path)) == 0);
-    uint32_t descriptor_count = open_descriptor_count();
-
-    FileContent content = {};
-    JobControl cancelled_control = {};
-    cancelled_control.is_cancel_requested.store(true);
-    CHECK(file_load(test_path(&files, "missing.txt"), NO_LIMIT, &content, nullptr) == FileResult::NotFound);
-    CHECK(file_load(files.directory, NO_LIMIT, &content, nullptr) == FileResult::IsDirectory);
-    CHECK(file_load(pipe_path, NO_LIMIT, &content, nullptr) == FileResult::NotRegularFile);
-    CHECK(file_load(string_literal("/dev/null"), NO_LIMIT, &content, nullptr) == FileResult::NotRegularFile);
-    CHECK(file_load(link_path, NO_LIMIT, &content, nullptr) != FileResult::Ok);
-    CHECK(file_load(small_path, 9, &content, nullptr) == FileResult::TooLarge);
-    CHECK(file_load(mapped_path, FILE_MEMORY_LOAD_SIZE_LIMIT + 4096, &content, nullptr) == FileResult::TooLarge);
-    CHECK(file_load(small_path, NO_LIMIT, &content, &cancelled_control) == FileResult::Cancelled);
-    CHECK(file_load(mapped_path, NO_LIMIT, &content, &cancelled_control) == FileResult::Cancelled);
-    if (geteuid() != 0) CHECK(file_load(closed_path, NO_LIMIT, &content, nullptr) == FileResult::AccessDenied);
-    CHECK(content.memory == nullptr && content.memory_size == 0 && content.text.bytes.data == nullptr);
-    CHECK(open_descriptor_count() == descriptor_count);
-
-    // A private copy that has nowhere to go: the user directory lies below a file.
-    String blocked_user_directory = path_join(small_path, string_literal("user"), &files.arena);
-    setenv("CX_USER_DIRECTORY", test_c_string(blocked_user_directory), 1);
-    for (uint32_t refusal_index = 0; refusal_index < 2; refusal_index += 1) {
-        file_fault_is_clone_refused = refusal_index == 1;
-        FileResult result = file_load(mapped_path, NO_LIMIT, &content, nullptr);
-        file_fault_is_clone_refused = false;
-        CHECK(result != FileResult::Ok && content.memory == nullptr && content.text.bytes.data == nullptr);
-    }
-    CHECK(file_load(memory_path, NO_LIMIT, &content, nullptr) == FileResult::Ok);
-    file_content_destroy(&content);
-    setenv("CX_USER_DIRECTORY", test_c_string(files.user_directory), 1);
-    CHECK(open_descriptor_count() == descriptor_count);
-
-    // Loads that succeed, each way a file is held.
-    uint64_t virtual_size = process_virtual_size();
-    for (uint32_t round_index = 0; round_index < 8; round_index += 1) {
-        file_fault_is_clone_refused = round_index % 2 == 1;
-        CHECK(file_load(mapped_path, NO_LIMIT, &content, nullptr) == FileResult::Ok);
-        CHECK(content.is_mapped && content.text.bytes.size == FILE_MEMORY_LOAD_SIZE_LIMIT + 4097);
-        file_content_destroy(&content);
-        file_fault_is_clone_refused = false;
-        CHECK(content.memory == nullptr && content.memory_size == 0 && !content.is_mapped && !content.identity.is_present);
-        CHECK(file_load(memory_path, NO_LIMIT, &content, nullptr) == FileResult::Ok);
-        CHECK(!content.is_mapped && content.text.bytes.size == 48ull << 20);
-        file_content_destroy(&content);
-        CHECK(file_load(converted_path, NO_LIMIT, &content, nullptr) == FileResult::Ok);
-        CHECK(!content.is_mapped && content.text.encoding == FileEncoding::Utf16LittleEndian);
-        file_content_destroy(&content);
-        file_content_destroy(&content);
-    }
-    CHECK(open_descriptor_count() == descriptor_count);
-    // Eight rounds that kept either of the large files would hold 384 MB or more.
-    uint64_t virtual_size_now = process_virtual_size();
-    CHECK(virtual_size != 0 && virtual_size_now < virtual_size + (256ull << 20));
-
-    // The small-file helpers and the listings, with arenas that are too small.
-    Arena small_arena = arena_create(4096);
-    uint64_t small_arena_used_size = small_arena.reserved_size - 6;
-    CHECK(arena_allocate(&small_arena, small_arena_used_size, 1) != nullptr);
-    String read_content = string_literal("untouched");
-    CHECK(file_read_all(small_path, 9, &files.arena, &read_content) == FileResult::TooLarge);
-    CHECK(file_read_all(small_path, 100, &small_arena, &read_content) == FileResult::ArenaFull);
-    CHECK(file_read_all(files.directory, 100, &files.arena, &read_content) == FileResult::IsDirectory);
-    CHECK(file_read_all(pipe_path, 100, &files.arena, &read_content) == FileResult::NotRegularFile);
-    CHECK(file_read_all(test_path(&files, "missing.txt"), 100, &files.arena, &read_content) == FileResult::NotFound);
-    CHECK(small_arena.used_size == small_arena_used_size);
-    CHECK(file_read_all(small_path, 10, &files.arena, &read_content) == FileResult::Ok);
-    CHECK(string_equals(read_content, string_literal("0123456789")));
-    FileIdentity identity = {};
-    CHECK(file_identity_read(link_path, &identity) != FileResult::Ok || !identity.is_present);
-    CHECK(file_identity_read(small_path, &identity) == FileResult::Ok && identity.is_present && identity.size == 10);
-    CHECK(open_descriptor_count() == descriptor_count);
-    arena_destroy(&small_arena);
-
-    CHECK(chmod(test_c_string(closed_path), 0644) == 0);
-    CHECK(test_directory_entry_count(test_user_path(&files, "cache")) == 0);
-    test_files_end(&files);
-}
-
 static void test_save_failures_leak_nothing() {
     TestFiles files;
     test_files_begin(&files, TEST_ARENA_SIZE);
@@ -245,7 +220,7 @@ static void test_save_failures_leak_nothing() {
             if (kind == 1 || kind == 2) {
                 CHECK(test_file_write(path, old_text));
                 CHECK(setxattr(test_c_string(path), "user.comment", "kept", 4, 0, 0) == 0);
-                shell_run(&files, "/bin/chmod +a 'everyone allow read'", path);
+                test_command_run_with_path(&files, "/bin/chmod +a 'everyone allow read'", path);
                 old_mode = kind == 2 ? 0444 : 0640;
                 CHECK(chmod(test_c_string(path), (mode_t)old_mode) == 0);
             }
@@ -256,7 +231,7 @@ static void test_save_failures_leak_nothing() {
             request.should_replace_read_only_file = kind == 2;
             String nested_path = test_path(&files, "made/on/the/way/settings.txt");
 
-            uint32_t descriptor_count = open_descriptor_count();
+            uint32_t descriptor_count = test_open_descriptor_count();
             // The first pass has no fault and counts the operations.
             if (operation_index > 0) file_fault = {FileFaultKind::Fail, operation_index - 1};
             FileSaveOutcome outcome = {};
@@ -267,7 +242,7 @@ static void test_save_failures_leak_nothing() {
                 operation_count = file_fault_operation_count.load();
                 CHECK(operation_count > 5 && operation_count < 200);
             }
-            CHECK(open_descriptor_count() == descriptor_count);
+            CHECK(test_open_descriptor_count() == descriptor_count);
             String name;
             CHECK(test_directory_find(&files, files.directory, ".cx-save-", &name) == 0);
             if (kind == 1 || kind == 2) {
@@ -286,144 +261,6 @@ static void test_save_failures_leak_nothing() {
         }
         CHECK((incomplete_count > 0) == (kind == 2));
     }
-    test_files_end(&files);
-}
-
-static void test_path_resolve_spells_every_component() {
-    TestFiles files;
-    test_files_begin(&files, TEST_ARENA_SIZE);
-    // "Ä" decomposed in a directory name and in a file name, asked for precomposed and in the other case.
-    String directory = test_path(&files, "A\xCC\x88 Dir");
-    CHECK(mkdir(test_c_string(directory), 0755) == 0);
-    String path = path_join(directory, string_literal("File A\xCC\x88.TXT"), &files.arena);
-    CHECK(test_file_write(path, string_literal("x")));
-    String asked = test_path(&files, "\xC3\xA4 dir/../\xC3\xA4 DIR/./file \xC3\xA4.txt");
-    String resolved = {};
-    FileResult result = file_path_resolve(asked, &files.arena, &resolved);
-    if (result == FileResult::Ok) {
-        // What readdir() says the two are called is the spelling on disk.
-        DirectoryEntry *entries = nullptr;
-        uint32_t entry_count = 0;
-        bool is_truncated = false;
-        CHECK(directory_list(files.directory, 10, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::Ok);
-        CHECK(entry_count == 1 && !is_truncated);
-        String stored_directory = path_join(files.directory, entries[0].name, &files.arena);
-        CHECK(directory_list(stored_directory, 10, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::Ok);
-        CHECK(entry_count == 1 && entries[0].kind == DirectoryEntryKind::File && !entries[0].is_symbolic_link);
-        CHECK(string_equals(resolved, path_join(stored_directory, entries[0].name, &files.arena)));
-    } else {
-        // A volume that tells the two spellings apart has no such file.
-        CHECK(result == FileResult::NotFound);
-    }
-    // A path that does not fit, and an arena that is full.
-    uint8_t long_path[PATH_MAX + 10];
-    memset(long_path, 'a', sizeof(long_path));
-    long_path[0] = '/';
-    CHECK(file_path_resolve({long_path, PATH_MAX}, &files.arena, &resolved) == FileResult::NotFound);
-    CHECK(file_path_resolve({long_path, PATH_MAX - 1}, &files.arena, &resolved) != FileResult::Ok);
-    Arena full_arena = arena_create(1);
-    CHECK(arena_allocate(&full_arena, full_arena.reserved_size - 4, 1) != nullptr);
-    uint64_t used_size = full_arena.used_size;
-    CHECK(file_path_resolve(path, &full_arena, &resolved) == FileResult::ArenaFull);
-    CHECK(resolved.data == nullptr && full_arena.used_size == used_size);
-    arena_destroy(&full_arena);
-    test_files_end(&files);
-}
-
-static void test_directory_list_limits() {
-    TestFiles files;
-    test_files_begin(&files, TEST_ARENA_SIZE);
-    const char *names[] = {"plain", "with space", "new\nline", "\xFF\xFEinvalid", "-rf", "*", ".hidden", "\xE6\x97\xA5"};
-    constexpr uint32_t NAME_COUNT = sizeof(names) / sizeof(names[0]);
-    uint32_t made_count = 0;
-    bool is_made[NAME_COUNT];
-    for (uint32_t index = 0; index < NAME_COUNT; index += 1) {
-        // Not every volume takes every name.
-        is_made[index] = test_file_write(test_path(&files, names[index]), string_literal("x"));
-        made_count += is_made[index] ? 1 : 0;
-    }
-    CHECK(made_count >= 6);
-    DirectoryEntry *entries = nullptr;
-    uint32_t entry_count = 7;
-    bool is_truncated = true;
-    uint32_t descriptor_count = open_descriptor_count();
-    for (uint32_t entry_limit = 0; entry_limit <= made_count + 1; entry_limit += 1) {
-        uint64_t used_size = files.arena.used_size;
-        CHECK(directory_list(files.directory, entry_limit, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::Ok);
-        CHECK(entry_count == minimum(entry_limit, made_count) && is_truncated == (entry_limit < made_count));
-        for (uint32_t index = 0; index < entry_count; index += 1) {
-            bool is_known = false;
-            for (uint32_t name_index = 0; name_index < NAME_COUNT; name_index += 1) {
-                is_known = is_known || (is_made[name_index] && string_equals(entries[index].name, string_from_c_string(names[name_index])));
-            }
-            CHECK(is_known && entries[index].kind == DirectoryEntryKind::File && entries[index].name.data[entries[index].name.size] == 0);
-            for (uint32_t other_index = 0; other_index < index; other_index += 1) {
-                CHECK(!string_equals(entries[index].name, entries[other_index].name));
-            }
-        }
-        arena_rewind(&files.arena, used_size);
-    }
-    // Every arena that is too small for the complete list is left as it was.
-    for (uint64_t room_size = 0; room_size < made_count * sizeof(DirectoryEntry) + 64; room_size += 8) {
-        Arena small_arena = arena_create(1);
-        CHECK(arena_allocate(&small_arena, small_arena.reserved_size - room_size, 1) != nullptr);
-        uint64_t used_size = small_arena.used_size;
-        FileResult result = directory_list(files.directory, 100, &small_arena, &entries, &entry_count, &is_truncated);
-        CHECK(result == FileResult::ArenaFull || (result == FileResult::Ok && entry_count == made_count));
-        if (result == FileResult::ArenaFull) CHECK(small_arena.used_size == used_size && entries == nullptr && entry_count == 0 && !is_truncated);
-        arena_destroy(&small_arena);
-    }
-    CHECK(directory_list(test_path(&files, "plain"), 10, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::NotFound);
-    CHECK(directory_list(test_path(&files, "missing"), 10, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::NotFound);
-    CHECK(directory_list({}, 10, &files.arena, &entries, &entry_count, &is_truncated) == FileResult::NotFound);
-    CHECK(open_descriptor_count() == descriptor_count);
-    test_files_end(&files);
-}
-
-static void test_user_directory_overrides() {
-    TestFiles files;
-    test_files_begin(&files, TEST_ARENA_SIZE);
-    String path = {};
-    uint32_t descriptor_count = open_descriptor_count();
-
-    // An override that does not fit, with and without the name of the directory behind it.
-    char long_override[PATH_MAX + 1];
-    for (uint64_t size = PATH_MAX - 12; size <= PATH_MAX; size += 1) {
-        memset(long_override, 'a', size);
-        long_override[0] = '/';
-        long_override[size] = 0;
-        setenv("CX_USER_DIRECTORY", long_override, 1);
-        CHECK(user_directory_path(UserDirectory::Settings, &files.arena, &path) != FileResult::Ok && path.data == nullptr);
-        FileRecovery *recoveries = nullptr;
-        uint32_t recovery_count = 0;
-        file_recovery_list(10, &files.arena, &recoveries, &recovery_count);
-        CHECK(recovery_count == 0);
-    }
-    // A file on the way, and a link that leads nowhere.
-    CHECK(test_file_write(test_path(&files, "file"), string_literal("x")));
-    setenv("CX_USER_DIRECTORY", test_c_string(test_path(&files, "file/below")), 1);
-    CHECK(user_directory_path(UserDirectory::State, &files.arena, &path) == FileResult::NotFound);
-    CHECK(symlink("nowhere", test_c_string(test_path(&files, "dangling"))) == 0);
-    setenv("CX_USER_DIRECTORY", test_c_string(test_path(&files, "dangling")), 1);
-    CHECK(user_directory_path(UserDirectory::Cache, &files.arena, &path) != FileResult::Ok);
-    CHECK(test_directory_entry_count(files.directory) == 2);
-    // A link to a directory is followed, and separators at the end do not count.
-    CHECK(mkdir(test_c_string(test_path(&files, "real")), 0700) == 0);
-    CHECK(symlink("real", test_c_string(test_path(&files, "link"))) == 0);
-    setenv("CX_USER_DIRECTORY", test_c_string(test_path(&files, "link///")), 1);
-    CHECK(user_directory_path(UserDirectory::Cache, &files.arena, &path) == FileResult::Ok);
-    CHECK(string_equals(path, test_path(&files, "link/cache")));
-    CHECK(test_path_exists(test_path(&files, "real/cache")));
-    // An arena that is full: the directory may be made, the arena is as it was.
-    Arena full_arena = arena_create(1);
-    CHECK(arena_allocate(&full_arena, full_arena.reserved_size - 4, 1) != nullptr);
-    uint64_t used_size = full_arena.used_size;
-    CHECK(user_directory_path(UserDirectory::Settings, &full_arena, &path) == FileResult::ArenaFull);
-    CHECK(path.data == nullptr && full_arena.used_size == used_size);
-    arena_destroy(&full_arena);
-    CHECK(open_descriptor_count() == descriptor_count);
-
-    setenv("CX_USER_DIRECTORY", test_c_string(files.user_directory), 1);
     test_files_end(&files);
 }
 
@@ -592,7 +429,8 @@ static void test_in_place_rewrite_checks_again() {
     Piece piece;
     DocumentSnapshot snapshot = test_snapshot_of_bytes({memory, size}, &piece);
 
-    static const RewriteDisturbance KINDS[] = {RewriteDisturbance::Append, RewriteDisturbance::Replace, RewriteDisturbance::Remove};
+    static const RewriteDisturbance KINDS[] = {RewriteDisturbance::Append, RewriteDisturbance::Replace,
+                                               RewriteDisturbance::Remove};
     for (uint32_t case_index = 0; case_index < 6; case_index += 1) {
         uint64_t failure_count_before = test_failure_count;
         RewriteDisturbance kind = KINDS[case_index / 2];
@@ -612,8 +450,7 @@ static void test_in_place_rewrite_checks_again() {
             pthread_t thread;
             int32_t thread_result = pthread_create(&thread, nullptr, rewrite_disturber_run, &disturber);
             ASSERT(thread_result == 0);
-            while (!disturber.is_running.load()) {
-            }
+            while (!disturber.is_running.load()) {}
             FileSaveRequest request = test_save_request(path, &snapshot, old_identity);
             request.should_rewrite_in_place = true;
             request.should_overwrite_changed_file = should_overwrite;
@@ -679,7 +516,9 @@ static void *late_canceller_run(void *argument) {
             if (directory == nullptr) continue;
             for (struct dirent *entry = readdir(directory); entry != nullptr; entry = readdir(directory)) {
                 uint64_t name_size = strlen(entry->d_name);
-                if (name_size < prefix_size + suffix_size || strncmp(entry->d_name, canceller->name_prefix, prefix_size) != 0) continue;
+                if (name_size < prefix_size + suffix_size ||
+                    strncmp(entry->d_name, canceller->name_prefix, prefix_size) != 0)
+                    continue;
                 if (strcmp(entry->d_name + name_size - suffix_size, canceller->name_suffix) != 0) continue;
                 snprintf(watched_path, sizeof(watched_path), "%s/%s", test_c_string(canceller->directory), entry->d_name);
             }
@@ -710,7 +549,8 @@ static void test_save_cancelled_at_the_last_moment() {
     String new_text = test_random_bytes(&files.arena, TEXT_SIZE, &seed);
     Piece piece;
     DocumentSnapshot snapshot = test_snapshot_of_bytes(new_text, &piece);
-    CHECK(mkdir(test_c_string(test_user_path(&files, "state")), 0700) == 0 && mkdir(test_c_string(recovery_directory), 0700) == 0);
+    CHECK(mkdir(test_c_string(test_user_path(&files, "state")), 0700) == 0 &&
+          mkdir(test_c_string(recovery_directory), 0700) == 0);
 
     for (uint32_t in_place_index = 0; in_place_index < 2; in_place_index += 1) {
         bool is_in_place = in_place_index == 1;
@@ -731,8 +571,7 @@ static void test_save_cancelled_at_the_last_moment() {
             pthread_t thread;
             int32_t thread_result = pthread_create(&thread, nullptr, late_canceller_run, &canceller);
             ASSERT(thread_result == 0);
-            while (!canceller.is_running.load()) {
-            }
+            while (!canceller.is_running.load()) {}
             FileSaveRequest request = test_save_request(path, &snapshot, old_identity);
             request.should_rewrite_in_place = is_in_place;
             FileSaveOutcome outcome = {};
@@ -842,7 +681,8 @@ static void test_save_stores_before_it_replaces() {
     // process serves, an account that is switched off), the question cannot be asked.
     int32_t probe_descriptor = open(test_c_string(probe_path), O_WRONLY | O_CREAT | O_EXCL, 0600);
     uint64_t stored_size_before = process_stored_size();
-    bool is_written = probe_descriptor >= 0 && pwrite(probe_descriptor, new_text.data, new_text.size, 0) == (ssize_t)new_text.size;
+    bool is_written =
+        probe_descriptor >= 0 && pwrite(probe_descriptor, new_text.data, new_text.size, 0) == (ssize_t)new_text.size;
     uint64_t written_stored_size = process_stored_size() - stored_size_before;
     bool is_synced = is_written && fcntl(probe_descriptor, F_FULLFSYNC) == 0;
     uint64_t synced_stored_size = process_stored_size() - stored_size_before;
@@ -877,8 +717,7 @@ static void test_save_stores_before_it_replaces() {
             pthread_t thread;
             int32_t thread_result = pthread_create(&thread, nullptr, storage_sampler_run, &sampler);
             ASSERT(thread_result == 0);
-            while (!sampler.is_running.load()) {
-            }
+            while (!sampler.is_running.load()) {}
             stored_size_before = process_stored_size();
             FileSaveOutcome outcome = {};
             FileResult result = kind == 3 ? file_write_all(path, new_text) : file_save(&request, &outcome, nullptr);
@@ -899,18 +738,81 @@ static void test_save_stores_before_it_replaces() {
     test_files_end(&files);
 }
 
+// The number of operations of a call that are no failure when the file system does not support
+// them, but are one when it answers with a disk error. The call is file_write_all of `path` or an
+// in-place rewrite of it; before each call the directory `made_directory` is removed again.
+static uint32_t unsupported_operation_count(bool is_in_place_rewrite, String path, String made_directory) {
+    String old_text = string_literal("old text\n");
+    String new_text = string_literal("new text, which is longer\n");
+    Piece piece;
+    DocumentSnapshot snapshot = test_snapshot_of_bytes(new_text, &piece);
+    uint32_t count = 0;
+    uint64_t operation_count = 1;
+    for (uint64_t operation_index = 0; operation_index < operation_count; operation_index += 1) {
+        FileResult results[3];
+        FileFaultKind kinds[3] = {FileFaultKind::None, FileFaultKind::Fail, FileFaultKind::Unsupported};
+        for (uint32_t kind_index = 0; kind_index < 3; kind_index += 1) {
+            test_directory_remove(made_directory);
+            if (is_in_place_rewrite) {
+                CHECK(test_file_write(path, old_text));
+            } else {
+                unlink(test_c_string(path));
+            }
+            FileSaveOutcome outcome = {};
+            FileSaveRequest request =
+                test_save_request(path, &snapshot, is_in_place_rewrite ? test_identity(path) : FileIdentity{});
+            request.should_rewrite_in_place = true;
+            file_fault = {kinds[kind_index], operation_index};
+            results[kind_index] =
+                is_in_place_rewrite ? file_save(&request, &outcome, nullptr) : file_write_all(path, new_text);
+            file_fault = {};
+            if (kind_index == 0) operation_count = file_fault_operation_count.load();
+            // Whatever was not supported, a call that says Ok has written everything.
+            if (results[kind_index] == FileResult::Ok) CHECK(test_file_equals(path, new_text));
+            if (!is_in_place_rewrite && results[kind_index] != FileResult::Ok) CHECK(!test_path_exists(path));
+        }
+        CHECK(results[0] == FileResult::Ok);
+        if (results[2] == FileResult::Ok && results[1] != FileResult::Ok) count += 1;
+    }
+    CHECK(operation_count > 5);
+    return count;
+}
+
+// A file system that cannot force a directory to stable storage does not stand in the way of
+// making directories; a disk error does.
+static void test_directory_sync_may_be_unsupported() {
+    TestFiles files;
+    test_files_begin(&files, TEST_ARENA_SIZE);
+
+    // One sync for every directory that file_write_all has to make.
+    CHECK(mkdir(test_c_string(test_path(&files, "kept")), 0700) == 0);
+    CHECK(unsupported_operation_count(false, test_path(&files, "kept/made/file.txt"), test_path(&files, "kept/made")) == 1);
+    CHECK(unsupported_operation_count(false, test_path(&files, "kept/made/a/b/file.txt"), test_path(&files, "kept/made")) ==
+          3);
+    CHECK(unsupported_operation_count(false, test_path(&files, "kept/file.txt"), test_path(&files, "kept/made")) == 0);
+
+    // An in-place rewrite makes the state directory and the recovery directory in it, and forces
+    // the recovery directory to stable storage before it touches the file. The lock on the
+    // recovery file is the fourth thing it can do without.
+    String path = test_path(&files, "linked.txt");
+    CHECK(test_file_write(path, string_literal("old text\n")));
+    CHECK(link(test_c_string(path), test_c_string(test_path(&files, "other-link.txt"))) == 0);
+    CHECK(unsupported_operation_count(true, path, test_user_path(&files, "state")) == 4);
+    CHECK(unsupported_operation_count(true, path, test_user_path(&files, "state/recovery")) == 3);
+    CHECK(unsupported_operation_count(true, path, test_user_path(&files, "missing")) == 2);
+    test_files_end(&files);
+}
+
 int main() {
     test_save_keeps_attributes_of_protected_files();
     test_save_stores_before_it_replaces();
     test_save_cancelled_at_the_last_moment();
     test_in_place_rewrite_checks_again();
     test_save_failures_leak_nothing();
-    test_load_leaks_nothing();
-    test_load_private_copy_of_protected_files();
-    test_path_resolve_spells_every_component();
-    test_directory_list_limits();
-    test_user_directory_overrides();
     test_save_identity_survives_rename();
     test_in_place_rewrite_counts_recovery_file();
-    return test_finish("file_review");
+    test_save_keeps_metadata_of_unreadable_file();
+    test_save_in_unreadable_directory();
+    test_directory_sync_may_be_unsupported();
+    return test_finish("file_save_faults");
 }

@@ -8,7 +8,7 @@
 #include "text/unicode.h"
 #include "text/utf8.h"
 
-// Models of the reviewer, written from app/ui.h alone: the pointer and scroll state machine, the
+// Models written from app/ui.h alone: the pointer and scroll state machine, the
 // scrollbar and the text field, each driven with random input beside the real thing.
 
 constexpr float FRAME_WIDTH = 400.0f;
