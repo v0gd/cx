@@ -371,7 +371,48 @@ static void test_sort_strings() {
     arena_destroy(&arena);
 }
 
+static void test_helpers() {
+    Arena arena = arena_create(1 << 20);
+    String directory = test_directory_create(&arena);
+    CHECK(directory.size > 0 && directory.data[0] == '/');
+    String path = path_join(&arena, directory, string_literal("file with space.txt"));
+    String content = string_literal("first\nsecond\n");
+    CHECK(test_file_write(path, content));
+    String read_back = {};
+    test_file_read(path, &arena, &read_back);
+    CHECK(string_equals(read_back, content));
+
+    StringBuilder command = string_builder_create(&arena, 4096);
+    string_builder_append(&command, string_literal("cat '"));
+    string_builder_append(&command, path);
+    string_builder_append(&command, string_literal("' && mkdir '"));
+    string_builder_append(&command, directory);
+    string_builder_append(&command, string_literal("/locked' && touch '"));
+    string_builder_append(&command, directory);
+    string_builder_append(&command, string_literal("/locked/inner' && chmod 000 '"));
+    string_builder_append(&command, directory);
+    string_builder_append(&command, string_literal("/locked'"));
+    String output = {};
+    CHECK(test_command_run(string_builder_string(&command), &arena, 1024, &output) == 0);
+    CHECK(string_equals(output, content));
+    CHECK(test_command_run(string_literal("exit 3"), &arena, 0, nullptr) == 3);
+    // Output beyond the capacity is dropped without blocking the command.
+    CHECK(test_command_run(string_literal("head -c 100000 /dev/zero"), &arena, 10, &output) == 0);
+    CHECK(output.size == 10);
+
+    test_directory_remove(directory);
+    test_file_read(path, &arena, &read_back);
+    CHECK(read_back.data == nullptr);
+    StringBuilder probe = string_builder_create(&arena, 4096);
+    string_builder_append(&probe, string_literal("test ! -e '"));
+    string_builder_append(&probe, directory);
+    string_builder_append_byte(&probe, '\'');
+    CHECK(test_command_run(string_builder_string(&probe), &arena, 0, nullptr) == 0);
+    arena_destroy(&arena);
+}
+
 int32_t main() {
+    test_helpers();
     test_arena();
     test_array();
     test_hash_index();
