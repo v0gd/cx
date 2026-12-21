@@ -75,12 +75,14 @@ constexpr uint32_t GIT_SYMBOLIC_REF_DEPTH_LIMIT = 5;
 
 // One pack: its index file (version 2) and its data file. At most GIT_OPEN_PACK_LIMIT packs of a
 // repository hold open descriptors; the one used longest ago is closed to open another. An open
-// descriptor keeps a pack readable after `git gc` deleted it. An object id is looked up by binary
-// search with pread(), about 16 small reads per pack; packs are tried in the order of their last hit.
+// descriptor keeps a pack readable after `git gc` deleted it. An object id is looked up in the
+// sorted ids of the index file with pread(): one read of a block in most cases, at most
+// 3 + log2(objects of the pack); packs are tried in the order of their last hit.
 //
 // A slot never moves, so that indices into `packs` stay valid. When a listing no longer shows the
 // index file of a pack, the pack is closed and its delta cache entries are dropped before the next
-// lookup, and a later pack reuses the slot.
+// lookup, and a later pack reuses the slot. A pack that a new listing still shows is closed as
+// well, and so is every pack after a read that found damage: another file may have the name by now.
 struct GitPack {
     String name;                // file name without extension, "pack-<hash>"; in the repository arena
     uint32_t object_directory_index;
@@ -161,6 +163,11 @@ struct GitRepository {
 //
 // git_repository_close is called after every open, also a failed one; unsupported_reason is valid
 // until then.
+//
+// Worst case: a few stat() calls per directory above `path`, at most 256 configuration files of at
+// most 16 MB each (LimitExceeded and TooLarge beyond), at most GIT_OBJECT_DIRECTORY_LIMIT alternates
+// files of at most 1024 lines together, and one listing of the pack directory of each object
+// directory (LimitExceeded beyond any of these, and beyond GIT_PACK_LIMIT packs).
 GitResult git_repository_open(GitRepository *repository, String path);
 void git_repository_close(GitRepository *repository);
 
@@ -168,12 +175,13 @@ void git_repository_close(GitRepository *repository);
 // directory or file, resolved, in `arena`. Uses stat() only. NotARepository when there is none, or
 // when `path` lies at or below a git directory. A document shows a diff only when this is the work
 // tree of its project's repository: a file inside a submodule or a nested clone belongs elsewhere.
+// A constant number of calls per directory above `path`.
 GitResult git_work_tree_find(String path, Arena *arena, String *work_tree_path);
 
 // The spelling git uses for a path or name read from disk (directory listing, resolved path, file
 // panel, directory watch): `path` itself when it is ASCII, is not valid UTF-8 or the repository is
 // not precomposing, else its precomposed form in `arena` (iconv from "UTF-8-MAC" to "UTF-8", which
-// is what git does). False when `arena` is full.
+// is what git does). False when `arena` is full. O(size of the path).
 bool git_path_precompose(const GitRepository *repository, String path, Arena *arena, String *precomposed_path);
 
 enum struct GitRefKind : uint8_t {
@@ -197,12 +205,15 @@ constexpr uint32_t GIT_REF_LIMIT = 100000;
 // Every branch and tag that leads to a commit, ascending by kind and then by name, in `arena`.
 // A ref that cannot be read or does not lead to a commit is left out. Stops at GIT_REF_LIMIT refs
 // with LimitExceeded and a valid partial list. Reads every ref and peels every tag: for the base
-// picker, not for noticing changes.
+// picker, not for noticing changes. Worst case: packed-refs is read again (at most
+// GIT_PACKED_REFS_SIZE_LIMIT), at most 4 * GIT_REF_LIMIT directory entries below refs/ are looked
+// at, and for every ref its file and its object are read. It cannot be cancelled.
 GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, uint32_t *ref_count);
 
 // The commit one ref leads to now. Symbolic refs are followed up to GIT_SYMBOLIC_REF_DEPTH_LIMIT
 // links, annotated tags to their commit. A constant number of system calls, plus a search of the
-// kept packed-refs. NotFound when there is no such ref.
+// kept packed-refs, which is read again first when stat() shows that the file was replaced
+// (O(its size) then). NotFound when there is no such ref.
 GitResult git_ref_read(GitRepository *repository, GitRefKind kind, String name, GitObjectId *commit_id);
 
 struct GitHead {
@@ -212,6 +223,7 @@ struct GitHead {
     bool is_unborn;          // HEAD names a branch that has no commit yet
 };
 
+// What HEAD of the work tree names; branch_name is in `arena`. Costs what git_ref_read costs.
 GitResult git_head_read(GitRepository *repository, Arena *arena, GitHead *head);
 
 // A value that changes whenever the index file is replaced: device, inode, size and modification

@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "base/string.h"
+#include "git/git_file.h"
 #include "git/git_objects.h"
 
 constexpr uint64_t INDEX_HEADER_SIZE = 12;
@@ -302,9 +303,12 @@ static GitResult index_parse(GitIndex *index, String file, uint32_t object_id_si
 }
 
 uint64_t git_index_file_fingerprint(uint64_t device, uint64_t inode, uint64_t size, int64_t modified_nanoseconds) {
-    uint64_t values[4] = {device, inode, size, (uint64_t)modified_nanoseconds};
-    uint64_t fingerprint = hash_bytes((const uint8_t *)values, sizeof(values));
-    return fingerprint == 0 ? 1 : fingerprint;
+    GitFileStatus status = {};
+    status.device = device;
+    status.inode = inode;
+    status.size = size;
+    status.modified_nanoseconds = modified_nanoseconds;
+    return git_file_status_fingerprint(&status);
 }
 
 GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_size) {
