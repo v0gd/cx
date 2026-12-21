@@ -25,8 +25,8 @@ struct FileOperations {
     uint64_t count;
 };
 
-// Counts one operation. True when file_fault makes it fail: errno is EIO then and the system call
-// must not be made. Does not return when file_fault ends the process. `operations` may be null
+// Counts one operation. True when file_fault makes it fail: errno is EIO or ENOTSUP then and the
+// system call must not be made. Does not return when file_fault ends the process. `operations` may be null
 // wherever nothing is counted, and so it may in every file_operation_ function.
 bool file_operation_is_failing(FileOperations *operations);
 
@@ -40,6 +40,7 @@ int32_t file_operation_read_status(FileOperations *operations, int32_t descripto
 int32_t file_operation_read_status_at(FileOperations *operations, int32_t directory_descriptor, const char *name,
                                       struct stat *status);
 // Reads until `size` bytes are read or the file ends; returns the number of bytes read, or -1.
+// A read that answers EAGAIN is repeated once file_descriptor_set_blocking has cleared the flag.
 int64_t file_operation_read(FileOperations *operations, int32_t descriptor, uint8_t *bytes, uint64_t size, uint64_t offset);
 // Writes all `size` bytes or returns -1.
 int32_t file_operation_write(FileOperations *operations, int32_t descriptor, const uint8_t *bytes, uint64_t size,
@@ -49,6 +50,9 @@ int32_t file_operation_write(FileOperations *operations, int32_t descriptor, con
 int32_t file_operation_reserve(FileOperations *operations, int32_t descriptor, uint64_t size);
 // F_FULLFSYNC; a second operation, fsync(), where the file system answers ENOTSUP, ENOTTY or EINVAL.
 int32_t file_operation_sync(FileOperations *operations, int32_t descriptor);
+// file_operation_sync of a directory by the rule of file.h: 0 also when the file system does not
+// support it for a directory. Every sync of a directory goes through here.
+int32_t file_operation_sync_directory(FileOperations *operations, int32_t descriptor);
 // `flags` are those of renamex_np; 0 is a plain rename.
 int32_t file_operation_rename(FileOperations *operations, int32_t directory_descriptor, const char *from_name,
                               const char *to_name, uint32_t flags);
@@ -56,15 +60,24 @@ int32_t file_operation_unlink(FileOperations *operations, int32_t directory_desc
 
 // Closing is not an operation: nothing depends on its result. Does nothing for a negative descriptor.
 void file_descriptor_close(int32_t descriptor);
+// Clears O_NONBLOCK, which a file is opened with only so that a pipe or a device cannot stall the
+// open. Every such descriptor comes here once fstat() has shown a regular file: content that is
+// not on the disk yet (a file that a cloud provider downloads on demand) is waited for, where the
+// flag would make a read fail with EAGAIN. The one exception is the descriptor that only takes the
+// lock of a recovery file and is never read. Not an operation. True when the flag was set and is
+// cleared now.
+bool file_descriptor_set_blocking(int32_t descriptor);
 
 // Opens the directory `path` (relative to `directory_descriptor` unless absolute; it is changed and
 // restored while the call runs), making every directory on the way that is missing with `mode` and
 // forcing the parent of each one made to stable storage. Returns the descriptor, or -1 with errno.
+// The descriptor is open for searching (O_SEARCH): names can be looked up below it and it can be
+// forced to stable storage, but its entries cannot be read.
 int32_t file_operation_open_directory(FileOperations *operations, int32_t directory_descriptor, char *path, uint32_t mode);
 
-// Writes the path of a user directory, followed by "/" and `name` unless `name` is empty, with a
-// terminating zero to `path` (PATH_MAX bytes). False when the home directory is unknown or the
-// path does not fit.
+// Writes the path of a user directory as user_directory_path returns it, followed by "/" and `name`
+// unless `name` is empty, with a terminating zero to `path` (PATH_MAX bytes). False when the home
+// directory is unknown, a relative directory cannot be resolved or the path does not fit.
 bool file_user_directory_format(UserDirectory directory, String name, char *path);
 
 // The bytes a snapshot is saved as: the byte order mark, if any, and the text in `encoding`.

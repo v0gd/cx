@@ -179,12 +179,16 @@ struct FileTarget {
     bool has_old_file;
     struct stat old_status;
     int32_t old_descriptor;   // -1 also when the old file exists but cannot be opened for reading
+    // Open for writing only, when the old file cannot be opened for reading but for writing.
+    int32_t old_write_descriptor;
 };
 
 static void file_target_close(FileTarget *target) {
     file_descriptor_close(target->old_descriptor);
+    file_descriptor_close(target->old_write_descriptor);
     file_descriptor_close(target->directory_descriptor);
     target->old_descriptor = -1;
+    target->old_write_descriptor = -1;
     target->directory_descriptor = -1;
 }
 
@@ -195,6 +199,7 @@ static FileResult file_target_open(FileOperations *operations, String path, bool
     *target = {};
     target->directory_descriptor = -1;
     target->old_descriptor = -1;
+    target->old_write_descriptor = -1;
     // The path being followed: `path` first, then the target of each symbolic link in turn.
     char followed_path[PATH_MAX];
     if (!file_path_to_c_string(path, followed_path)) return FileResult::SystemError;
@@ -213,16 +218,17 @@ static FileResult file_target_open(FileOperations *operations, String path, bool
         memcpy(target->name, name.data, name.size + 1);
 
         // A relative path starts at the working directory, a relative link at the directory it is in.
+        // Nothing below reads a directory, and one that may be searched but not read can be saved to.
         int32_t start_descriptor = target->directory_descriptor >= 0 ? target->directory_descriptor : AT_FDCWD;
         int32_t directory_descriptor;
         if (name_offset == 0) {
-            directory_descriptor = file_operation_open(operations, start_descriptor, ".", O_RDONLY | O_DIRECTORY, 0);
+            directory_descriptor = file_operation_open(operations, start_descriptor, ".", O_SEARCH, 0);
         } else {
             followed_path[maximum<uint64_t>(name_offset - 1, 1)] = 0;
             if (should_make_directories && link_count == 0) {
                 directory_descriptor = file_operation_open_directory(operations, start_descriptor, followed_path, 0777);
             } else {
-                directory_descriptor = file_operation_open(operations, start_descriptor, followed_path, O_RDONLY | O_DIRECTORY, 0);
+                directory_descriptor = file_operation_open(operations, start_descriptor, followed_path, O_SEARCH, 0);
             }
         }
         if (directory_descriptor < 0) return file_result_from_errno(errno);
@@ -237,6 +243,7 @@ static FileResult file_target_open(FileOperations *operations, String path, bool
             if (file_operation_read_status(operations, old_descriptor, &target->old_status) != 0) {
                 return file_result_from_errno(errno);
             }
+            if (S_ISREG(target->old_status.st_mode)) file_descriptor_set_blocking(old_descriptor);
             target->has_old_file = true;
             return FileResult::Ok;
         }
@@ -259,6 +266,16 @@ static FileResult file_target_open(FileOperations *operations, String path, bool
         // any other reason is not touched: what step 4 could not read would be lost without a word.
         if (S_ISREG(target->old_status.st_mode) && !error_is_denial(open_error)) return file_result_from_errno(open_error);
         target->has_old_file = true;
+        if (!S_ISREG(target->old_status.st_mode)) return FileResult::Ok;
+        // Step 4 needs a descriptor: permission bits are never changed through a name, which may
+        // lead to another file by then.
+        target->old_write_descriptor =
+            file_operation_open(operations, directory_descriptor, target->name, O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+        if (target->old_write_descriptor >= 0 &&
+            file_operation_read_status(operations, target->old_write_descriptor, &target->old_status) != 0) {
+            return file_result_from_errno(errno);
+        }
+        if (S_ISREG(target->old_status.st_mode)) file_descriptor_set_blocking(target->old_write_descriptor);
         return FileResult::Ok;
     }
     return FileResult::SystemError;
@@ -360,9 +377,20 @@ static void access_control_list_keep(FileOperations *operations, int32_t old_des
 // Step 4. Nothing here can fail the save.
 static void metadata_keep(FileOperations *operations, const FileTarget *target, int32_t temporary_descriptor) {
     const struct stat *old_status = &target->old_status;
+    int32_t old_descriptor = target->old_descriptor;
+    uint32_t old_mode = old_status->st_mode & PERMISSION_BITS;
+    bool has_changed_old_mode = false;
+    if (old_descriptor < 0 && target->old_write_descriptor >= 0) {
+        old_descriptor = target->old_write_descriptor;
+        // Only the owner gets through here, and the old bits come back as soon as the extended
+        // attributes are read.
+        has_changed_old_mode =
+            (old_mode & S_IRUSR) == 0 && file_operation_set_mode(operations, old_descriptor, old_mode | S_IRUSR) == 0;
+    }
     // The permission bits and the access control list of the old file may forbid writing extended
     // attributes, so those come first.
-    if (target->old_descriptor >= 0) attributes_keep(operations, target->old_descriptor, temporary_descriptor);
+    if (old_descriptor >= 0) attributes_keep(operations, old_descriptor, temporary_descriptor);
+    if (has_changed_old_mode) file_operation_set_mode(operations, old_descriptor, old_mode);
     struct stat status;
     bool has_status = file_operation_read_status(operations, temporary_descriptor, &status) == 0;
     bool has_old_owner = has_status && status.st_uid == old_status->st_uid && status.st_gid == old_status->st_gid;
@@ -375,14 +403,14 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
     }
     // The bits that lend the identity of the owner or the group to whoever runs the file are for
     // the old owner and group only.
-    uint32_t mode = old_status->st_mode & PERMISSION_BITS;
+    uint32_t mode = old_mode;
     if (!has_old_owner) mode &= ~(uint32_t)(S_ISUID | S_ISGID);
     file_operation_set_mode(operations, temporary_descriptor, mode);
 
     uint32_t flags = old_status->st_flags & (UF_HIDDEN | UF_NODUMP);
     if (flags != 0) file_operation_set_flags(operations, temporary_descriptor, flags);
     file_operation_set_creation_time(operations, temporary_descriptor, old_status->st_birthtimespec);
-    if (target->old_descriptor >= 0) access_control_list_keep(operations, target->old_descriptor, temporary_descriptor);
+    if (old_descriptor >= 0) access_control_list_keep(operations, old_descriptor, temporary_descriptor);
 }
 
 // Everything one file_save call works with.
@@ -534,7 +562,7 @@ static FileResult save_replace(Save *save, bool *is_refused) {
     save->outcome->identity = file_identity_from_status(&status);
     save->outcome->has_changed_owner =
         target->has_old_file && (status.st_uid != target->old_status.st_uid || status.st_gid != target->old_status.st_gid);
-    file_operation_sync(operations, target->directory_descriptor);
+    file_operation_sync_directory(operations, target->directory_descriptor);
     file_descriptor_close(temporary_descriptor);
     return FileResult::Ok;
 }
@@ -584,6 +612,7 @@ static FileResult save_rewrite_in_place(Save *save) {
     if (result == FileResult::Ok && (status.st_dev != target->old_status.st_dev || status.st_ino != target->old_status.st_ino)) {
         result = FileResult::ChangedOnDisk;
     }
+    if (result == FileResult::Ok) file_descriptor_set_blocking(descriptor);
     uint64_t free_size = 0;
     if (result == FileResult::Ok && file_operation_read_free_size(operations, descriptor, &free_size) != 0) {
         result = file_result_from_errno(errno);
@@ -713,6 +742,7 @@ FileResult file_save(const FileSaveRequest *request, FileSaveOutcome *outcome, J
     save.operations = &operations;
     save.target.directory_descriptor = -1;
     save.target.old_descriptor = -1;
+    save.target.old_write_descriptor = -1;
     *outcome = {};
     FileResult result = save_run(&save);
     file_target_close(&save.target);
@@ -760,7 +790,7 @@ static FileResult write_all_run(FileOperations *operations, String path, String 
         file_descriptor_close(temporary_descriptor);
         return result;
     }
-    file_operation_sync(operations, target->directory_descriptor);
+    file_operation_sync_directory(operations, target->directory_descriptor);
     file_descriptor_close(temporary_descriptor);
     return FileResult::Ok;
 }

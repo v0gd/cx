@@ -135,7 +135,7 @@ FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFi
         result = encoded_text_verify(operations, text, files->content_descriptor, buffer, read_buffer, control, true);
     }
     if (result == FileResult::Ok) result = recovery_path_record_create(operations, files, path);
-    if (result == FileResult::Ok && file_operation_sync(operations, files->directory_descriptor) != 0) {
+    if (result == FileResult::Ok && file_operation_sync_directory(operations, files->directory_descriptor) != 0) {
         result = file_result_from_errno(errno);
     }
     if (result != FileResult::Ok) {
@@ -149,7 +149,7 @@ FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFi
 bool file_recovery_files_remove(FileOperations *operations, FileRecoveryFiles *files) {
     if (file_operation_unlink(operations, files->directory_descriptor, files->content_name) != 0 && errno != ENOENT) return false;
     file_operation_unlink(operations, files->directory_descriptor, files->path_name);
-    file_operation_sync(operations, files->directory_descriptor);
+    file_operation_sync_directory(operations, files->directory_descriptor);
     return true;
 }
 
@@ -189,6 +189,7 @@ static int64_t recovery_path_record_read(int32_t directory_descriptor, uint64_t 
     int64_t record_size = 0;
     if (fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 0 &&
         (uint64_t)status.st_size <= RECOVERY_PATH_RECORD_SIZE_LIMIT) {
+        file_descriptor_set_blocking(descriptor);
         record_size = file_operation_read(nullptr, descriptor, record, (uint64_t)status.st_size, 0);
         if (record_size != status.st_size || memchr(record, 0, (uint64_t)record_size) != nullptr) record_size = 0;
     }
@@ -316,7 +317,7 @@ void file_recovery_discard(String recovery_path) {
     bool is_in_use = content_descriptor < 0 && errno == EAGAIN;
     if (!is_in_use && (unlinkat(directory_descriptor, content_name, 0) == 0 || errno == ENOENT)) {
         unlinkat(directory_descriptor, path_name, 0);
-        file_operation_sync(nullptr, directory_descriptor);
+        file_operation_sync_directory(nullptr, directory_descriptor);
     }
     file_descriptor_close(content_descriptor);
     file_descriptor_close(directory_descriptor);

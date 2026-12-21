@@ -66,7 +66,7 @@ bool file_operation_is_failing(FileOperations *operations) {
         kill(getpid(), SIGKILL);
         _exit(1);
     }
-    errno = EIO;
+    errno = file_fault.kind == FileFaultKind::Unsupported ? ENOTSUP : EIO;
     return true;
 }
 
@@ -98,7 +98,12 @@ int64_t file_operation_read(FileOperations *operations, int32_t descriptor, uint
         uint64_t call_size = minimum(size - read_size, SYSTEM_TRANSFER_SIZE_LIMIT);
         ssize_t result = pread(descriptor, bytes + read_size, call_size, (off_t)(offset + read_size));
         if (result < 0) {
-            if (errno == EINTR) continue;
+            int32_t read_error = errno;
+            if (read_error == EINTR) continue;
+            // Repeated only when the flag was set, so that a descriptor that answers EAGAIN for
+            // another reason does not keep this loop turning.
+            if (read_error == EAGAIN && file_descriptor_set_blocking(descriptor)) continue;
+            errno = read_error;
             return -1;
         }
         if (result == 0) break;
@@ -161,6 +166,11 @@ int32_t file_operation_sync(FileOperations *operations, int32_t descriptor) {
     return result;
 }
 
+int32_t file_operation_sync_directory(FileOperations *operations, int32_t descriptor) {
+    if (file_operation_sync(operations, descriptor) == 0) return 0;
+    return errno == ENOTSUP || errno == EOPNOTSUPP || errno == EINVAL ? 0 : -1;
+}
+
 int32_t file_operation_rename(FileOperations *operations, int32_t directory_descriptor, const char *from_name,
                               const char *to_name, uint32_t flags) {
     if (file_operation_is_failing(operations)) return -1;
@@ -177,21 +187,27 @@ void file_descriptor_close(int32_t descriptor) {
     if (descriptor >= 0) close(descriptor);
 }
 
+bool file_descriptor_set_blocking(int32_t descriptor) {
+    int32_t flags = fcntl(descriptor, F_GETFL);
+    if (flags == -1 || (flags & O_NONBLOCK) == 0) return false;
+    return fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) == 0;
+}
+
 // Forces the directory that holds the last component of `path` to stable storage.
 static int32_t file_operation_sync_parent(FileOperations *operations, int32_t directory_descriptor, char *path) {
     uint64_t separator_offset = string_find_last_byte(string_from_c_string(path), '/');
     int32_t parent_descriptor;
     if (separator_offset == INVALID_OFFSET) {
-        parent_descriptor = file_operation_open(operations, directory_descriptor, ".", O_RDONLY | O_DIRECTORY, 0);
+        parent_descriptor = file_operation_open(operations, directory_descriptor, ".", O_SEARCH, 0);
     } else if (separator_offset == 0) {
-        parent_descriptor = file_operation_open(operations, directory_descriptor, "/", O_RDONLY | O_DIRECTORY, 0);
+        parent_descriptor = file_operation_open(operations, directory_descriptor, "/", O_SEARCH, 0);
     } else {
         path[separator_offset] = 0;
-        parent_descriptor = file_operation_open(operations, directory_descriptor, path, O_RDONLY | O_DIRECTORY, 0);
+        parent_descriptor = file_operation_open(operations, directory_descriptor, path, O_SEARCH, 0);
         path[separator_offset] = '/';
     }
     if (parent_descriptor < 0) return -1;
-    int32_t result = file_operation_sync(operations, parent_descriptor);
+    int32_t result = file_operation_sync_directory(operations, parent_descriptor);
     int32_t error = errno;
     file_descriptor_close(parent_descriptor);
     errno = error;
@@ -214,7 +230,7 @@ static int32_t file_operation_make_directory(FileOperations *operations, int32_t
 }
 
 int32_t file_operation_open_directory(FileOperations *operations, int32_t directory_descriptor, char *path, uint32_t mode) {
-    int32_t descriptor = file_operation_open(operations, directory_descriptor, path, O_RDONLY | O_DIRECTORY, 0);
+    int32_t descriptor = file_operation_open(operations, directory_descriptor, path, O_SEARCH, 0);
     if (descriptor >= 0 || errno != ENOENT) return descriptor;
 
     // The path is cut shorter, one component at a time, until a directory can be made. Then the
@@ -241,10 +257,38 @@ int32_t file_operation_open_directory(FileOperations *operations, int32_t direct
             return -1;
         }
     }
-    return file_operation_open(operations, directory_descriptor, path, O_RDONLY | O_DIRECTORY, 0);
+    return file_operation_open(operations, directory_descriptor, path, O_SEARCH, 0);
 }
 
-// Appends the home directory of the user without a trailing '/'. False when it is unknown.
+// Appends each component of `path` behind a '/', leaving out empty ones and ".".
+static void path_components_append(StringBuilder *builder, String path) {
+    uint64_t offset = 0;
+    while (offset < path.size) {
+        uint64_t end_offset = offset;
+        while (end_offset < path.size && path.data[end_offset] != '/') end_offset += 1;
+        String component = string_slice(path, offset, end_offset);
+        if (component.size > 0 && !string_equals(component, string_literal("."))) {
+            string_builder_append_byte(builder, '/');
+            string_builder_append(builder, component);
+        }
+        offset = end_offset + 1;
+    }
+}
+
+// Appends `directory` as an absolute path with single separators and none at its end, which is
+// nothing at all for the root directory. A relative one is resolved against the working directory.
+// False when that is unknown.
+static bool absolute_directory_append(StringBuilder *builder, String directory) {
+    if (directory.size == 0 || directory.data[0] != '/') {
+        char working_directory[PATH_MAX];
+        if (getcwd(working_directory, sizeof(working_directory)) == nullptr) return false;
+        path_components_append(builder, string_from_c_string(working_directory));
+    }
+    path_components_append(builder, directory);
+    return true;
+}
+
+// Appends the home directory of the user as absolute_directory_append does. False when it is unknown.
 static bool user_home_directory_append(StringBuilder *builder) {
     const char *home = getenv("HOME");
     char record_buffer[4096];
@@ -255,10 +299,7 @@ static bool user_home_directory_append(StringBuilder *builder) {
         home = found->pw_dir;
         if (home == nullptr || home[0] == 0) return false;
     }
-    String home_path = string_from_c_string(home);
-    while (home_path.size > 1 && home_path.data[home_path.size - 1] == '/') home_path.size -= 1;
-    string_builder_append(builder, home_path);
-    return true;
+    return absolute_directory_append(builder, string_from_c_string(home));
 }
 
 bool file_user_directory_format(UserDirectory directory, String name, char *path) {
@@ -284,11 +325,7 @@ bool file_user_directory_format(UserDirectory directory, String name, char *path
     StringBuilder builder = {(uint8_t *)path, 0, PATH_MAX - 1, false};
     const char *override_path = getenv("CX_USER_DIRECTORY");
     if (override_path != nullptr && override_path[0] != 0) {
-        String override_directory = string_from_c_string(override_path);
-        while (override_directory.size > 1 && override_directory.data[override_directory.size - 1] == '/') {
-            override_directory.size -= 1;
-        }
-        string_builder_append(&builder, override_directory);
+        if (!absolute_directory_append(&builder, string_from_c_string(override_path))) return false;
         string_builder_append(&builder, override_name);
     } else {
         if (!user_home_directory_append(&builder)) return false;

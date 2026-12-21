@@ -10,7 +10,13 @@
 //   - A path always holds either the complete old file or the complete new one, never a mixture
 //     and never a truncated file. The one exception is an in-place rewrite (see file_save), which
 //     happens only on request and only after the complete new content is durable in a recovery file.
+// Wherever a directory is forced to stable storage, a file system that does not support that for a
+// directory (the sync answers ENOTSUP, EOPNOTSUPP or EINVAL, as some network and FAT volumes do)
+// has done what it can and the step has succeeded. Any other failure of such a sync, an input or
+// output error above all, is a failure of the step it belongs to.
 // Every function here may block for as long as the file is large, so they are called from jobs.
+// A file whose content is not on the disk yet (one that a cloud provider downloads on demand) is
+// waited for; a pipe or a device is never waited for.
 // The process must not exit while file_save runs.
 
 enum struct FileResult : uint8_t {
@@ -128,6 +134,24 @@ struct FileContent {
 FileResult file_load(String path, uint64_t size_limit, FileContent *content, JobControl *control);
 void file_content_destroy(FileContent *content);
 
+constexpr int64_t FILE_PRIVATE_COPY_LEFTOVER_AGE_SECONDS = 60;
+
+// Removes the private copies that stayed in the user's cache directory because a process died
+// between creating one and unlinking it; such a leftover holds storage once the file it was cloned
+// from changes. The application calls this in a job when it starts.
+//
+// Only a regular file with the name file_load gives a private copy, "load-<16 hexadecimal digits>",
+// is removed, and only when its status last changed more than
+// FILE_PRIVATE_COPY_LEFTOVER_AGE_SECONDS ago (a clone has every other time of the file it was made
+// from): a younger one may belong to an editor that is about to unlink it. Everything else in the
+// directory stays, and a directory that does not exist is not created.
+//
+// Returns Ok, also when there is no cache directory; Cancelled, with some leftovers removed; the
+// failure of opening or reading the directory; or, after it has tried all, the failure of the
+// first leftover that it could not remove. Reads the directory once for every 256 leftovers.
+// `control` may be null.
+FileResult file_private_copy_remove_leftovers(JobControl *control);
+
 struct FileSaveRequest {
     String path;
     const DocumentSnapshot *snapshot;
@@ -149,7 +173,8 @@ struct FileSaveOutcome {
 };
 
 // Writes the snapshot to request->path (symbolic links are followed: the link stays, its target is
-// replaced). UTF-16 is produced only from valid UTF-8 (NotEncodable otherwise); nothing is ever
+// replaced; directories are searched and never read, so none of them has to be readable). UTF-16
+// is produced only from valid UTF-8 (NotEncodable otherwise); nothing is ever
 // substituted. After Ok the content on disk is request->snapshot->state_id, which is the value the
 // application records as saved. At most one file_save per path runs at a time; the caller holds
 // back a second request until the first has returned. `control` may be null.
@@ -177,6 +202,15 @@ struct FileSaveOutcome {
 //      control list (acl_get_fd, acl_set_fd). An attribute or list the file system refuses is
 //      skipped, and so is an extended attribute larger than FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT:
 //      only content can fail a save. The modification time is never copied.
+//      Extended attributes and the access control list are read through a descriptor of the old
+//      file. An old file that the process may open for writing but not for reading has its
+//      owner's read permission added (fchmod on that descriptor, which only its owner may do) while
+//      its extended attributes are read, and gets its own bits back before the save goes on. Its
+//      extended attributes are not kept when that permission cannot be added or does not let them
+//      be read. An old file that the process may open neither for reading nor for writing hands on
+//      neither extended attributes nor its access control list, and the new file keeps the entries
+//      its directory lets it inherit: permission bits are never changed through a name, which
+//      could lead to another file by then.
 //   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
 //      put in place with renamex_np(RENAME_EXCL) on a volume with VOL_CAP_INT_RENAME_EXCL; EEXIST
 //      gives ChangedOnDisk. Otherwise, on a
@@ -244,7 +278,10 @@ struct DirectoryEntry {
 };
 
 // Lists `path` without "." and "..", in no particular order; names are copied into `arena`.
-// Stops after `entry_limit` entries and sets `is_truncated`.
+// Stops after `entry_limit` entries and sets `is_truncated`, which says that the directory has
+// more entries than `entry_limit` and nothing else. The directory is read once, O(entries): what
+// is added to it or removed from it during the call may or may not be listed, and never makes the
+// list truncated. Besides each entry and its name the arena is charged 10 more bytes.
 FileResult directory_list(String path, uint32_t entry_limit, Arena *arena, DirectoryEntry **entries, uint32_t *entry_count,
                           bool *is_truncated);
 
@@ -261,17 +298,24 @@ enum struct UserDirectory : uint8_t {
 // The directory, created with mode 0700 when it is missing, copied into `arena`. When the environment variable
 // CX_USER_DIRECTORY is set, the three are its subdirectories "settings", "state" and "cache"; tests
 // and headless runs set it so that they never touch the user's own.
+// The path is absolute and has single separators and none at its end. A relative CX_USER_DIRECTORY
+// (or home directory) is resolved against the working directory each time a path is made from it
+// (SystemError when that is unknown), and its empty and "." components are left out; ".." and
+// symbolic links stay as they are written.
 FileResult user_directory_path(UserDirectory directory, Arena *arena, String *path);
 
 // Fault injection for tests. The system calls that file_save and file_write_all make on the file
 // system are counted from 0 within each call; the one at `operation_index` either fails as a disk
 // error would (EIO, the call is not made), or ends the process on the spot the way a crash would
-// (SIGKILL before the call is made; a test runs that in a child process and looks at what is left).
+// (SIGKILL before the call is made; a test runs that in a child process and looks at what is left),
+// or fails as something the file system does not support (ENOTSUP, the call is not made, and a
+// sync does not go on to fsync()).
 // A call and its repetitions after a signal or a short transfer are one operation; close() is none.
 enum struct FileFaultKind : uint8_t {
     None,
     Fail,
     Exit,
+    Unsupported,
 };
 struct FileFault {
     FileFaultKind kind;
@@ -283,3 +327,6 @@ extern FileFault file_fault;
 extern std::atomic<uint64_t> file_fault_operation_count;
 // Makes file_load copy where it would clone, so that a test reaches the full copy without a second volume.
 extern bool file_fault_is_clone_refused;
+// How far the clock of file_private_copy_remove_leftovers is ahead, so that a test has old
+// leftovers without waiting.
+extern int64_t file_fault_time_advance_seconds;
