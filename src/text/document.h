@@ -10,9 +10,16 @@
 // full pages are made read-only). The document itself is an ordered list of pieces kept in a B+
 // tree whose nodes carry byte and newline totals.
 //
-// Cost: reading and line lookup are O(log pieces) plus a scan of at most NEWLINE_BLOCK_SIZE bytes,
-// however large the document or its lines are. An edit costs in addition O(inserted.size) for the
-// copy and its newline count, and O(pieces it removes), which move to the undo history.
+// Cost: reading and line lookup are O(log pieces) plus scans that add up to at most
+// 5 * NEWLINE_BLOCK_SIZE bytes per call, however large the document or its lines are. An edit costs
+// in addition O(inserted.size) for the copy and its newline count, and O(pieces it removes), which
+// move to the undo history.
+//
+// Memory: a Document reserves about 4.3 GB of address space (DOCUMENT_ADDED_SIZE_LIMIT for `added`,
+// 270 MB for the tree, the undo history, the change log and the tables at their limits) plus 1/512
+// of the size of `original` for its newline table. Physical memory is committed page by page as it
+// is used: a small document that has been edited costs about 210 KB beside its text, an unedited
+// one about 55 KB.
 //
 // Lines are separated by '\n'. A '\r' directly before a '\n' is part of the line terminator.
 // A document with n '\n' bytes has n + 1 lines; the last line has no terminator and may be empty.
@@ -108,6 +115,14 @@ struct DocumentChange {
     uint64_t inserted_newline_count;
 };
 
+// One distinct `inserted` of the document_apply_edits call that is running, and its copy in `added`.
+struct DocumentInsertedCopy {
+    const uint8_t *data;
+    uint64_t size;
+    uint64_t added_offset;
+    uint64_t newline_count;
+};
+
 struct Document {
     TextStore original;
     TextStore added;
@@ -145,12 +160,16 @@ struct Document {
 
     // The most recent changes, oldest first.
     Array<DocumentChange> changes;
+
+    // Scratch of document_apply_edits, empty between calls: an open-addressing table keyed by the
+    // data pointer and size of `inserted`, which is how edits find the copy they share.
+    Array<DocumentInsertedCopy> inserted_copies;
 };
 
 // `original` must stay valid and unchanged until document_destroy and until no snapshot of the
 // document is read any more. Scans `original` once to index its newlines: O(original.size), about
-// 0.15 s per GB. `control` may be null. Returns false, leaving `document` zero-filled, when the job
-// was cancelled.
+// 0.05 s per GB once the bytes are in memory. `control` may be null; the bytes scanned are added to
+// its done_size. Returns false, leaving `document` zero-filled, when the job was cancelled.
 bool document_create(Document *document, String original, uint64_t first_change_sequence, JobControl *control);
 void document_destroy(Document *document);
 
@@ -180,13 +199,23 @@ uint64_t document_utf8_step_start(const Document *document, uint64_t offset);
 
 // Applies all edits or none. The edits ascend: each starts at or after the end of the range the one
 // before it removes, and all offsets refer to the document before the call. `edit_count` is at most
-// DOCUMENT_EDITS_PER_CALL_LIMIT; at that count a call takes about 40 ms.
+// DOCUMENT_EDITS_PER_CALL_LIMIT; at that count a call takes about 25 ms.
 //
 // Returns false, leaving the document unchanged, when a limit might be exceeded (the check before
-// the first edit assumes two more pieces per edit) or while an undo or redo is unfinished.
+// the first edit assumes two more pieces per edit, one more for an edit that removes one whole
+// piece and none for an edit that removes several, and in the undo history four more pieces per
+// edit than the edit replaces), when the edits do not ascend or reach past the end of the document,
+// or while an undo or redo is unfinished. At DOCUMENT_PIECE_LIMIT an edit that removes two or more
+// whole pieces is therefore still accepted, which is the way back from the limit beside undo.
 // Otherwise appends one DocumentUndoRecord and one DocumentChange per edit and discards the records
 // that could have been redone. The changes are ordered from the last edit to the first, which is
-// the order that keeps every change in the offsets of the document right after it.
+// the order that keeps every change in the offsets of the document right after it. A call without
+// edits changes nothing.
+//
+// A call that forgets undo groups moves what stays of the history to the front: at most half of
+// it, 100 MB (about 10 ms), or, where the undo group of the edits itself is larger than that, at
+// most all of it, 190 MB. This happens at most once per DOCUMENT_UNDO_EDIT_LIMIT / 2 edits or
+// DOCUMENT_UNDO_PIECE_LIMIT / 2 pieces of history.
 //
 // Edits whose `inserted` has the same data pointer and size share one copy in `added`. An
 // insertion whose bytes directly follow, in `added`, the bytes of the piece in front of it extends

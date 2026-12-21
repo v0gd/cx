@@ -22,7 +22,7 @@ uint64_t line_hash(String line_content);
 
 // Appends one hash per line of `text` (text with n '\n' bytes has n + 1 lines): O(text.size).
 // Returns false, with `hashes` holding the lines hashed so far, when `hashes` is full or the job
-// was cancelled.
+// was cancelled. The bytes hashed are added to control->done_size; `control` may be null.
 bool text_hash_lines(String text, Array<uint64_t> *hashes, JobControl *control);
 bool document_snapshot_hash_lines(const DocumentSnapshot *snapshot, Array<uint64_t> *hashes, JobControl *control);
 
