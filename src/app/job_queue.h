@@ -1,0 +1,80 @@
+#pragma once
+
+#include <pthread.h>
+
+#include "base/base.h"
+
+// Hands jobs from the main loop thread to worker threads and their results back. The queue moves
+// job indices only. What a job is (its kind, parameters, results, memory and JobControl) lives in
+// a table of the application that the same indices address; a worker thread is a loop in the
+// application that waits for an index, executes that job and reports it finished:
+//
+//     main loop thread                                 worker thread
+//     index = job_queue_allocate(&queue);              for (;;) {
+//     <describe job `index` in the table>                  index = job_queue_wait(&queue);
+//     job_queue_start(&queue, index, lane);                if (index == INVALID_INDEX) break;
+//     ...                                                  <execute job `index`>
+//     for (;;) {                                           job_queue_finish(&queue, index);
+//         index = job_queue_take_finished(&queue);         <wake the main loop>
+//         if (index == INVALID_INDEX) break;           }
+//         <use the results of job `index`>
+//         job_queue_release(&queue, index);
+//     }
+//
+// The state of a job says which thread may touch its table entry: the main loop thread while it is
+// Preparing or Taken, one worker thread while it is Running, nobody in between. That is the whole
+// synchronization of job data; the queue's own members are guarded by its mutex.
+//
+// Every function is O(JOB_LIMIT) at worst.
+
+constexpr uint32_t JOB_LIMIT = 256;
+constexpr uint32_t JOB_LANE_NONE = UINT32_MAX;
+
+enum struct JobState : uint8_t {
+    Free,
+    Preparing,
+    Queued,
+    Running,
+    Finished,
+    Taken,
+};
+
+struct JobQueue {
+    pthread_mutex_t mutex;
+    pthread_cond_t job_became_runnable;
+    JobState states[JOB_LIMIT];
+    uint32_t lanes[JOB_LIMIT];
+    // Jobs are run in the order they were started and taken in the order they finished.
+    uint64_t start_sequences[JOB_LIMIT];
+    uint64_t finish_sequences[JOB_LIMIT];
+    uint64_t next_sequence;
+    uint32_t waiting_worker_count;
+    bool is_closed;
+};
+
+void job_queue_create(JobQueue *queue);
+// Call after job_queue_close, once every worker thread has ended.
+void job_queue_destroy(JobQueue *queue);
+
+// Main loop thread. A Free job becomes Preparing; INVALID_INDEX when all JOB_LIMIT are in use, in
+// which case the caller tries again in a later frame.
+uint32_t job_queue_allocate(JobQueue *queue);
+// Preparing becomes Queued. Jobs with the same `lane` run one at a time, in the order they were
+// started: a lane stands for something only one thread may use at a time, such as a GitRepository.
+// Jobs with JOB_LANE_NONE run whenever a worker is free.
+void job_queue_start(JobQueue *queue, uint32_t job_index, uint32_t lane);
+// The job that finished first among those not yet taken becomes Taken; INVALID_INDEX when there is none.
+uint32_t job_queue_take_finished(JobQueue *queue);
+// Taken, or Preparing for a job that is not started after all, becomes Free.
+void job_queue_release(JobQueue *queue, uint32_t job_index);
+// Queued and Running jobs.
+uint32_t job_queue_unfinished_count(JobQueue *queue);
+// From now on job_queue_wait returns INVALID_INDEX, also to the workers waiting in it. Jobs that
+// are Queued stay Queued and are never run; Running jobs finish as usual.
+void job_queue_close(JobQueue *queue);
+
+// Worker threads. Blocks until a Queued job may run (no Running job has its lane), makes the
+// earliest such job Running and returns it; INVALID_INDEX once the queue is closed.
+uint32_t job_queue_wait(JobQueue *queue);
+// Running becomes Finished.
+void job_queue_finish(JobQueue *queue, uint32_t job_index);

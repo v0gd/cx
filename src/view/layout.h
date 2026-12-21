@@ -39,10 +39,12 @@ constexpr uint32_t WRAP_CELL_COUNT_MINIMUM = 16;
 
 struct Layout {
     const Document *document;
-    // The file as it is at the base, never edited; null when there is none to compare with.
+    // The file as it is at the base, never edited; null when the file is not in the base or
+    // nothing is compared.
     const Document *base_document;
-    // Every hunk lies inside both documents, and hunks ascend without touching. The caller keeps
-    // this true with diff_hunks_apply_change and passes no hunks when it missed a change.
+    // Every hunk lies inside both documents, and hunks ascend without touching; without a base
+    // document no hunk has base lines. The caller keeps this true with diff_hunks_apply_change and
+    // passes no hunks when it missed a change.
     const DiffHunk *hunks;
     uint32_t hunk_count;
     bool should_show_ghost_rows;
