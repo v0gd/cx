@@ -399,10 +399,6 @@ static uint64_t scaled(uint64_t count) {
     return IS_OPTIMIZED_BUILD ? count : maximum<uint64_t>(count / 4, 1);
 }
 
-static void print_elapsed(const char *test_name, uint64_t start_time) {
-    printf("%-34s %8.2f s\n", test_name, (double)(time_now_nanoseconds() - start_time) / 1e9);
-}
-
 constexpr PieceShape FRAGMENTED_SHAPES[] = {PieceShape::SingleBytes, PieceShape::Small, PieceShape::Mixed,
                                             PieceShape::Islands};
 constexpr PieceShape LARGE_TEXT_SHAPES[] = {PieceShape::One, PieceShape::SingleBytes, PieceShape::Mixed, PieceShape::Islands,
@@ -411,17 +407,14 @@ constexpr TextKind TEXT_KINDS[] = {TextKind::TwoLetters, TextKind::Words, TextKi
                                    TextKind::Periodic};
 
 static void test_random_one_piece() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t seed = 1000;
     for (TextKind kind : TEXT_KINDS) {
         run_random_test(seed++, scaled(400), 40, kind, PieceShape::One, 40, 40);
         run_random_test(seed++, scaled(100), 40, kind, PieceShape::One, 600, 600);
     }
-    print_elapsed("random, one piece", start_time);
 }
 
 static void test_random_many_pieces() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t seed = 2000;
     for (TextKind kind : TEXT_KINDS) {
         for (PieceShape shape : FRAGMENTED_SHAPES) {
@@ -429,19 +422,16 @@ static void test_random_many_pieces() {
             run_random_test(seed++, scaled(40), 40, kind, shape, 2000, 600);
         }
     }
-    print_elapsed("random, many pieces", start_time);
 }
 
 // Texts that take several fills of the buffer, and patterns up to the limit.
 static void test_random_large() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t seed = 3000;
     for (TextKind kind : TEXT_KINDS) {
         for (PieceShape shape : LARGE_TEXT_SHAPES) {
             run_random_test(seed++, scaled(3), IS_OPTIMIZED_BUILD ? 12 : 5, kind, shape, 300000, SEARCH_PATTERN_SIZE_LIMIT);
         }
     }
-    print_elapsed("random, large", start_time);
 }
 
 constexpr PieceShape SMALL_TEXT_SHAPES[] = {PieceShape::One, PieceShape::SingleBytes, PieceShape::Small};
@@ -480,7 +470,6 @@ static void check_every_range(const char *text, const char *pattern) {
 }
 
 static void test_empty_and_refused_input() {
-    uint64_t start_time = time_now_nanoseconds();
     replay_seed = 0;
     replay_round = 0;
     Document zero_document = {};
@@ -526,11 +515,9 @@ static void test_empty_and_refused_input() {
         search_test_fragment(&test, 0, text_size, 3, 3, &random_state);
     }
     search_test_destroy(&test);
-    print_elapsed("empty and refused input", start_time);
 }
 
 static void test_ranges() {
-    uint64_t start_time = time_now_nanoseconds();
     replay_seed = 0;
     replay_round = 0;
     // The pattern is longer than the range: a match only has to start inside it.
@@ -551,11 +538,9 @@ static void test_ranges() {
     check_every_range(text, "\x9F\x98\x80");
     check_every_range(text, "\xC3");
     check_every_range(text, "\x80");
-    print_elapsed("ranges", start_time);
 }
 
 static void test_match_conditions() {
-    uint64_t start_time = time_now_nanoseconds();
     replay_seed = 0;
     replay_round = 0;
     SearchTest test;
@@ -629,7 +614,6 @@ static void test_match_conditions() {
     CHECK(search_forward(&test, "\xE2\x82\xAC", EXACT_WORD) == 17);
     CHECK(search_forward(&test, "\xFF", EXACT_WORD) == 25);
     search_test_destroy(&test);
-    print_elapsed("match conditions", start_time);
 }
 
 // The size of the texts whose searches are timed: large enough to time in the optimized build, small
@@ -702,16 +686,29 @@ static double timed_search(const SearchTest *test, const char *label, String pat
     return megabytes_per_second;
 }
 
-// The four searches of one pattern, forward and backward, case-sensitive and not, on one line.
+// The slowest and the fastest search over ordinary text, in megabytes per second, for each of:
+// forward, forward ignoring case, backward, backward ignoring case.
+struct SpeedRange {
+    double slowest;
+    double fastest;
+};
+static SpeedRange ordinary_text_speeds[4];
+static bool is_text_ordinary;
+
+// The four searches of one pattern, forward and backward, case-sensitive and not.
 static void timed_searches(const SearchTest *test, const char *label, String pattern, bool is_whole_word,
                            uint64_t expected_forward, uint64_t expected_backward) {
-    double forward_exact = timed_search(test, label, pattern, {true, is_whole_word}, false, expected_forward);
-    double forward_ignoring = timed_search(test, label, pattern, {false, is_whole_word}, false, expected_forward);
-    double backward_exact = timed_search(test, label, pattern, {true, is_whole_word}, true, expected_backward);
-    double backward_ignoring = timed_search(test, label, pattern, {false, is_whole_word}, true, expected_backward);
-    printf("  %-44s %6llu B %7llu pieces | forward %8.0f, ignoring case %8.0f | backward %8.0f, ignoring case %8.0f MB/s\n",
-           label, (unsigned long long)pattern.size, (unsigned long long)test->document.piece_count, forward_exact,
-           forward_ignoring, backward_exact, backward_ignoring);
+    double speeds[4];
+    speeds[0] = timed_search(test, label, pattern, {true, is_whole_word}, false, expected_forward);
+    speeds[1] = timed_search(test, label, pattern, {false, is_whole_word}, false, expected_forward);
+    speeds[2] = timed_search(test, label, pattern, {true, is_whole_word}, true, expected_backward);
+    speeds[3] = timed_search(test, label, pattern, {false, is_whole_word}, true, expected_backward);
+    for (uint32_t variant = 0; variant < 4 && is_text_ordinary; variant += 1) {
+        SpeedRange *range = &ordinary_text_speeds[variant];
+        if (speeds[variant] == 0) continue;
+        if (range->slowest == 0 || speeds[variant] < range->slowest) range->slowest = speeds[variant];
+        range->fastest = maximum(range->fastest, speeds[variant]);
+    }
 }
 
 constexpr uint64_t PERIODIC_PATTERN_SIZES[] = {8, 64, 1024, SEARCH_PATTERN_SIZE_LIMIT};
@@ -720,7 +717,6 @@ constexpr uint64_t PATHOLOGICAL_PATTERN_SIZES[] = {2, 3, 16, 255, 4096, SEARCH_P
 // "aaaa...a" searched for "aaa...ab" and "baaa...a": the classic inputs that make a naive search
 // compare the whole pattern at every offset.
 static void test_repeated_byte() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = timed_text_size(16ull << 20);
     memset(timed_text.items, 'a', size);
     uint8_t *pattern_bytes = test_pattern_bytes;
@@ -745,12 +741,10 @@ static void test_repeated_byte() {
         }
         search_test_destroy(&test);
     }
-    print_elapsed("repeated byte", start_time);
 }
 
 // A candidate at every offset, each refused by a match condition.
 static void test_candidates_everywhere() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = timed_text_size(8ull << 20);
     uint8_t *pattern_bytes = test_pattern_bytes;
     for (uint32_t pass = 0; pass < 2; pass += 1) {
@@ -798,7 +792,6 @@ static void test_candidates_everywhere() {
                        size - 4);
         search_test_destroy(&test);
     }
-    print_elapsed("candidates everywhere", start_time);
 }
 
 static void fill_repeated(uint8_t *bytes, uint64_t size, String unit) {
@@ -813,7 +806,6 @@ static uint8_t other_letter(uint8_t byte) {
 // of the pattern, and in periodic text that is broken once per pattern size; every range
 // end near the interesting places, against the oracle.
 static void test_periodic_against_oracle() {
-    uint64_t start_time = time_now_nanoseconds();
     constexpr uint64_t TEXT_SIZE = 160;
     static const char *const UNITS[] = {"ab", "aab", "abaab", "aaab", "abb", "a"};
     static const uint64_t PATTERN_SIZES[] = {1, 2, 3, 4, 5, 7, 8, 12, 13, 24};
@@ -859,13 +851,11 @@ static void test_periodic_against_oracle() {
             }
         }
     }
-    print_elapsed("periodic against the oracle", start_time);
 }
 
 // "abab...ab" searched for periodic patterns with one mismatch at every kind of offset: no match
 // anywhere, and one match in the middle of the text.
 static void test_periodic_mismatch() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = timed_text_size(8ull << 20);
     uint8_t *pattern_bytes = test_pattern_bytes;
     for (uint32_t pass = 0; pass < 2; pass += 1) {
@@ -902,13 +892,11 @@ static void test_periodic_mismatch() {
             }
         }
     }
-    print_elapsed("periodic with one mismatch", start_time);
 }
 
 // A pattern at the size limit in a 64 MB document of a thousand pieces, each a little longer than
 // the pattern, so that wherever the pattern is compared it reaches into the next piece.
 static void test_large_pattern_in_many_pieces() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = timed_text_size(64ull << 20);
     uint64_t pattern_size = SEARCH_PATTERN_SIZE_LIMIT;
     uint64_t planted_offset = size / 2 + 12345;
@@ -946,7 +934,6 @@ static void test_large_pattern_in_many_pieces() {
         timed_searches(&test, absent_label, pattern, false, INVALID_OFFSET, INVALID_OFFSET);
         search_test_destroy(&test);
     }
-    print_elapsed("large pattern in many pieces", start_time);
 }
 
 static const char *const SOURCE_WORDS[] = {
@@ -989,7 +976,6 @@ static void fill_source_text(uint8_t *bytes, uint64_t size, uint64_t *random_sta
 // The measurement of the ordinary case: words that a user would search for in a source file, absent
 // from the text so that the whole text is passed, while their parts are frequent in it.
 static void test_source_text_speed() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = timed_text_size(64ull << 20);
     static const char *const ABSENT_WORDS[] = {"document_search_backward", "length", "piece_cursor_seek", "xyz", "q", "e"};
     static const char *const PLANTED_WORD = "document_search_backward";
@@ -1027,7 +1013,6 @@ static void test_source_text_speed() {
         timed_searches(&test, "source text with the word", planted, true, first_offset, last_offset);
         search_test_destroy(&test);
     }
-    print_elapsed("source text", start_time);
 }
 
 static bool text_contains_ignoring_case(String text, String word) {
@@ -1041,14 +1026,13 @@ static bool text_contains_ignoring_case(String text, String word) {
 
 // The same measurement on real source code: a file of this repository, repeated.
 static void test_repository_source_speed() {
-    uint64_t start_time = time_now_nanoseconds();
     static const char *const WORDS[] = {"document_search_backward", "viewport", "length", "theme", "glyph_atlas"};
     Arena arena = arena_create(8ull << 20);
     String file;
     test_file_read(string_literal("src/text/document.cpp"), &arena, &file);
     uint8_t *doubled = file.data == nullptr ? nullptr : arena_allocate(&arena, file.size * 2, 1);
     if (doubled == nullptr || file.size == 0) {
-        printf("  src/text/document.cpp cannot be read: not measured\n");
+        printf("src/text/document.cpp cannot be read: ordinary text is not measured\n");
         arena_destroy(&arena);
         return;
     }
@@ -1056,6 +1040,7 @@ static void test_repository_source_speed() {
     memcpy(doubled + file.size, file.data, file.size);
     uint64_t size = timed_text_size(64ull << 20);
     fill_repeated(timed_text.items, size, file);
+    is_text_ordinary = true;
     for (uint32_t pass = 0; pass < 2; pass += 1) {
         SearchTest test;
         timed_test_create(&test, size);
@@ -1069,13 +1054,15 @@ static void test_repository_source_speed() {
         }
         search_test_destroy(&test);
     }
+    is_text_ordinary = false;
     arena_destroy(&arena);
-    print_elapsed("repository source", start_time);
 }
 
-// What a call costs beside the bytes it passes: a match right at the start of the range.
+static double nanoseconds_per_pattern_byte;
+
+// What a call costs beside the bytes it passes: a match right at the start of the range. With a
+// pattern at the size limit in one piece, nearly all of it is preparing the pattern.
 static void test_call_cost() {
-    uint64_t start_time = time_now_nanoseconds();
     uint64_t size = 1ull << 20;
     uint64_t random_state = 71;
     fill_source_text(timed_text.items, size, &random_state);
@@ -1087,10 +1074,9 @@ static void test_call_cost() {
             uint64_t match_offset = size / 2;
             String pattern = {timed_text.items + match_offset, pattern_size};
             uint64_t call_count = scaled(IS_OPTIMIZED_BUILD ? 200 : 40);
-            uint64_t nanoseconds[4] = {};
             for (uint32_t variant = 0; variant < 4; variant += 1) {
                 SearchOptions options = {(variant & 1) == 0, false};
-                uint64_t variant_start_time = time_now_nanoseconds();
+                uint64_t start_time = time_now_nanoseconds();
                 for (uint64_t call = 0; call < call_count; call += 1) {
                     uint64_t found =
                         (variant & 2) == 0
@@ -1098,18 +1084,14 @@ static void test_call_cost() {
                             : document_search_backward(&test.document, pattern, options, 0, match_offset + 1);
                     CHECK(found == match_offset);
                 }
-                nanoseconds[variant] = (time_now_nanoseconds() - variant_start_time) / call_count;
+                double nanoseconds_per_call = (double)(time_now_nanoseconds() - start_time) / (double)call_count;
+                if (pass == 0 && variant == 0 && pattern_size == SEARCH_PATTERN_SIZE_LIMIT) {
+                    nanoseconds_per_pattern_byte = nanoseconds_per_call / (double)pattern_size;
+                }
             }
-            printf("  match at the start of the range              %6llu B %7llu pieces | forward %8llu, ignoring case "
-                   "%8llu | backward "
-                   "%8llu, ignoring case %8llu ns per call\n",
-                   (unsigned long long)pattern_size, (unsigned long long)test.document.piece_count,
-                   (unsigned long long)nanoseconds[0], (unsigned long long)nanoseconds[1],
-                   (unsigned long long)nanoseconds[2], (unsigned long long)nanoseconds[3]);
         }
         search_test_destroy(&test);
     }
-    print_elapsed("call cost", start_time);
 }
 
 int32_t main() {
@@ -1131,6 +1113,16 @@ int32_t main() {
     array_destroy(&timed_text);
     printf("searches compared with the oracle: %llu with a match, %llu without\n", (unsigned long long)found_count,
            (unsigned long long)not_found_count);
-    printf("slowest pathological search: %.0f MB/s (%s)\n", slowest_megabytes_per_second, slowest_label);
+    // The numbers that text/search.h quotes.
+    if (IS_OPTIMIZED_BUILD && !memory_is_guarded()) {
+        static const char *const VARIANT_NAMES[] = {"forward", "forward ignoring case", "backward",
+                                                    "backward ignoring case"};
+        for (uint32_t variant = 0; variant < 4 && ordinary_text_speeds[variant].fastest > 0; variant += 1) {
+            printf("ordinary text, %s: %.1f to %.1f GB/s\n", VARIANT_NAMES[variant],
+                   ordinary_text_speeds[variant].slowest / 1024, ordinary_text_speeds[variant].fastest / 1024);
+        }
+        printf("preparing a pattern: %.1f ns per byte\n", nanoseconds_per_pattern_byte);
+        printf("slowest pathological search: %.0f MB/s (%s)\n", slowest_megabytes_per_second, slowest_label);
+    }
     return test_finish("text_search");
 }
