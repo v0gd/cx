@@ -46,9 +46,19 @@ uint64_t document_search_backward(const Document *document, String pattern, Sear
 // Where a search stands in the piece list of a snapshot: at a piece, and at the offset of the
 // document at which that piece starts. A zero-filled position stands at the start. The caller keeps
 // one position for a sequence of calls on one snapshot and uses it for no other snapshot.
+//
+// A call that searches ASSERTs that a position which has left the start was last used with a
+// snapshot of the same pieces, that is, of the same document at the same change_sequence; this
+// costs two comparisons. A position at the start is good for every snapshot, and a call that
+// returns before it searches does not look at the position. Documents are told apart by the address
+// of their added store, so the check misses one case: a document created at the address of the
+// position's document, after that one was destroyed, which stands at the same change_sequence.
 struct DocumentSnapshotSearchPosition {
     uint64_t piece_index;
     uint64_t piece_offset;
+    // Of the snapshot that the last call that searched was given.
+    const uint8_t *snapshot_added_data;
+    uint64_t snapshot_change_sequence;
 };
 
 // The search of a job, which reads a document only through a snapshot: all matches of a range in

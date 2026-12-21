@@ -36,8 +36,11 @@ constexpr uint64_t RARE_BYTE_PAUSE_SIZE = 2048;
 
 // The bytes of source code and prose from the most frequent to the least; a byte that is not
 // listed is rarer than all of them. The order only decides how fast the ordinary search is.
-constexpr char BYTES_BY_FREQUENCY[] =
-    " etaionrslcdu_pm\nf()h,;gb.0=xyv->*1wk\t\"/:2{}[]<&+STCEAIRNPDLOMF34865#'zqj!UB79|HGVWX";
+constexpr uint8_t BYTES_BY_FREQUENCY[] = {
+    ' ', 'e', 't', 'a', 'i', 'o', 'n',  'r', 's', 'l', 'c', 'd', 'u', '_', 'p', 'm', '\n', 'f', '(', ')', 'h',
+    ',', ';', 'g', 'b', '.', '0', '=',  'x', 'y', 'v', '-', '>', '*', '1', 'w', 'k', '\t', '"', '/', ':', '2',
+    '{', '}', '[', ']', '<', '&', '+',  'S', 'T', 'C', 'E', 'A', 'I', 'R', 'N', 'P', 'D',  'L', 'O', 'M', 'F',
+    '3', '4', '8', '6', '5', '#', '\'', 'z', 'q', 'j', '!', 'U', 'B', '7', '9', '|', 'H',  'G', 'V', 'W', 'X'};
 
 struct ByteFrequencyRanks {
     uint8_t ranks[256];   // larger for a more frequent byte, 0 for a byte that is not listed
@@ -45,9 +48,9 @@ struct ByteFrequencyRanks {
 
 static constexpr ByteFrequencyRanks byte_frequency_ranks() {
     ByteFrequencyRanks result = {};
-    uint8_t listed_count = sizeof(BYTES_BY_FREQUENCY) - 1;
+    uint8_t listed_count = sizeof(BYTES_BY_FREQUENCY);
     for (uint8_t index = 0; index < listed_count; index += 1) {
-        result.ranks[(uint8_t)BYTES_BY_FREQUENCY[index]] = (uint8_t)(listed_count - index);
+        result.ranks[BYTES_BY_FREQUENCY[index]] = (uint8_t)(listed_count - index);
     }
     return result;
 }
@@ -290,10 +293,10 @@ static void document_snapshot_search_position_seek(const DocumentSnapshot *snaps
     }
 }
 
-// Copies document bytes [offset, offset + size).
-static void search_scan_read_document(SearchScan *scan, uint64_t offset, uint64_t size, uint8_t *bytes) {
+// Fills `bytes` with document bytes [offset, offset + size).
+static void search_scan_read_document(SearchScan *scan, uint64_t offset, uint8_t *bytes, uint64_t size) {
     if (scan->document != nullptr) {
-        document_read(scan->document, offset, size, bytes);
+        document_read(scan->document, offset, bytes, size);
         return;
     }
     DocumentSnapshotSearchPosition *position = &scan->read_position;
@@ -313,10 +316,12 @@ static void search_scan_read_document(SearchScan *scan, uint64_t offset, uint64_
 }
 
 // Copies scan text [start_offset, end_offset), folded.
-static void search_scan_read(SearchScan *scan, uint64_t start_offset, uint64_t end_offset, uint8_t *bytes) {
+static void search_scan_read(SearchScan *scan, uint64_t start_offset, uint64_t end_offset, uint8_t *bytes,
+                             uint64_t capacity) {
     uint64_t size = end_offset - start_offset;
+    ASSERT(size <= capacity);
     if (scan->is_backward) {
-        search_scan_read_document(scan, scan->document_size - end_offset, size, bytes);
+        search_scan_read_document(scan, scan->document_size - end_offset, bytes, size);
         uint64_t low = 0;
         uint64_t high = size;
         while (high - low >= 16) {
@@ -339,7 +344,7 @@ static void search_scan_read(SearchScan *scan, uint64_t start_offset, uint64_t e
             high -= 1;
         }
     } else {
-        search_scan_read_document(scan, start_offset, size, bytes);
+        search_scan_read_document(scan, start_offset, bytes, size);
     }
     if (scan->case_bit != 0) {
         for (uint64_t offset = 0; offset < size; offset += 1) bytes[offset] = byte_fold(bytes[offset], scan->case_bit);
@@ -357,11 +362,14 @@ static void search_scan_fill_buffer(SearchScan *scan, uint64_t candidate_end_off
     uint64_t end_offset = minimum(needed_end_offset, start_offset + scan->buffer_fill_size);
     uint64_t buffer_end_offset = scan->buffer_start_offset + scan->buffer_size;
     uint64_t kept_size = 0;
-    if (start_offset >= scan->buffer_start_offset && start_offset < buffer_end_offset && buffer_end_offset <= end_offset) {
+    if (start_offset >= scan->buffer_start_offset && start_offset < buffer_end_offset) {
+        // Every fill of a scan has the same needed end, and neither the candidate offset nor the
+        // fill size ever decreases, so no fill ends in front of the one before it.
+        ASSERT(buffer_end_offset <= end_offset);
         kept_size = buffer_end_offset - start_offset;
         memmove(scan->buffer, scan->buffer + (start_offset - scan->buffer_start_offset), kept_size);
     }
-    search_scan_read(scan, start_offset + kept_size, end_offset, scan->buffer + kept_size);
+    search_scan_read(scan, start_offset + kept_size, end_offset, scan->buffer + kept_size, BUFFER_CAPACITY - kept_size);
     scan->buffer_start_offset = start_offset;
     scan->buffer_size = end_offset - start_offset;
     scan->buffer_fill_size = minimum(BUFFER_CAPACITY, scan->buffer_fill_size * 2);
@@ -395,8 +403,9 @@ static bool search_scan_find_piece(SearchScan *scan, uint64_t candidate_end_offs
 
 // Copies document bytes [start_offset, end_offset), folded or not, from the haystack if it holds them.
 static void search_scan_read_context(SearchScan *scan, Haystack haystack, uint64_t start_offset, uint64_t end_offset,
-                                     uint8_t *bytes) {
+                                     uint8_t *bytes, uint64_t capacity) {
     uint64_t size = end_offset - start_offset;
+    ASSERT(size <= capacity);
     uint64_t haystack_end_offset = haystack.start_offset + haystack.size;
     if (scan->is_backward) {
         uint64_t scan_start_offset = scan->document_size - end_offset;
@@ -409,7 +418,7 @@ static void search_scan_read_context(SearchScan *scan, Haystack haystack, uint64
         memcpy(bytes, haystack.data + (start_offset - haystack.start_offset), size);
         return;
     }
-    search_scan_read_document(scan, start_offset, size, bytes);
+    search_scan_read_document(scan, start_offset, bytes, size);
 }
 
 // One byte of the document, folded or not, from the haystack if it holds it.
@@ -419,7 +428,7 @@ static uint8_t search_scan_read_byte(SearchScan *scan, Haystack haystack, uint64
         return haystack.data[scan_offset - haystack.start_offset];
     }
     uint8_t byte;
-    search_scan_read_document(scan, offset, 1, &byte);
+    search_scan_read_document(scan, offset, &byte, 1);
     return byte;
 }
 
@@ -428,7 +437,7 @@ static bool search_scan_accepts_boundary(SearchScan *scan, Haystack haystack, ui
     uint8_t bytes[2 * CONTEXT_SIZE];
     uint64_t size_before = minimum(offset, CONTEXT_SIZE);
     uint64_t size_after = minimum(scan->document_size - offset, CONTEXT_SIZE);
-    search_scan_read_context(scan, haystack, offset - size_before, offset + size_after, bytes);
+    search_scan_read_context(scan, haystack, offset - size_before, offset + size_after, bytes, sizeof(bytes));
     // Folding leaves step boundaries and code point classes as they are.
     if (utf8_step_start({bytes, size_before + size_after}, size_before) != size_before) return false;
     if (is_start && scan->is_word_at_start) {
@@ -440,7 +449,9 @@ static bool search_scan_accepts_boundary(SearchScan *scan, Haystack haystack, ui
             if (code_point_class(decoded.code_point) == CodePointClass::Word) return false;
         }
     }
-    if (!is_start && scan->is_word_at_end && size_after > 0) {
+    if (!is_start && scan->is_word_at_end) {
+        // A match that ends the document is accepted without a look at what follows it.
+        ASSERT(size_after > 0);
         DecodedCodePoint decoded = utf8_decode(bytes + size_before, size_after);
         if (code_point_class(decoded.code_point) == CodePointClass::Word) return false;
     }
@@ -539,8 +550,14 @@ uint32_t document_snapshot_search_matches(const DocumentSnapshot *snapshot, Stri
     uint64_t range_end_offset = minimum(end_offset, snapshot->size - pattern.size + 1);
     if (start_offset >= range_end_offset || match_capacity == 0) return 0;
 
+    bool is_position_at_start = position->piece_index == 0 && position->piece_offset == 0;
+    ASSERT(is_position_at_start || (position->snapshot_added_data == snapshot->added_data &&
+                                    position->snapshot_change_sequence == snapshot->change_sequence));
     ASSERT(position->piece_index <= snapshot->piece_count && position->piece_offset <= snapshot->size);
     ASSERT(position->piece_index > 0 || position->piece_offset == 0);
+    ASSERT(position->piece_index < snapshot->piece_count || position->piece_offset == snapshot->size);
+    position->snapshot_added_data = snapshot->added_data;
+    position->snapshot_change_sequence = snapshot->change_sequence;
     SearchScan scan;
     search_scan_create(&scan, pattern, options, false);
     scan.snapshot = snapshot;

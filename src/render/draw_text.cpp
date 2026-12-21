@@ -19,7 +19,7 @@ uint32_t draw_list_add_text(DrawList *list, GlyphAtlas *atlas, float x, float y,
             draw_list_add_cluster(list, atlas, cluster_x, y, {text.data + offset, cluster.size}, cell_count, style, color);
         } else if (cluster.kind != ClusterKind::TabCharacter) {
             uint8_t digits[6];
-            uint32_t digit_count = cluster_write_escape_digits(cluster, digits);
+            uint32_t digit_count = cluster_write_escape_digits(cluster, digits, sizeof(digits));
             for (uint32_t digit = 0; digit < digit_count; digit += 1) {
                 draw_list_add_cluster(list, atlas, cluster_x + (float)digit * atlas->cell_width, y, {digits + digit, 1}, 1,
                                       style, escape_color);

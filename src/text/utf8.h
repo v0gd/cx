@@ -15,8 +15,9 @@ struct DecodedCodePoint {
 // one decoding step and decoding always makes progress.
 DecodedCodePoint utf8_decode(const uint8_t *data, uint64_t available_size);
 
-// Writes the UTF-8 form of a Unicode scalar value to `bytes` (room for 4) and returns its size.
-uint32_t utf8_encode(uint32_t code_point, uint8_t *bytes);
+// Writes the UTF-8 form of a Unicode scalar value to `bytes` and returns its size, 1 to 4. Returns 0
+// and writes nothing when `capacity` is smaller than that size; a capacity of 4 holds every form.
+uint32_t utf8_encode(uint32_t code_point, uint8_t *bytes, uint64_t capacity);
 
 // The number of leading bytes of `text` that are below 0x80. Runs at memory speed.
 uint64_t utf8_ascii_prefix_size(String text);

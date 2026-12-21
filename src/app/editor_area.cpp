@@ -366,7 +366,7 @@ bool document_range_text(const Document *document, uint64_t start_offset, uint64
     }
     uint8_t *bytes = arena_allocate(scratch, size, 1);
     if (bytes == nullptr) return false;
-    document_read(document, start_offset, size, bytes);
+    document_read(document, start_offset, bytes, size);
     *text = {bytes, size};
     return true;
 }
@@ -780,7 +780,8 @@ static void area_draw_text(const AreaFrame *frame, AreaDrawing *drawing, uint32_
         float x = area_cell_x(frame, cluster->cell);
         if (cluster->kind != ClusterKind::Text) {
             uint8_t digits[6];
-            uint32_t digit_count = cluster_write_escape_digits(cluster_next(bytes, text.size - cluster->offset), digits);
+            uint32_t digit_count =
+                cluster_write_escape_digits(cluster_next(bytes, text.size - cluster->offset), digits, sizeof(digits));
             for (uint32_t digit = 0; digit < digit_count; digit += 1) {
                 draw_list_add_cluster(list, atlas, x + (float)digit * frame->cell_width, y, {digits + digit, 1}, 1,
                                       FontStyle::Regular, escape_color);

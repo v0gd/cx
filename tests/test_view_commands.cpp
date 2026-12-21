@@ -310,7 +310,7 @@ static void test_typing_at_carets_alone(Fixture *fixture) {
             array_clear(&fixture->read_text);
             uint8_t *bytes = array_append(&fixture->read_text, single_document.size);
             ASSERT(bytes != nullptr || single_document.size == 0);
-            document_read(&single_document, 0, single_document.size, bytes);
+            document_read(&single_document, 0, bytes, single_document.size);
             CHECK(single_document.size == 0 || memcmp(bytes, fixture->model.text.items, single_document.size) == 0);
         }
         view_destroy(&single_view);
@@ -374,7 +374,7 @@ static void test_follow_without_change_log(Fixture *fixture) {
     array_clear(&fixture->read_text);
     uint8_t *bytes = array_append(&fixture->read_text, document->size);
     ASSERT(bytes != nullptr);
-    document_read(document, 0, document->size, bytes);
+    document_read(document, 0, bytes, document->size);
     model_set_text(&fixture->model, {bytes, document->size});
     model_build_boundaries(&fixture->model);
     uint64_t moved_count = 0;
@@ -866,7 +866,7 @@ static void test_select_all_in_huge_line(Fixture *fixture) {
         CHECK(document->size == line_size && view->selections.count == 1);
         CHECK(view->selections.items[0].anchor_offset == 0 && view->selections.items[0].caret_offset == line_size);
         uint8_t bytes[18];
-        document_read(document, line_size - 18, 18, bytes);
+        document_read(document, line_size - 18, bytes, 18);
         CHECK(memcmp(bytes, line.data + line_size - 18, 18) == 0);
         CHECK(view_undo_whole_group(view, document, &layout, options, ViewCommand::Redo) == ViewResult::Ok);
         CHECK(document->size == 3 && view->selections.items[0].caret_offset == 3);

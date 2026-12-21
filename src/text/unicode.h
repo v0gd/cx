@@ -76,9 +76,10 @@ uint64_t cluster_start_at_or_before(String text, uint64_t offset);
 // Both are exact for every input. They cost a few bytes of lookbehind for ordinary text and
 // O(text.size) at worst.
 
-// Writes the digits an escape cluster is drawn as; `digits` has room for 6 bytes. Returns
-// cluster.cell_count.
-uint32_t cluster_write_escape_digits(Cluster cluster, uint8_t *digits);
+// Writes the digits an escape cluster is drawn as and returns their count, which is
+// cluster.cell_count. Returns 0 and writes nothing when `capacity` is smaller than that count; a
+// capacity of 6 holds the digits of every escape.
+uint32_t cluster_write_escape_digits(Cluster cluster, uint8_t *digits, uint64_t capacity);
 
 // For moving and selecting by word.
 enum struct CodePointClass : uint8_t {

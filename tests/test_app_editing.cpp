@@ -539,7 +539,7 @@ static bool syntax_states_are_complete() {
         if (memcmp(&held, &state, sizeof(SyntaxState)) != 0) return false;
         LineRange range = document_line_range(&entry->document, line);
         uint64_t size = minimum<uint64_t>(range.content_end_offset - range.start_offset, SYNTAX_LINE_SIZE_LIMIT);
-        document_read(&entry->document, range.start_offset, size, line_bytes);
+        document_read(&entry->document, range.start_offset, line_bytes, size);
         uint32_t token_count = 0;
         state = syntax_lex_line(entry->language, state, {line_bytes, size}, nullptr, 0, &token_count);
     }

@@ -47,7 +47,7 @@ static void test_decode_every_scalar_value() {
     for (uint32_t code_point = 0; code_point <= 0x10FFFF; code_point += 1) {
         if (code_point >= 0xD800 && code_point <= 0xDFFF) continue;
         uint8_t bytes[4] = {};
-        uint32_t size = utf8_encode(code_point, bytes);
+        uint32_t size = utf8_encode(code_point, bytes, sizeof(bytes));
         DecodedCodePoint decoded = utf8_decode(bytes, size);
         if (decoded.code_point != code_point || decoded.size != size) mismatch_count += 1;
         // Cut off before its last byte, a sequence is invalid and consumes one byte.
@@ -57,6 +57,36 @@ static void test_decode_every_scalar_value() {
         }
     }
     CHECK(mismatch_count == 0);
+}
+
+// The form of every scalar value fits a buffer of exactly its size; a smaller buffer is refused and
+// stays as it was, and no call writes behind the capacity it was given.
+static void test_encode_capacity() {
+    constexpr uint8_t UNWRITTEN = 0xAA;
+    uint64_t mismatch_count = 0;
+    uint64_t size_counts[5] = {};
+    for (uint32_t code_point = 0; code_point <= 0x10FFFF; code_point += 1) {
+        if (code_point >= 0xD800 && code_point <= 0xDFFF) continue;
+        uint8_t expected[4];
+        uint32_t size = utf8_encode(code_point, expected, sizeof(expected));
+        if (size < 1 || size > 4) {
+            mismatch_count += 1;
+            continue;
+        }
+        size_counts[size] += 1;
+        for (uint32_t capacity = 0; capacity <= 5; capacity += 1) {
+            uint8_t bytes[8];
+            memset(bytes, UNWRITTEN, sizeof(bytes));
+            uint32_t written_size = utf8_encode(code_point, bytes, capacity);
+            uint32_t expected_size = capacity < size ? 0 : size;
+            if (written_size != expected_size || memcmp(bytes, expected, expected_size) != 0) mismatch_count += 1;
+            for (uint32_t index = expected_size; index < sizeof(bytes); index += 1) {
+                if (bytes[index] != UNWRITTEN) mismatch_count += 1;
+            }
+        }
+    }
+    CHECK(mismatch_count == 0);
+    CHECK(size_counts[1] == 0x80 && size_counts[2] == 0x780 && size_counts[3] == 0xF000 && size_counts[4] == 0x100000);
 }
 
 static void test_decode_against_reference() {
@@ -195,6 +225,7 @@ static void test_step_start_and_validity() {
 
 int main() {
     test_decode_every_scalar_value();
+    test_encode_capacity();
     test_decode_against_reference();
     test_decode_known_cases();
     test_ascii_prefix_size();

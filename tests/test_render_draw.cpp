@@ -1754,7 +1754,7 @@ static void test_measure_cluster_instances() {
         for (uint32_t index = 0; index < MEASURED_CLUSTER_COUNT; index += 1) {
             uint8_t bytes[4] = {(uint8_t)('!' + index % 94), 0, 0, 0};
             // Otherwise Latin, Greek and combining characters of two bytes each.
-            if (is_ascii == 0) utf8_encode(0x00C0 + index % 0x0300, bytes);
+            if (is_ascii == 0) utf8_encode(0x00C0 + index % 0x0300, bytes, sizeof(bytes));
             memcpy(texts + (uint64_t)index * MEASURED_TEXT_SIZE, bytes, MEASURED_TEXT_SIZE);
         }
         uint32_t text_size = is_ascii != 0 ? 1 : MEASURED_TEXT_SIZE;

@@ -261,7 +261,7 @@ FileResult file_text_convert(String file_bytes, const FileTextFormat *format, ui
                 code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low_unit - 0xDC00);
             }
             uint8_t encoded[4];
-            uint32_t encoded_size = utf8_encode(code_point, encoded);
+            uint32_t encoded_size = utf8_encode(code_point, encoded, sizeof(encoded));
             ASSERT(encoded_size <= format->converted_size - converted_offset);
             memcpy(converted + converted_offset, encoded, encoded_size);
             converted_offset += encoded_size;

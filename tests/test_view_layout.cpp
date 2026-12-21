@@ -197,7 +197,7 @@ static void text_append_bytes(Array<uint8_t> *text, const uint8_t *bytes, uint64
 
 static void text_append_code_point(Array<uint8_t> *text, uint32_t code_point) {
     uint8_t bytes[4];
-    uint32_t size = utf8_encode(code_point, bytes);
+    uint32_t size = utf8_encode(code_point, bytes, sizeof(bytes));
     text_append_bytes(text, bytes, size);
 }
 

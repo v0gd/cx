@@ -273,14 +273,17 @@ uint64_t cluster_start_before(String text, uint64_t offset) {
     return cluster_start_at_or_before(text, offset - 1);
 }
 
-uint32_t cluster_write_escape_digits(Cluster cluster, uint8_t *digits) {
+constexpr uint8_t HEXADECIMAL_DIGITS[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'};
+
+uint32_t cluster_write_escape_digits(Cluster cluster, uint8_t *digits, uint64_t capacity) {
     ASSERT(cluster.kind == ClusterKind::ControlCode || cluster.kind == ClusterKind::InvalidByte ||
            cluster.kind == ClusterKind::Invisible);
     uint32_t digit_count = cluster.size == 1 ? 2 : (cluster.code_point <= 0xFFFF ? 4 : 6);
     ASSERT(digit_count == cluster.cell_count);
+    if (digit_count > capacity) return 0;
     for (uint32_t index = 0; index < digit_count; index += 1) {
         uint32_t shift = (digit_count - 1 - index) * 4;
-        digits[index] = (uint8_t)"0123456789ABCDEF"[(cluster.code_point >> shift) & 0xF];
+        digits[index] = HEXADECIMAL_DIGITS[(cluster.code_point >> shift) & 0xF];
     }
     return digit_count;
 }

@@ -659,7 +659,7 @@ void document_destroy(Document *document) {
     *document = {};
 }
 
-void document_read(const Document *document, uint64_t offset, uint64_t size, uint8_t *bytes) {
+void document_read(const Document *document, uint64_t offset, uint8_t *bytes, uint64_t size) {
     ASSERT(offset <= document->size && size <= document->size - offset);
     if (size == 0) return;
     PiecePosition position;
@@ -696,7 +696,7 @@ uint64_t document_utf8_step_start(const Document *document, uint64_t offset) {
     uint8_t window[6];
     uint64_t window_start = offset - minimum<uint64_t>(offset, 3);
     uint64_t window_end = offset + minimum<uint64_t>(document->size - offset, 3);
-    document_read(document, window_start, window_end - window_start, window);
+    document_read(document, window_start, window, window_end - window_start);
     return window_start + utf8_step_start({window, window_end - window_start}, offset - window_start);
 }
 

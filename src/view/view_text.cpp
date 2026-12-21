@@ -27,7 +27,7 @@ static void segment_fill(const Document *document, uint64_t line, const LineRang
     if (contiguous.size >= size) {
         segment->text = {contiguous.data, size};
     } else {
-        document_read(document, start_offset, size, buffer);
+        document_read(document, start_offset, buffer, size);
         segment->text = {buffer, size};
     }
 }

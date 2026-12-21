@@ -306,7 +306,7 @@ static void test_random_frames() {
                         string_from_c_string(CLUSTERS[random_next(&state) % (sizeof(CLUSTERS) / sizeof(CLUSTERS[0]))]);
                     bool is_fresh = random_next(&state) % 4 == 0 && fresh_code_point < 0x9000;
                     if (is_fresh) {
-                        text = {fresh_bytes, utf8_encode(fresh_code_point, fresh_bytes)};
+                        text = {fresh_bytes, utf8_encode(fresh_code_point, fresh_bytes, sizeof(fresh_bytes))};
                         fresh_code_point += 1;
                     }
                     uint32_t cell_count = (uint32_t)(random_next(&state) % 4);

@@ -84,7 +84,7 @@ static void view_move_selections_through_edits(const View *view, const DocumentE
 // The first bytes of a line's content, at most `capacity`.
 static String line_read_start(const Document *document, const LineRange *line_range, uint8_t *bytes, uint64_t capacity) {
     uint64_t size = minimum(line_range->content_end_offset - line_range->start_offset, capacity);
-    document_read(document, line_range->start_offset, size, bytes);
+    document_read(document, line_range->start_offset, bytes, size);
     return {bytes, size};
 }
 
@@ -208,7 +208,7 @@ ViewResult view_change_line_starts(View *view, Document *document, const Layout 
 
 // Copies document bytes [start_offset, end_offset) to `bytes` and returns where the copy ends.
 static uint8_t *document_copy_bytes(const Document *document, uint64_t start_offset, uint64_t end_offset, uint8_t *bytes) {
-    document_read(document, start_offset, end_offset - start_offset, bytes);
+    document_read(document, start_offset, bytes, end_offset - start_offset);
     return bytes + (end_offset - start_offset);
 }
 
@@ -243,7 +243,7 @@ ViewResult view_move_lines(View *view, Document *document, const ViewOptions *op
             uint8_t *bytes = arena_allocate(&view->scratch, terminator_size + block_size, 1);
             if (bytes == nullptr) return ViewResult::Refused;
             if (has_terminator) {
-                document_read(document, last_range.content_end_offset, terminator_size, bytes);
+                document_read(document, last_range.content_end_offset, bytes, terminator_size);
             } else {
                 memcpy(bytes, default_terminator.data, terminator_size);
             }

@@ -86,7 +86,7 @@ static void test_token_colors_against_lexer() {
     for (uint64_t line = 0; line < document_line_count(&fixture.document); line += 1) {
         LineRange range = document_line_range(&fixture.document, line);
         uint64_t size = range.content_end_offset - range.start_offset;
-        document_read(&fixture.document, range.start_offset, size, bytes);
+        document_read(&fixture.document, range.start_offset, bytes, size);
         uint32_t token_count = 0;
         state = syntax_lex_line(Language::Cpp, state, {bytes, size}, tokens, 4096, &token_count);
         for (uint32_t offset = 0; offset < size; offset += 1) {

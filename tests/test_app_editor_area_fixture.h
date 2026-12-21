@@ -191,7 +191,7 @@ static inline void fixture_lex_all(Fixture *fixture) {
         if (line == INVALID_LINE) break;
         LineRange range = document_line_range(&fixture->document, line);
         uint64_t size = minimum<uint64_t>(range.content_end_offset - range.start_offset, SYNTAX_LINE_SIZE_LIMIT);
-        document_read(&fixture->document, range.start_offset, size, bytes);
+        document_read(&fixture->document, range.start_offset, bytes, size);
         uint32_t token_count = 0;
         SyntaxState state = syntax_lex_line(fixture->area.language, syntax_states_at_line(&fixture->syntax_states, line),
                                             {bytes, size}, nullptr, 0, &token_count);

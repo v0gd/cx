@@ -1661,7 +1661,7 @@ inline bool fixture_check(Fixture *fixture) {
         array_clear(&fixture->read_text);
         uint8_t *bytes = array_append(&fixture->read_text, model->text.count);
         ASSERT(bytes != nullptr);
-        document_read(&fixture->document, 0, model->text.count, bytes);
+        document_read(&fixture->document, 0, bytes, model->text.count);
         CHECK(model->text.count == 0 || memcmp(bytes, model->text.items, model->text.count) == 0);
     }
     CHECK(view->followed_change_sequence == fixture->document.change_sequence);

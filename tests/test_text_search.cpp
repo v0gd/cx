@@ -616,6 +616,60 @@ static void test_match_conditions() {
     search_test_destroy(&test);
 }
 
+// A match that ends 0 to 4 bytes in front of the end of the document, with every kind of code point
+// and of cut or loose sequence in those bytes: what follows a match is decoded from the bytes that
+// the document has left, and nothing follows a match that ends the document.
+static void test_match_end_near_document_end() {
+    replay_seed = 0;
+    replay_round = 0;
+    // clang-format off
+    static const char *const TAILS[] = {
+        "", "a", "_", "-", " ", "\n", "a-", "-a",
+        "\xC3\xA9", "\xC3", "\xA9", "\xC3\xA9-", "\xC3-", "\xC2\xA0", "\xCC\x81",
+        "\xE4\xB8\xAD", "\xE4\xB8", "\xE4", "\xB8\xAD", "\xAD", "\xE4\xB8\xAD-", "\xE4\xB8-", "\xE2\x80\x8B",
+        "\xF0\x90\x90\x80", "\xF0\x90\x90", "\xF0\x90", "\xF0", "\x90\x90\x80", "\xF0\x9F\x98\x80", "\xF0\x9F\x98",
+        "\xFF", "\xED\xA0\x80", "\xC0\xAF",
+    };
+    static const char *const HEADS[] = {"ab", "- ab", "\xC3\xA9", "a\xE4\xB8\xAD", "\xA9", "b\xF0\x90\x90"};
+    static const char *const PATTERNS[] = {"ab", "b", "\xC3\xA9", "\xE4\xB8\xAD", "\xA9", "\xB8\xAD", "\xF0\x90\x90", "\x90"};
+    // clang-format on
+    for (const char *head : HEADS) {
+        for (const char *tail : TAILS) {
+            char text[16];
+            snprintf(text, sizeof(text), "%s%s", head, tail);
+            for (const char *pattern : PATTERNS) check_every_range(text, pattern);
+        }
+    }
+
+    SearchTest test;
+    search_test_create(&test, string_literal("ab\xC3\xA9"), true);
+    CHECK(search_forward(&test, "ab", EXACT) == 0);
+    CHECK(search_forward(&test, "ab", EXACT_WORD) == INVALID_OFFSET);
+    CHECK(search_backward(&test, "ab", IGNORING_CASE_WORD) == INVALID_OFFSET);
+    search_test_destroy(&test);
+    // Cut off by the end of the document, a sequence is invalid bytes, which are not of class Word.
+    search_test_create(&test, string_literal("ab\xC3"), true);
+    CHECK(search_forward(&test, "ab", EXACT_WORD) == 0);
+    CHECK(search_backward(&test, "AB", IGNORING_CASE_WORD) == 0);
+    search_test_destroy(&test);
+    search_test_create(&test, string_literal("ab\xF0\x90\x90\x80"), true);
+    CHECK(search_forward(&test, "ab", EXACT_WORD) == INVALID_OFFSET);
+    CHECK(search_forward(&test, "ab\xF0\x90\x90\x80", EXACT_WORD) == 0);
+    CHECK(search_backward(&test, "ab\xF0\x90\x90\x80", EXACT_WORD) == 0);
+    search_test_destroy(&test);
+    search_test_create(&test, string_literal("ab\xF0\x90\x90"), true);
+    CHECK(search_forward(&test, "ab", EXACT_WORD) == 0);
+    CHECK(search_backward(&test, "ab", EXACT_WORD) == 0);
+    CHECK(search_forward(&test, "ab\xF0\x90", EXACT) == 0);
+    CHECK(search_forward(&test, "ab\xF0\x90\x90", EXACT_WORD) == 0);
+    search_test_destroy(&test);
+    search_test_create(&test, string_literal("\xE4\xB8\xAD\xE4\xB8\xAD"), true);
+    CHECK(search_forward(&test, "\xE4\xB8\xAD", EXACT) == 0);
+    CHECK(search_forward(&test, "\xE4\xB8\xAD", EXACT_WORD) == INVALID_OFFSET);
+    CHECK(search_forward(&test, "\xE4\xB8\xAD\xE4\xB8\xAD", EXACT_WORD) == 0);
+    search_test_destroy(&test);
+}
+
 // The size of the texts whose searches are timed: large enough to time in the optimized build, small
 // enough elsewhere to keep the run short.
 static uint64_t timed_text_size(uint64_t optimized_size) {
@@ -936,6 +990,51 @@ static void test_large_pattern_in_many_pieces() {
     }
 }
 
+// Scans that slide the buffer through every fill size up to its capacity, and to a last fill that
+// the end of the range or of the document cuts short, for patterns around the sizes at which the
+// first fill reaches the capacity. A search backward or ignoring case copies all it reads, and so
+// does every search where the pieces are small.
+static void test_buffer_fills() {
+    replay_seed = 0;
+    replay_round = 0;
+    constexpr uint64_t SIZE = 250 * 1024;
+    constexpr uint64_t PATTERN_SIZES[] = {
+        1, 2, 3, 250, 39739, 39740, 39741, SEARCH_PATTERN_SIZE_LIMIT - 1, SEARCH_PATTERN_SIZE_LIMIT};
+    constexpr PieceShape SHAPES[] = {PieceShape::One, PieceShape::Mixed};
+    for (PieceShape shape : SHAPES) {
+        uint64_t random_state = 61;
+        fill_text(timed_text.items, SIZE, TextKind::Words, &random_state);
+        SearchTest test;
+        search_test_create(&test, {timed_text.items, SIZE}, true);
+        search_test_shape(&test, shape, &random_state);
+        for (uint64_t pattern_size : PATTERN_SIZES) {
+            for (uint32_t direction = 0; direction < 2; direction += 1) {
+                bool is_backward = direction == 1;
+                // Far from where the scan starts, so that the buffer has grown when the scan gets there.
+                uint64_t planted_offset = is_backward ? 5 : SIZE - pattern_size - 7;
+                String pattern = {timed_text.items + planted_offset, pattern_size};
+                uint64_t far_offset = is_backward ? planted_offset + 1 : planted_offset;
+                uint64_t ranges[][2] = {{0, UINT64_MAX},
+                                        {is_backward ? planted_offset : 0, is_backward ? SIZE : planted_offset + 1},
+                                        {is_backward ? far_offset : 0, is_backward ? SIZE : far_offset},
+                                        {1000, 200000},
+                                        {100000, SIZE - pattern_size},
+                                        {SIZE / 2, SIZE / 2 + 517}};
+                for (const uint64_t *range : ranges) {
+                    check_search(&test, pattern, EXACT, range[0], range[1], is_backward);
+                    check_search(&test, pattern, IGNORING_CASE, range[0], range[1], is_backward);
+                }
+                if (pattern_size >= 250) {
+                    uint64_t found = is_backward ? document_search_backward(&test.document, pattern, EXACT, 0, UINT64_MAX)
+                                                 : document_search_forward(&test.document, pattern, IGNORING_CASE, 0, SIZE);
+                    CHECK(found == planted_offset);
+                }
+            }
+        }
+        search_test_destroy(&test);
+    }
+}
+
 static const char *const SOURCE_WORDS[] = {
     "static", "const", "uint64_t", "uint32_t", "uint8_t", "return",   "if",      "else",   "while",   "for",     "struct",
     "bool",   "void",  "document", "offset",   "size",    "piece",    "cursor",  "buffer", "pattern", "index",   "count",
@@ -1099,6 +1198,7 @@ int32_t main() {
     test_empty_and_refused_input();
     test_ranges();
     test_match_conditions();
+    test_match_end_near_document_end();
     test_random_one_piece();
     test_random_many_pieces();
     test_random_large();
@@ -1107,6 +1207,7 @@ int32_t main() {
     test_periodic_against_oracle();
     test_periodic_mismatch();
     test_large_pattern_in_many_pieces();
+    test_buffer_fills();
     test_source_text_speed();
     test_repository_source_speed();
     test_call_cost();

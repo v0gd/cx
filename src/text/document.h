@@ -188,8 +188,9 @@ LineRange document_line_range(const Document *document, uint64_t line);
 // The line that contains the byte at `offset`; `offset` may equal the document size.
 uint64_t document_line_at_offset(const Document *document, uint64_t offset);
 
-// Copies bytes [offset, offset + size), which must lie inside the document, to `bytes`.
-void document_read(const Document *document, uint64_t offset, uint64_t size, uint8_t *bytes);
+// Fills `bytes`, a buffer of `size` bytes, with bytes [offset, offset + size) of the document, which
+// must lie inside it.
+void document_read(const Document *document, uint64_t offset, uint8_t *bytes, uint64_t size);
 // The longest run of document bytes starting at `offset` that is contiguous in memory (the rest of
 // one piece). Empty at the end of the document. Valid until the next change.
 String document_contiguous_bytes(const Document *document, uint64_t offset);

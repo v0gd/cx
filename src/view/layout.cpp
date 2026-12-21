@@ -105,7 +105,7 @@ static String document_segment_text(const Document *document, uint64_t start_off
     ASSERT(size <= SEGMENT_SIZE_LIMIT);
     String contiguous = document_contiguous_bytes(document, start_offset);
     if (contiguous.size >= size) return {contiguous.data, size};
-    document_read(document, start_offset, size, scratch);
+    document_read(document, start_offset, scratch, size);
     return {scratch, size};
 }
 
@@ -289,7 +289,7 @@ static void row_iterator_load_previous_line(RowIterator *iterator) {
     uint8_t scratch[PREVIOUS_LINE_SCAN_SIZE];
     String bytes = document_contiguous_bytes(document, scan_start_offset);
     if (bytes.size < scanned_size) {
-        document_read(document, scan_start_offset, scanned_size, scratch);
+        document_read(document, scan_start_offset, scratch, scanned_size);
         bytes.data = scratch;
     }
     // The last byte scanned is the newline of the line looked for.

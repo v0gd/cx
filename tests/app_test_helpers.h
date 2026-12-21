@@ -122,7 +122,7 @@ static inline bool message_starts_with(const char *expected) {
 static inline String document_bytes(const Document *document, Arena *arena) {
     uint8_t *bytes = arena_allocate(arena, document->size + 1, 1);
     CHECK(bytes != nullptr);
-    document_read(document, 0, document->size, bytes);
+    document_read(document, 0, bytes, document->size);
     return {bytes, document->size};
 }
 

@@ -254,14 +254,14 @@ ViewResult view_insert_line_terminator(View *view, Document *document, const Vie
         LineRange line_range = document_line_range(document, document_line_at_offset(document, start_offset));
         uint8_t line_start[VIEW_INDENTATION_SIZE_LIMIT];
         uint64_t line_start_size = minimum<uint64_t>(start_offset - line_range.start_offset, VIEW_INDENTATION_SIZE_LIMIT);
-        document_read(document, line_range.start_offset, line_start_size, line_start);
+        document_read(document, line_range.start_offset, line_start, line_start_size);
         uint64_t indentation_size = 0;
         while (indentation_size < line_start_size && is_indentation_byte(line_start[indentation_size]))
             indentation_size += 1;
 
         uint8_t bytes_before[VIEW_INDENTATION_SIZE_LIMIT];
         uint64_t size_before = line_start_size;
-        document_read(document, start_offset - size_before, size_before, bytes_before);
+        document_read(document, start_offset - size_before, bytes_before, size_before);
         while (size_before > 0 && is_indentation_byte(bytes_before[size_before - 1])) size_before -= 1;
         bool is_deeper =
             size_before > 0 && bytes_before[size_before - 1] < 0x80 &&

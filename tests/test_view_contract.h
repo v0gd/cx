@@ -232,7 +232,7 @@ inline String harness_read_document(Harness *harness) {
     array_clear(&harness->text);
     uint8_t *bytes = array_append(&harness->text, harness->document.size);
     ASSERT(bytes != nullptr || harness->document.size == 0);
-    if (harness->document.size > 0) document_read(&harness->document, 0, harness->document.size, bytes);
+    if (harness->document.size > 0) document_read(&harness->document, 0, bytes, harness->document.size);
     return {harness->text.items, harness->text.count};
 }
 

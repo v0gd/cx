@@ -39,8 +39,10 @@ DecodedCodePoint utf8_decode(const uint8_t *data, uint64_t available_size) {
     return invalid;
 }
 
-uint32_t utf8_encode(uint32_t code_point, uint8_t *bytes) {
+uint32_t utf8_encode(uint32_t code_point, uint8_t *bytes, uint64_t capacity) {
     ASSERT(code_point <= 0x10FFFF && (code_point < 0xD800 || code_point > 0xDFFF));
+    uint32_t size = code_point < 0x80 ? 1 : (code_point < 0x800 ? 2 : (code_point < 0x10000 ? 3 : 4));
+    if (size > capacity) return 0;
     if (code_point < 0x80) {
         bytes[0] = (uint8_t)code_point;
         return 1;

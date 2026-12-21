@@ -60,7 +60,7 @@ static void model_text_read_document(ModelText *text, const Document *document) 
     array_clear(&text->bytes);
     uint8_t *bytes = array_append(&text->bytes, document->size);
     ASSERT(bytes != nullptr);
-    document_read(document, 0, document->size, bytes);
+    document_read(document, 0, bytes, document->size);
     model_text_split_lines(text);
 }
 

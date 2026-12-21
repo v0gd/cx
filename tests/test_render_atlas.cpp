@@ -20,7 +20,7 @@ static uint32_t random_below(uint64_t *state, uint32_t limit) {
 
 // The UTF-8 form of a code point in `bytes`, which has room for 4.
 static String text_of_code_point(uint32_t code_point, uint8_t *bytes) {
-    return {bytes, utf8_encode(code_point, bytes)};
+    return {bytes, utf8_encode(code_point, bytes, 4)};
 }
 
 // A copy in a block of its own, so that under Guard Malloc a read past the text faults.
@@ -2082,7 +2082,7 @@ static void test_measurements() {
     double ascii_nanoseconds = (double)(time_now_nanoseconds() - start) / (double)lookup_count;
     uint8_t ideograph_texts[1024][3];
     for (uint32_t index = 0; index < 1024; index += 1) {
-        utf8_encode(0x4E00 + index * 7 % held_glyph_count, ideograph_texts[index]);
+        utf8_encode(0x4E00 + index * 7 % held_glyph_count, ideograph_texts[index], sizeof(ideograph_texts[index]));
     }
     start = time_now_nanoseconds();
     for (uint64_t index = 0; index < lookup_count; index += 1) {

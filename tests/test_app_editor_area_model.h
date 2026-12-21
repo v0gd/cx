@@ -113,7 +113,7 @@ static inline String model_document_text(Arena *arena, const Document *document,
     uint64_t size = end_offset - start_offset;
     uint8_t *bytes = arena_allocate(arena, maximum<uint64_t>(size, 1), 1);
     ASSERT(bytes != nullptr);
-    document_read(document, start_offset, size, bytes);
+    document_read(document, start_offset, bytes, size);
     return {bytes, size};
 }
 
@@ -768,7 +768,8 @@ static inline void model_check_frame(Model *model, const EditorAreaResult *resul
             const uint8_t *bytes = text.data + cluster->offset;
             if (cluster->kind != ClusterKind::Text) {
                 uint8_t digits[6];
-                uint32_t digit_count = cluster_write_escape_digits(cluster_next(bytes, text.size - cluster->offset), digits);
+                uint32_t digit_count =
+                    cluster_write_escape_digits(cluster_next(bytes, text.size - cluster->offset), digits, sizeof(digits));
                 for (uint32_t digit = 0; digit < digit_count; digit += 1) {
                     model_expect_glyph(model, &glyph_count, cell_x + (float)digit * (float)cell_width, y,
                                        {digits + digit, 1}, 1, FontStyle::Regular, escape_color, is_required);

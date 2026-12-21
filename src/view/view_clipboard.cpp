@@ -33,7 +33,7 @@ bool view_copy_text(const View *view, const Document *document, const ViewOption
                 size += terminator.size;
             }
             if (pass == 1) {
-                document_read(document, start_offset, end_offset - start_offset, bytes + size);
+                document_read(document, start_offset, bytes + size, end_offset - start_offset);
                 if (appended_terminator.size > 0) {
                     memcpy(bytes + size + (end_offset - start_offset), appended_terminator.data, appended_terminator.size);
                 }

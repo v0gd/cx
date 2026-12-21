@@ -96,7 +96,7 @@ static void status_line_add_caret_items(App *app, const Tab *tab, const AppDocum
         string_builder_append_uint64(&text, line + 1);
         if (size_in_line <= SEGMENT_SIZE_LIMIT) {
             uint8_t line_bytes[SEGMENT_SIZE_LIMIT];
-            document_read(document, caret_offset - size_in_line, size_in_line, line_bytes);
+            document_read(document, caret_offset - size_in_line, line_bytes, size_in_line);
             uint64_t cluster_count = 0;
             for (uint64_t offset = 0; offset < size_in_line; cluster_count += 1) {
                 offset += cluster_next(line_bytes + offset, size_in_line - offset).size;

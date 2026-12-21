@@ -253,12 +253,12 @@ static UniverseCluster universe_cluster(uint32_t index) {
     UniverseCluster cluster = {};
     if (index < UNIVERSE_TEXT_COUNT) {
         uint32_t letter = index % (2 * UNIVERSE_LETTER_COUNT);
-        cluster.size = utf8_encode(
-            letter < UNIVERSE_LETTER_COUNT ? '!' + letter : 0xA1 + letter - UNIVERSE_LETTER_COUNT, cluster.bytes);
+        cluster.size = utf8_encode(letter < UNIVERSE_LETTER_COUNT ? '!' + letter : 0xA1 + letter - UNIVERSE_LETTER_COUNT,
+                                   cluster.bytes, sizeof(cluster.bytes));
         cluster.style = (FontStyle)(index / (2 * UNIVERSE_LETTER_COUNT) % STYLE_COUNT);
         cluster.cell_count = 1 + index / (2 * UNIVERSE_LETTER_COUNT * STYLE_COUNT);
     } else {
-        cluster.size = utf8_encode(0x1F600 + (index - UNIVERSE_TEXT_COUNT), cluster.bytes);
+        cluster.size = utf8_encode(0x1F600 + (index - UNIVERSE_TEXT_COUNT), cluster.bytes, sizeof(cluster.bytes));
         cluster.cell_count = 2;
     }
     return cluster;
@@ -451,7 +451,7 @@ struct ContentCluster {
 
 static ContentCluster content_cluster(uint32_t code_point, uint32_t cell_count, FontStyle style) {
     ContentCluster cluster = {};
-    cluster.size = utf8_encode(code_point, cluster.bytes);
+    cluster.size = utf8_encode(code_point, cluster.bytes, sizeof(cluster.bytes));
     cluster.cell_count = cell_count;
     cluster.style = style;
     return cluster;
@@ -785,7 +785,7 @@ static void test_keys_cannot_be_crowded() {
         text[0] = (uint8_t)('a' + rest % 26);
         rest /= 26;
         for (uint32_t mark = 0; mark < 3; mark += 1) {
-            utf8_encode(0x300 + rest % 112, text + 1 + mark * 2);
+            utf8_encode(0x300 + rest % 112, text + 1 + mark * 2, 2);
             rest /= 112;
         }
         uint64_t text_key = hash_bytes(text, CROWD_TEXT_SIZE) ^ ((uint64_t)1 << 8 | (uint64_t)FontStyle::Regular);

@@ -278,7 +278,7 @@ static Language app_document_detect_language(const App *app, uint32_t document_i
     LineRange first_line = document_line_range(&entry->document, 0);
     uint8_t first_line_bytes[LANGUAGE_FIRST_LINE_SIZE_LIMIT];
     uint64_t first_line_size = minimum(first_line.content_end_offset, LANGUAGE_FIRST_LINE_SIZE_LIMIT);
-    document_read(&entry->document, 0, first_line_size, first_line_bytes);
+    document_read(&entry->document, 0, first_line_bytes, first_line_size);
     return language_detect(app_document_path(app, document_index), {first_line_bytes, first_line_size});
 }
 
@@ -403,7 +403,7 @@ static void app_document_advance_syntax(AppDocument *entry, SyntaxBudget *budget
         if (line == INVALID_LINE) return;
         LineRange range = document_line_range(document, line);
         uint64_t size = minimum<uint64_t>(range.content_end_offset - range.start_offset, SYNTAX_LINE_SIZE_LIMIT);
-        document_read(document, range.start_offset, size, line_bytes);
+        document_read(document, range.start_offset, line_bytes, size);
         uint32_t token_count = 0;
         SyntaxState state = syntax_lex_line(entry->language, syntax_states_at_line(states, line), {line_bytes, size},
                                             nullptr, 0, &token_count);

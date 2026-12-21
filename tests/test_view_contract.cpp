@@ -767,7 +767,7 @@ static uint64_t hash_everything(Harness *harness) {
     static uint8_t buffer[1 << 16];
     for (uint64_t offset = 0; offset < document->size; offset += sizeof(buffer)) {
         uint64_t size = minimum<uint64_t>(sizeof(buffer), document->size - offset);
-        document_read(document, offset, size, buffer);
+        document_read(document, offset, buffer, size);
         hash = hash_bytes(hash, buffer, size);
     }
     uint64_t numbers[] = {document->size,

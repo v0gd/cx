@@ -276,7 +276,7 @@ static uint64_t text_copy_with_changed_lines(uint64_t *state, const uint8_t *tex
 static void harness_read_document(Harness *harness) {
     ASSERT(harness->document.size <= TEXT_CAPACITY);
     harness->text_size = harness->document.size;
-    document_read(&harness->document, 0, harness->text_size, harness->text);
+    document_read(&harness->document, 0, harness->text, harness->text_size);
     text_lines_split(&harness->document_lines, harness->text, harness->text_size);
     ASSERT(harness->document_lines.line_count == document_line_count(&harness->document));
 }
@@ -1084,7 +1084,7 @@ static void test_jobs_and_refine_share_a_base() {
             job->is_finished.store(false);
             if (job_index == 0) {
                 array_clear(&snapshot_text);
-                document_read(&document, 0, document.size, array_append(&snapshot_text, document.size));
+                document_read(&document, 0, array_append(&snapshot_text, document.size), document.size);
             }
             int32_t create_result = pthread_create(&threads[job_index], nullptr, compute_job_run, job);
             ASSERT(create_result == 0);

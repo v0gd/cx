@@ -317,7 +317,7 @@ static void text_append(Array<uint8_t> *text, const uint8_t *bytes, uint64_t siz
 
 static void text_append_code_point(Array<uint8_t> *text, uint32_t code_point) {
     uint8_t bytes[4];
-    text_append(text, bytes, utf8_encode(code_point, bytes));
+    text_append(text, bytes, utf8_encode(code_point, bytes, sizeof(bytes)));
 }
 
 constexpr uint32_t WIDE_CODE_POINTS[] = {0x4E2D, 0x6587, 0x3042, 0xFF21, 0xAC00, 0x1F600, 0x1F469, 0x3000};

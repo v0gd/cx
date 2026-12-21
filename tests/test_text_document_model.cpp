@@ -324,7 +324,7 @@ static void check_all(const Document *document, Model *model, uint64_t *random, 
     if (document_line_count(document) != line_count) return;
 
     if (level != CheckLevel::Samples) {
-        document_read(document, 0, size, model->read_bytes.items);
+        document_read(document, 0, model->read_bytes.items, size);
         CHECK(memcmp(model->read_bytes.items, bytes, size) == 0);
     }
     for (uint32_t round = 0; round < 4 && size > 0; round += 1) {
@@ -333,7 +333,7 @@ static void check_all(const Document *document, Model *model, uint64_t *random, 
         if (round & 1) read_size = minimum<uint64_t>(read_size, 9);
         // The target ends at the inaccessible page behind the array.
         uint8_t *target = model->read_bytes.items + model->read_bytes.capacity - read_size;
-        document_read(document, offset, read_size, target);
+        document_read(document, offset, target, read_size);
         CHECK(memcmp(target, bytes + offset, read_size) == 0);
     }
 
@@ -705,7 +705,7 @@ static String random_text(uint64_t *random, uint64_t size, Arena *arena) {
             data[offset++] = '\r';
         } else if (kind < 90) {
             uint32_t code_points[4] = {0xE9, 0x20AC, 0x1F600, 0x301};
-            offset += utf8_encode(code_points[random_next(random) % 4], data + offset);
+            offset += utf8_encode(code_points[random_next(random) % 4], data + offset, size + 4 - offset);
         } else if (kind < 95) {
             data[offset++] = (uint8_t)(0x80 + random_next(random) % 0x80);
         } else {
@@ -1106,7 +1106,7 @@ static void test_piece_limit(uint64_t seed, uint64_t round_count) {
         uint64_t undo_group = 1;
         CHECK(document_undo(document, UINT64_MAX, &undo_group) == DocumentUndoResult::Finished && undo_group == 0);
         CHECK(document->size == original.size && document->piece_count == 1);
-        document_read(document, 0, original.size, model->read_bytes.items);
+        document_read(document, 0, model->read_bytes.items, original.size);
         CHECK(memcmp(model->read_bytes.items, original.data, original.size) == 0);
     }
     printf("piece limit: %llu calls refused for pieces, %llu calls forgot undo groups, %llu rounds at the limit\n",

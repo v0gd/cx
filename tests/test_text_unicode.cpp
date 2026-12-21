@@ -338,7 +338,7 @@ static Array<uint32_t> scratch_unit_items;
 
 static void text_append_code_point(Array<uint8_t> *text, uint32_t code_point) {
     uint8_t bytes[4];
-    uint32_t size = utf8_encode(code_point, bytes);
+    uint32_t size = utf8_encode(code_point, bytes, sizeof(bytes));
     uint8_t *added = array_append(text, size);
     ASSERT(added != nullptr);
     memcpy(added, bytes, size);
@@ -1920,7 +1920,7 @@ static void test_joiner_at_size_limit() {
 
 static bool escape_has_digits(Cluster cluster, String expected_digits) {
     uint8_t digits[6] = {};
-    uint32_t digit_count = cluster_write_escape_digits(cluster, digits);
+    uint32_t digit_count = cluster_write_escape_digits(cluster, digits, sizeof(digits));
     return string_equals(String{digits, digit_count}, expected_digits);
 }
 
@@ -1950,13 +1950,22 @@ static void test_escape_digits() {
         // Six bytes directly in front of the fence: a seventh digit would fault.
         const uint8_t unwritten[6] = {'?', '?', '?', '?', '?', '?'};
         uint8_t *digits = (uint8_t *)fenced_memory_place_at_end(&fence, String{unwritten, 6}).data;
-        uint32_t digit_count = cluster_write_escape_digits(cluster, digits);
+        uint32_t digit_count = cluster_write_escape_digits(cluster, digits, 6);
         bool is_matching = digit_count == expected_count && digit_count == cluster.cell_count &&
                            memcmp(digits, expected_digits, expected_count) == 0;
         for (uint32_t index = expected_count; index < 6; index += 1) {
             if (digits[index] != '?') is_matching = false;
         }
         if (!is_matching) mismatch_count += 1;
+        // A buffer of exactly the digits, which ends at the fence, and every smaller one, which is
+        // refused and stays as it was.
+        for (uint32_t capacity = 0; capacity <= expected_count; capacity += 1) {
+            uint8_t *exact_digits = (uint8_t *)fenced_memory_place_at_end(&fence, String{unwritten, capacity}).data;
+            uint32_t written_count = cluster_write_escape_digits(cluster, exact_digits, capacity);
+            bool is_refused = written_count == 0 && memcmp(exact_digits, unwritten, capacity) == 0;
+            bool is_written = written_count == expected_count && memcmp(exact_digits, expected_digits, expected_count) == 0;
+            if (capacity < expected_count ? !is_refused : !is_written) mismatch_count += 1;
+        }
     }
     CHECK(mismatch_count == 0);
     // 31 C0 controls without the tab character, DEL, 32 C1 controls, 128 byte values, and the
@@ -1981,7 +1990,7 @@ static void segment_fill(Array<uint8_t> *text, const uint32_t *unit, uint64_t un
     uint64_t index = 0;
     while (text->count < SEGMENT_SIZE) {
         uint8_t bytes[4];
-        uint64_t size = utf8_encode(unit[index % unit_count], bytes);
+        uint64_t size = utf8_encode(unit[index % unit_count], bytes, sizeof(bytes));
         uint64_t room = SEGMENT_SIZE - text->count;
         if (size > room && !should_cut_last) break;
         size = minimum(size, room);

@@ -7,8 +7,12 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cerrno>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 // The model is written from text/search.h alone: its own UTF-8 decoder (by the value ranges of the
 // code points, not by the ranges of the second byte), a table of the offsets at which a decoding
@@ -254,7 +258,7 @@ static void report_mismatch(const char *what, const Document *document, String p
             (unsigned long long)end_offset, (long long)expected, (long long)actual);
     if (document->size <= 64 && pattern.size <= 64) {
         uint8_t text[64];
-        document_read(document, 0, document->size, text);
+        document_read(document, 0, text, document->size);
         fprintf(stderr, "    text:");
         for (uint64_t index = 0; index < document->size; index += 1) fprintf(stderr, " %02X", text[index]);
         fprintf(stderr, "\n    pattern:");
@@ -1212,6 +1216,134 @@ static void test_snapshot_position_cost(Arena *arena) {
     arena_rewind(arena, arena_used_size);
 }
 
+constexpr int32_t CHILD_EXIT_RETURNED = 70;         // with the matches that a zero-filled position gets
+constexpr int32_t CHILD_EXIT_RETURNED_OTHER = 71;   // with other matches
+constexpr int32_t CHILD_EXIT_ASSERTED = 72;
+constexpr int32_t CHILD_EXIT_FAULTED = 73;
+
+static void child_exit_on_signal(int signal_number) {
+    _exit(signal_number == SIGABRT ? CHILD_EXIT_ASSERTED : CHILD_EXIT_FAULTED);
+}
+
+// What one call for the matches from `start_offset` on does with `position`, tried in a child
+// process because an ASSERT ends the process. Returns one of the exit codes above, or -1.
+static int32_t snapshot_search_outcome(const DocumentSnapshot *snapshot, String pattern, uint64_t start_offset,
+                                       DocumentSnapshotSearchPosition position) {
+    constexpr uint32_t CAPACITY = 64;
+    uint64_t expected_offsets[CAPACITY];
+    uint64_t actual_offsets[CAPACITY];
+    uint64_t next_offset;
+    DocumentSnapshotSearchPosition start_position = {};
+    uint32_t expected_count = document_snapshot_search_matches(snapshot, pattern, {true, false}, start_offset, UINT64_MAX,
+                                                               &start_position, expected_offsets, CAPACITY, &next_offset);
+    fflush(stdout);
+    fflush(stderr);
+    pid_t child = fork();
+    ASSERT(child >= 0);
+    if (child == 0) {
+        signal(SIGABRT, child_exit_on_signal);
+        signal(SIGSEGV, child_exit_on_signal);
+        signal(SIGBUS, child_exit_on_signal);
+        // The message of an expected ASSERT would read like a failure of the test.
+        if (freopen("/dev/null", "w", stderr) == nullptr) _exit(1);
+        uint32_t actual_count = document_snapshot_search_matches(snapshot, pattern, {true, false}, start_offset, UINT64_MAX,
+                                                                 &position, actual_offsets, CAPACITY, &next_offset);
+        bool is_equal = actual_count == expected_count &&
+                        memcmp(actual_offsets, expected_offsets, expected_count * sizeof(uint64_t)) == 0;
+        _exit(is_equal ? CHILD_EXIT_RETURNED : CHILD_EXIT_RETURNED_OTHER);
+    }
+    int32_t status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// A position that has left the start and is given a snapshot with other pieces stops the process;
+// one that stands at the start is good for every snapshot.
+static void test_snapshot_position_of_other_snapshot(Arena *arena) {
+    constexpr uint64_t TEXT_SIZE = 4000;
+    constexpr uint64_t EDIT_COUNT = 500;
+    uint64_t arena_used_size = arena->used_size;
+    uint64_t random_state = 31;
+    uint8_t *text_bytes = arena_allocate_array<uint8_t>(arena, TEXT_SIZE);
+    fill_text(text_bytes, TEXT_SIZE, Alphabet::TwoLetters, &random_state);
+    String text = {text_bytes, TEXT_SIZE};
+    String pattern = {text_bytes + TEXT_SIZE - 12, 8};
+    DocumentEdit *edits = arena_allocate_array<DocumentEdit>(arena, EDIT_COUNT);
+
+    // Two documents of the same text, the same size, the same change_sequence and the same number
+    // of pieces, which are 1 byte long in one and 3 bytes in the other.
+    Document documents[2];
+    DocumentSnapshot snapshots[2];
+    for (uint64_t index = 0; index < 2; index += 1) {
+        uint64_t piece_size = index == 0 ? 1 : 3;
+        ASSERT(document_create(&documents[index], text, 0, nullptr));
+        for (uint64_t edit = 0; edit < EDIT_COUNT; edit += 1) {
+            uint64_t offset = edit * 2 * piece_size;
+            edits[edit] = {offset, piece_size, {text_bytes + offset, piece_size}};
+        }
+        ASSERT(document_apply_edits(&documents[index], edits, EDIT_COUNT, 1));
+        ASSERT(document_snapshot_create(&snapshots[index], &documents[index], arena));
+    }
+    CHECK(snapshots[0].change_sequence == snapshots[1].change_sequence && snapshots[0].size == snapshots[1].size);
+    CHECK(snapshots[0].piece_count == snapshots[1].piece_count);
+
+    uint64_t match_offset;
+    uint64_t next_offset;
+    DocumentSnapshotSearchPosition far_position = {};
+    document_snapshot_search_matches(&snapshots[0], pattern, {true, false}, 900, 1000, &far_position, &match_offset, 1,
+                                     &next_offset);
+    CHECK(far_position.piece_index > 0);
+    DocumentSnapshotSearchPosition returned_position = far_position;
+    document_snapshot_search_matches(&snapshots[0], string_literal("#"), {true, false}, 0, 1, &returned_position,
+                                     &match_offset, 1, &next_offset);
+    CHECK(returned_position.piece_index == 0 && returned_position.piece_offset == 0);
+
+    DocumentSnapshot copied_snapshot = snapshots[0];
+    DocumentSnapshot second_snapshot;
+    ASSERT(document_snapshot_create(&second_snapshot, &documents[0], arena));
+    CHECK(snapshot_search_outcome(&snapshots[0], pattern, 0, far_position) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&copied_snapshot, pattern, 0, far_position) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&second_snapshot, pattern, 0, far_position) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&snapshots[1], pattern, 0, {}) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&snapshots[1], pattern, 0, returned_position) == CHILD_EXIT_RETURNED);
+
+    // The snapshot of another document, searched in front of and behind where the position stands.
+    CHECK(snapshot_search_outcome(&snapshots[1], pattern, 0, far_position) == CHILD_EXIT_ASSERTED);
+    CHECK(snapshot_search_outcome(&snapshots[1], pattern, 2000, far_position) == CHILD_EXIT_ASSERTED);
+    // A position that stands at the start again belongs to the snapshot of its next call.
+    document_snapshot_search_matches(&snapshots[1], pattern, {true, false}, 900, 1000, &returned_position, &match_offset, 1,
+                                     &next_offset);
+    CHECK(returned_position.piece_index > 0);
+    CHECK(snapshot_search_outcome(&snapshots[1], pattern, 0, returned_position) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&snapshots[0], pattern, 0, returned_position) == CHILD_EXIT_ASSERTED);
+
+    // A later snapshot of the same document: one byte in front of the position is gone.
+    DocumentEdit removal = {10, 1, {}};
+    ASSERT(document_apply_edits(&documents[0], &removal, 1, 2));
+    DocumentSnapshot later_snapshot;
+    ASSERT(document_snapshot_create(&later_snapshot, &documents[0], arena));
+    CHECK(snapshot_search_outcome(&later_snapshot, pattern, 0, {}) == CHILD_EXIT_RETURNED);
+    CHECK(snapshot_search_outcome(&later_snapshot, pattern, 0, far_position) == CHILD_EXIT_ASSERTED);
+    CHECK(snapshot_search_outcome(&later_snapshot, pattern, 2000, far_position) == CHILD_EXIT_ASSERTED);
+    // The snapshot from before the edit is still what it was.
+    CHECK(snapshot_search_outcome(&snapshots[0], pattern, 2000, far_position) == CHILD_EXIT_RETURNED);
+
+    // A call that searches nothing does not look at the position.
+    DocumentSnapshotSearchPosition unused_position = far_position;
+    CHECK(document_snapshot_search_matches(&later_snapshot, pattern, {true, false}, 0, UINT64_MAX, &unused_position,
+                                           &match_offset, 0, &next_offset) == 0);
+    CHECK(document_snapshot_search_matches(&later_snapshot, pattern, {true, false}, 50, 50, &unused_position, &match_offset,
+                                           1, &next_offset) == 0);
+    CHECK(memcmp(&unused_position, &far_position, sizeof(far_position)) == 0);
+
+    document_destroy(&documents[0]);
+    document_destroy(&documents[1]);
+    arena_rewind(arena, arena_used_size);
+}
+
 // The stack that the searches use, measured: they run on a thread whose stack was filled with a
 // marker, and the lowest address that lost the marker tells how deep they went.
 struct StackProbe {
@@ -1367,6 +1499,7 @@ int32_t main() {
     test_snapshot_random_texts(&arena);
     test_snapshot_on_worker_thread(&arena);
     test_snapshot_position_cost(&arena);
+    test_snapshot_position_of_other_snapshot(&arena);
     test_stack_use(&arena);
     test_snapshot_speed(&arena);
     arena_destroy(&arena);
