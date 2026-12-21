@@ -16,8 +16,12 @@ constexpr uint64_t DIFF_LINES_ANCHOR_REGION_LINE_LIMIT = 1024;
 constexpr uint64_t DIFF_LINES_PROBE_LIMIT_PER_LINE = 32;
 // A shortest edit script of n changed lines is found after n / 2 edits, rounded up, from each end.
 // A region gets a shortest script when the search for it takes no more rounds than this. Otherwise
-// it is split at its anchors or, when it has none, cut where the search stands.
+// it is split at its anchors. A region without anchors is searched for as many rounds as the work
+// allows, never fewer than this, and cut where the search stands then.
 constexpr uint64_t DIFF_LINES_SCRIPT_ROUND_LIMIT = DIFF_LINES_SHORT_SCRIPT_LINE_COUNT / 2;
+// Work per line of a region that one round of a search is taken to cost before a cut has shown
+// what it costs there.
+constexpr uint64_t DIFF_LINES_CUT_WORK_PER_ROUND = 4;
 // When a region is cut in two the smaller part is taken first, so the parts waiting on the stack at
 // least halve from one to the next, and 32 bits of line numbers cannot need more.
 constexpr uint32_t DIFF_LINES_REGION_STACK_CAPACITY = 40;
@@ -69,16 +73,23 @@ struct DiffLinesState {
     // counted last or, while the unique lines of that region are sorted, the unique line before it.
     uint32_t *base_links;
     uint64_t work_left;
+    // The part of work_left that is kept for the regions below the one being resolved.
+    uint64_t work_reserved;
     uint64_t work_until_control;
     JobControl *control;
     bool is_complete;
+    // Set together with a false is_complete when it was the work that ran out.
+    bool is_out_of_work;
+    // Searches that were cut for lack of work: with any, the hunks are not those of unlimited work.
+    uint64_t cut_count;
 };
 
 // Accounts for `work` units about to be done. False when the work limit does not cover them or the
 // job is cancelled: the caller then leaves what it was about to do undone.
 static bool diff_lines_spend_work(DiffLinesState *state, uint64_t work) {
     if (!state->is_complete) return false;
-    if (work > state->work_left) {
+    if (work > state->work_left - state->work_reserved) {
+        state->is_out_of_work = true;
         state->is_complete = false;
         return false;
     }
@@ -351,20 +362,19 @@ static void diff_lines_match_longest_run(DiffLinesState *state, DiffLinesRegion 
 }
 
 // Matches the equal lines at the start and at the end of the region and takes them out of it, as
-// far as the job is not cancelled. Here and below, `base_lines` and `document_lines` hold one value
-// per line of the state that is equal exactly for equal lines: the classes or the hashes.
-template <typename Line>
-static void diff_lines_trim_region(DiffLinesState *state, const Line *base_lines, const Line *document_lines,
-                                   DiffLinesRegion *region) {
+// far as the job is not cancelled.
+static void diff_lines_trim_region(DiffLinesState *state, DiffLinesRegion *region) {
+    const uint64_t *base_hashes = state->base_hashes;
+    const uint64_t *document_hashes = state->document_hashes;
     while (region->base_start_line < region->base_end_line && region->document_start_line < region->document_end_line &&
-           base_lines[region->base_start_line] == document_lines[region->document_start_line]) {
+           base_hashes[region->base_start_line] == document_hashes[region->document_start_line]) {
         if (diff_lines_is_cancelled_at(state, region->base_start_line)) return;
         diff_lines_match_pair(state, region->base_start_line, region->document_start_line);
         region->base_start_line += 1;
         region->document_start_line += 1;
     }
     while (region->base_start_line < region->base_end_line && region->document_start_line < region->document_end_line &&
-           base_lines[region->base_end_line - 1] == document_lines[region->document_end_line - 1]) {
+           base_hashes[region->base_end_line - 1] == document_hashes[region->document_end_line - 1]) {
         if (diff_lines_is_cancelled_at(state, region->base_end_line)) return;
         region->base_end_line -= 1;
         region->document_end_line -= 1;
@@ -388,14 +398,13 @@ static uint64_t diff_lines_middle_entry_count(DiffLinesRegion region, uint64_t r
 //
 // When the searches have not met after `round_limit` edits from each end, the script is long: the
 // function returns false, or with `is_cutting` the point where the search that came further stands,
-// which need not be on a shortest script but keeps the cost per line of the region below a constant.
-// False also when the work ran out.
-template <typename Line>
-static bool diff_lines_find_middle(DiffLinesState *state, const Line *base_lines, const Line *document_lines,
-                                   DiffLinesRegion region, uint64_t round_limit, bool is_cutting, int32_t *forward,
-                                   int32_t *backward, uint32_t *middle_base_line, uint32_t *middle_document_line) {
-    base_lines += region.base_start_line;
-    document_lines += region.document_start_line;
+// which need not be on a shortest script, and in `cut_line_count` the lines of the region that this
+// search has behind it (0 for a point on a shortest script). False also when the work ran out.
+static bool diff_lines_find_middle(DiffLinesState *state, DiffLinesRegion region, uint64_t round_limit, bool is_cutting,
+                                   int32_t *forward, int32_t *backward, uint32_t *middle_base_line,
+                                   uint32_t *middle_document_line, uint64_t *cut_line_count) {
+    const uint64_t *base_hashes = state->base_hashes + region.base_start_line;
+    const uint64_t *document_hashes = state->document_hashes + region.document_start_line;
     int64_t base_line_count = region.base_end_line - region.base_start_line;
     int64_t document_line_count = region.document_end_line - region.document_start_line;
     int64_t distance_limit = (int64_t)minimum(round_limit, (uint64_t)(base_line_count + document_line_count));
@@ -408,6 +417,7 @@ static bool diff_lines_find_middle(DiffLinesState *state, const Line *base_lines
     int64_t backward_first_diagonal = maximum(-document_line_count, delta - distance_limit) - 1;
     int64_t backward_last_diagonal = minimum(base_line_count, delta + distance_limit) + 1;
     int64_t entry_count = (int64_t)diff_lines_middle_entry_count(region, round_limit);
+    *cut_line_count = 0;
     ASSERT(forward_last_diagonal - forward_first_diagonal < entry_count);
     ASSERT(backward_last_diagonal - backward_first_diagonal < entry_count);
     if (!diff_lines_spend_work(state, (uint64_t)entry_count)) return false;
@@ -432,7 +442,7 @@ static bool diff_lines_find_middle(DiffLinesState *state, const Line *base_lines
                 int64_t document_line = base_line - diagonal;
                 int64_t run_start_line = base_line;
                 while (base_line < base_line_count && document_line < document_line_count &&
-                       base_lines[base_line] == document_lines[document_line]) {
+                       base_hashes[base_line] == document_hashes[document_line]) {
                     base_line += 1;
                     document_line += 1;
                 }
@@ -459,7 +469,8 @@ static bool diff_lines_find_middle(DiffLinesState *state, const Line *base_lines
             if (base_line != INT32_MAX) {
                 int64_t document_line = base_line - diagonal;
                 int64_t run_end_line = base_line;
-                while (base_line > 0 && document_line > 0 && base_lines[base_line - 1] == document_lines[document_line - 1]) {
+                while (base_line > 0 && document_line > 0 &&
+                       base_hashes[base_line - 1] == document_hashes[document_line - 1]) {
                     base_line -= 1;
                     document_line -= 1;
                 }
@@ -504,22 +515,50 @@ static bool diff_lines_find_middle(DiffLinesState *state, const Line *base_lines
     if (best_line_count == 0) return false;
     *middle_base_line = region.base_start_line + (uint32_t)best_base_line;
     *middle_document_line = region.document_start_line + (uint32_t)best_document_line;
+    *cut_line_count = (uint64_t)best_line_count;
     return true;
 }
 
 // Matches the lines that an edit script of the region keeps. Without `is_cutting` it is a shortest
-// script, when one is found with at most `round_limit` edits from each end; otherwise nothing is
-// matched and the function returns false. With `is_cutting` it is a script made of pieces that are
-// each a shortest one (diff_lines_find_middle). The parts a middle point leaves are searched in turn
-// from an explicit stack; those of a shortest script have shorter ones, so the same limit finds
-// them. The smaller part is taken first: the parts waiting at least halve from one to the next.
-template <typename Line>
-static bool diff_lines_match_script(DiffLinesState *state, const Line *base_lines, const Line *document_lines,
-                                    DiffLinesRegion first_region, uint64_t round_limit, bool is_cutting, Arena *scratch) {
+// script, when one is found with at most DIFF_LINES_SCRIPT_ROUND_LIMIT edits from each end;
+// otherwise nothing is matched and the function returns false. With `is_cutting` it is a shortest
+// script when the work allows the search for it, and otherwise one made of pieces that are each a
+// shortest one (diff_lines_find_middle).
+//
+// How many rounds a search may take before it is cut follows the work: the first cut assumes
+// DIFF_LINES_CUT_WORK_PER_ROUND, every later one what the work since the cut before it has shown,
+// so that the lines still unmatched cost what is left for them. A look-ahead at most doubles from
+// one cut to the next: a cut that came cheap says little about the lines behind it.
+//
+// The parts a middle point leaves are searched in turn from an explicit stack; those of a shortest
+// script have shorter ones, so the same limit finds them. The smaller part is taken first: the
+// parts waiting at least halve from one to the next.
+static bool diff_lines_match_script(DiffLinesState *state, DiffLinesRegion first_region, bool is_cutting, Arena *scratch) {
     uint64_t scratch_used_size = scratch->used_size;
-    uint64_t entry_count = diff_lines_middle_entry_count(first_region, round_limit);
-    int32_t *forward = arena_allocate_array<int32_t>(scratch, entry_count);
-    int32_t *backward = arena_allocate_array<int32_t>(scratch, entry_count);
+    uint64_t line_count_left = diff_lines_region_line_count(first_region);
+    uint64_t round_limit = DIFF_LINES_SCRIPT_ROUND_LIMIT;
+    // With less scratch than a search of any length needs, there is room for the shortest look-ahead only.
+    uint64_t round_capacity = DIFF_LINES_SCRIPT_ROUND_LIMIT;
+    int32_t *forward = nullptr;
+    int32_t *backward = nullptr;
+    if (is_cutting) {
+        uint64_t entry_count = diff_lines_middle_entry_count(first_region, line_count_left);
+        forward = arena_allocate_array<int32_t>(scratch, entry_count);
+        backward = arena_allocate_array<int32_t>(scratch, entry_count);
+        if (forward != nullptr && backward != nullptr) {
+            round_capacity = maximum(line_count_left, DIFF_LINES_SCRIPT_ROUND_LIMIT);
+        } else {
+            arena_rewind(scratch, scratch_used_size);
+            forward = nullptr;
+        }
+        uint64_t work_per_line = (state->work_left - state->work_reserved) / line_count_left;
+        round_limit = clamp(work_per_line / DIFF_LINES_CUT_WORK_PER_ROUND, round_limit, round_capacity);
+    }
+    if (forward == nullptr) {
+        uint64_t entry_count = diff_lines_middle_entry_count(first_region, DIFF_LINES_SCRIPT_ROUND_LIMIT);
+        forward = arena_allocate_array<int32_t>(scratch, entry_count);
+        backward = arena_allocate_array<int32_t>(scratch, entry_count);
+    }
     if (forward == nullptr || backward == nullptr) {
         arena_rewind(scratch, scratch_used_size);
         state->is_complete = false;
@@ -529,20 +568,42 @@ static bool diff_lines_match_script(DiffLinesState *state, const Line *base_line
     uint32_t stack_count = 1;
     stack[0] = first_region;
     bool is_found = false;
+    uint64_t work_left_at_cut = state->work_left;
     while (stack_count > 0 && state->is_complete) {
         stack_count -= 1;
         DiffLinesRegion region = stack[stack_count];
-        diff_lines_trim_region(state, base_lines, document_lines, &region);
-        if (region.base_start_line == region.base_end_line || region.document_start_line == region.document_end_line) continue;
+        uint64_t untrimmed_line_count = diff_lines_region_line_count(region);
+        diff_lines_trim_region(state, &region);
+        if (region.base_start_line == region.base_end_line || region.document_start_line == region.document_end_line) {
+            line_count_left -= untrimmed_line_count;
+            continue;
+        }
+        line_count_left -= untrimmed_line_count - diff_lines_region_line_count(region);
 
         uint32_t middle_base_line;
         uint32_t middle_document_line;
-        if (!diff_lines_find_middle(state, base_lines, document_lines, region, round_limit, is_cutting, forward, backward,
-                                    &middle_base_line, &middle_document_line)) {
+        uint64_t cut_line_count;
+        if (!diff_lines_find_middle(state, region, round_limit, is_cutting, forward, backward, &middle_base_line,
+                                    &middle_document_line, &cut_line_count)) {
             if (!is_found) break;
+            line_count_left -= diff_lines_region_line_count(region);
             continue;
         }
         is_found = true;
+        if (cut_line_count > 0) {
+            state->cut_count += 1;
+            uint64_t work = work_left_at_cut - state->work_left;
+            work_left_at_cut = state->work_left;
+            uint64_t work_per_line = (state->work_left - state->work_reserved) / line_count_left;
+            // What the lines of this cut may cost against what the lines since the last cut did cost.
+            __uint128_t affordable_round_limit =
+                (__uint128_t)work_per_line * cut_line_count * round_limit / maximum(work, 1ull);
+            if (affordable_round_limit >= 2 * round_limit) {
+                round_limit = minimum(2 * round_limit, round_capacity);
+            } else if (affordable_round_limit < round_limit) {
+                round_limit = maximum((uint64_t)affordable_round_limit, DIFF_LINES_SCRIPT_ROUND_LIMIT);
+            }
+        }
         DiffLinesRegion smaller = {region.base_start_line, middle_base_line, region.document_start_line, middle_document_line};
         DiffLinesRegion larger = {middle_base_line, region.base_end_line, middle_document_line, region.document_end_line};
         ASSERT(diff_lines_region_line_count(smaller) > 0 && diff_lines_region_line_count(larger) > 0);
@@ -567,7 +628,7 @@ static bool diff_lines_split_region(DiffLinesState *state, DiffLinesRegion regio
     // Looking at every line once is among the passes each call makes; only what follows is work.
     bool is_whole = diff_lines_region_line_count(region) == (uint64_t)state->base_line_count + state->document_line_count;
     if (!is_whole && !diff_lines_spend_work(state, diff_lines_region_line_count(region))) return false;
-    diff_lines_trim_region(state, state->base_classes, state->document_classes, &region);
+    diff_lines_trim_region(state, &region);
     uint32_t base_line_count = region.base_end_line - region.base_start_line;
     uint32_t document_line_count = region.document_end_line - region.document_start_line;
     if (base_line_count == 0 || document_line_count == 0) return state->matched_line_count > matched_line_count;
@@ -589,16 +650,14 @@ static bool diff_lines_split_region(DiffLinesState *state, DiffLinesRegion regio
     bool has_anchors = unique_line_count > 0 || (rarest_pair_count <= DIFF_LINES_ANCHOR_PAIR_LIMIT &&
                                                  diff_lines_region_line_count(region) <= DIFF_LINES_ANCHOR_REGION_LINE_LIMIT);
     if (!has_anchors) {
-        diff_lines_match_script(state, state->base_classes, state->document_classes, region, DIFF_LINES_SCRIPT_ROUND_LIMIT, true,
-                                scratch);
+        diff_lines_match_script(state, region, true, scratch);
         return state->matched_line_count > matched_line_count;
     }
     // A few changed lines are what a person sees when a few lines suffice, whatever the rare lines
     // suggest: one unique line that moved far would otherwise tear its surroundings apart. For the
     // region of all lines diff_lines has tried that already.
     if (!is_whole && base_line_count > 1 && document_line_count > 1 &&
-        diff_lines_match_script(state, state->base_classes, state->document_classes, region, DIFF_LINES_SCRIPT_ROUND_LIMIT, false,
-                                scratch)) {
+        diff_lines_match_script(state, region, false, scratch)) {
         return state->matched_line_count > matched_line_count;
     }
     if (!state->is_complete) return state->matched_line_count > matched_line_count;
@@ -612,12 +671,36 @@ static bool diff_lines_split_region(DiffLinesState *state, DiffLinesRegion regio
     return state->matched_line_count > matched_line_count;
 }
 
+// `line_count` of `total_line_count` lines as a share of the work limit, rounded down. Both counts
+// are below 2^32, which keeps the second product inside 64 bits.
+static uint64_t diff_lines_work_share(uint64_t work_limit, uint64_t line_count, uint64_t total_line_count) {
+    return work_limit / total_line_count * line_count + work_limit % total_line_count * line_count / total_line_count;
+}
+
 // Walks over the unmatched regions in ascending order. A region in which lines were matched is
 // walked over again, so that what is left of it is found as smaller regions, without a stack.
+//
+// The work limit is spread over the lines: on the first walk a region gets the share that belongs
+// to the lines down to its end, less what the regions above it have used. An expensive region can
+// therefore use up what cheaper regions above it have left, but never the share of a region below
+// it. A region that needs more is left as it was found, unless a search in it was cut, and is
+// resolved on a second walk, from the top, with all the work that is left then. The region of all
+// lines comes first and may use everything: the shares are of what it leaves.
 static void diff_lines_match_lines(DiffLinesState *state, Arena *scratch) {
+    uint64_t line_count = (uint64_t)state->base_line_count + state->document_line_count;
+    uint64_t spread_work = state->work_left;
+    bool is_spreading = true;
+    bool has_starved_region = false;
     uint32_t base_line = 0;
     uint32_t document_line = 0;
-    while (state->is_complete && (base_line < state->base_line_count || document_line < state->document_line_count)) {
+    while (state->is_complete) {
+        if (base_line == state->base_line_count && document_line == state->document_line_count) {
+            if (!is_spreading || !has_starved_region) break;
+            is_spreading = false;
+            base_line = 0;
+            document_line = 0;
+            continue;
+        }
         if (base_line < state->base_line_count && document_line < state->document_line_count &&
             state->base_is_matched[base_line] != 0 && state->document_is_matched[document_line] != 0) {
             base_line += 1;
@@ -634,9 +717,34 @@ static void diff_lines_match_lines(DiffLinesState *state, Arena *scratch) {
             region.document_end_line += 1;
             diff_lines_is_cancelled_at(state, region.document_end_line);
         }
-        if (region.base_start_line < region.base_end_line && region.document_start_line < region.document_end_line &&
-            diff_lines_split_region(state, region, scratch)) {
-            continue;
+        if (region.base_start_line < region.base_end_line && region.document_start_line < region.document_end_line) {
+            bool is_whole = diff_lines_region_line_count(region) == line_count;
+            uint64_t line_count_below = line_count - region.base_end_line - region.document_end_line;
+            uint64_t matched_line_count = state->matched_line_count;
+            uint64_t cut_count = state->cut_count;
+            state->work_reserved = 0;
+            if (is_spreading) {
+                state->work_reserved =
+                    minimum(state->work_left, diff_lines_work_share(spread_work, line_count_below, line_count));
+            }
+            bool is_split = diff_lines_split_region(state, region, scratch);
+            if (is_whole) spread_work = state->work_left;
+            // Work that ran out with nothing kept back will not do on a second walk either.
+            if (is_spreading && state->is_out_of_work && state->work_reserved > 0) {
+                state->is_out_of_work = false;
+                state->is_complete = true;
+                has_starved_region = true;
+                if (state->cut_count == cut_count) {
+                    // What the second walk makes of the region must not depend on how far this one came.
+                    memset(state->base_is_matched + region.base_start_line, 0,
+                           region.base_end_line - region.base_start_line);
+                    memset(state->document_is_matched + region.document_start_line, 0,
+                           region.document_end_line - region.document_start_line);
+                    state->matched_line_count = matched_line_count;
+                }
+            } else if (is_split) {
+                continue;
+            }
         }
         base_line = region.base_end_line;
         document_line = region.document_end_line;
@@ -760,8 +868,7 @@ bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uin
     // search is one of the passes each call makes: it ends after a fixed number of rounds, each a
     // fixed number of runs over lines, so the work limit starts to count behind it.
     DiffLinesRegion whole = {0, state.base_line_count, 0, state.document_line_count};
-    bool is_matched = diff_lines_match_script(&state, state.base_hashes, state.document_hashes, whole,
-                                              DIFF_LINES_SCRIPT_ROUND_LIMIT, false, scratch);
+    bool is_matched = diff_lines_match_script(&state, whole, false, scratch);
     state.work_left = work_limit;
     if (!is_matched && state.is_complete) {
         state.base_classes = arena_allocate_array<uint32_t>(scratch, base_rest_line_count);
@@ -780,5 +887,5 @@ bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uin
     }
     diff_lines_append_hunks(&state, hunks, first_hunk);
     arena_rewind(scratch, scratch_used_size);
-    return state.is_complete;
+    return state.is_complete && state.cut_count == 0;
 }

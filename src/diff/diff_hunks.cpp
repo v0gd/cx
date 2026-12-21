@@ -19,6 +19,13 @@ bool diff_hunks_apply_change(Array<DiffHunk> *hunks, uint64_t first_line, uint64
         __builtin_add_overflow(inserted_end_line, 1, &inserted_end_line)) {
         return false;
     }
+    // The last hunk ends at the highest line number there is to move.
+    uint64_t moved_end_line = removed_end_line;
+    if (hunks->count > 0) {
+        const DiffHunk *last = &hunks->items[hunks->count - 1];
+        moved_end_line = maximum(moved_end_line, last->document_first_line + last->document_line_count);
+    }
+    if (__builtin_add_overflow(moved_end_line - removed_end_line, inserted_end_line, &moved_end_line)) return false;
 
     // A hunk is touched when no equal line separates it from the replaced lines.
     uint64_t first_touched = 0;

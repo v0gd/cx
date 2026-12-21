@@ -2,6 +2,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
+#include "base/string.h"
 #include "diff/diff.h"
 #include "test.h"
 
@@ -557,6 +558,490 @@ static void test_structured_inputs() {
     arena_destroy(&scratch);
 }
 
+// A large difference that no work limit of this size resolves, and far behind it a small edit between
+// lines that also occur inside the large difference, so that only a look at its own region finds it:
+// the limit is spread over the regions, and the small edit comes out as exactly its one added line.
+static void test_small_edit_behind_expensive_region() {
+    constexpr uint64_t EXPENSIVE_LINE_COUNT = 20000;
+    constexpr uint64_t UNIQUE_LINE_COUNT = 1000;
+    constexpr uint64_t LINE_CAPACITY = EXPENSIVE_LINE_COUNT + 2 * UNIQUE_LINE_COUNT + 16;
+    Arena scratch = arena_create(LINE_CAPACITY * 2 * DIFF_SCRATCH_SIZE_PER_LINE);
+    Array<DiffHunk> hunks = array_create<DiffHunk>(LINE_CAPACITY);
+    Array<uint64_t> base = array_create<uint64_t>(LINE_CAPACITY);
+    Array<uint64_t> document = array_create<uint64_t>(LINE_CAPACITY);
+    uint64_t random_state = 77;
+    for (uint64_t index = 0; index < EXPENSIVE_LINE_COUNT; index++) {
+        *array_append(&base) = random_next(&random_state) % 4;
+        *array_append(&document) = random_next(&random_state) % 4;
+    }
+    for (uint64_t index = 0; index < UNIQUE_LINE_COUNT; index++) {
+        *array_append(&base) = 1000 + index;
+        *array_append(&document) = 1000 + index;
+    }
+    uint64_t edit_base_line = base.count + 1;
+    uint64_t edit_document_line = document.count + 1;
+    uint64_t base_edit[] = {0, 1, 0, 1};
+    uint64_t document_edit[] = {0, 999999, 1, 0, 1};
+    memcpy(array_append(&base, 4), base_edit, sizeof(base_edit));
+    memcpy(array_append(&document, 5), document_edit, sizeof(document_edit));
+    for (uint64_t index = 0; index < UNIQUE_LINE_COUNT; index++) {
+        *array_append(&base) = 5000 + index;
+        *array_append(&document) = 5000 + index;
+    }
+    *array_append(&base) = 7;
+    *array_append(&document) = 8;
+    Lines base_lines = {base.items, base.count};
+    Lines document_lines = {document.items, document.count};
+
+    uint64_t work_limits[] = {1000, 10000, 100000, 1000000};
+    for (uint64_t limit_index = 0; limit_index < 4; limit_index++) {
+        DiffOutcome outcome =
+            diff_lines_checked(base_lines, document_lines, work_limits[limit_index], &scratch, &hunks, nullptr);
+        CHECK(outcome.is_valid && !outcome.is_complete);
+        bool is_edit_found = false;
+        for (uint64_t index = 0; index < hunks.count; index++) {
+            const DiffHunk *hunk = &hunks.items[index];
+            if (hunk->base_first_line == edit_base_line && hunk->base_line_count == 0 &&
+                hunk->document_first_line == edit_document_line && hunk->document_line_count == 1) {
+                is_edit_found = true;
+            }
+        }
+        CHECK(is_edit_found);
+        printf("diff_lines with a work limit of %7llu, a small edit behind an expensive region: %llu hunks, the edit %s\n",
+               (unsigned long long)work_limits[limit_index], (unsigned long long)hunks.count,
+               is_edit_found ? "is its own hunk" : "is lost in a coarse hunk");
+    }
+    array_destroy(&base);
+    array_destroy(&document);
+    array_destroy(&hunks);
+    arena_destroy(&scratch);
+}
+
+// Text for the comparison with git: lines are views of bytes in an arena.
+struct TextFixture {
+    Arena arena;
+    Array<String> base;
+    Array<String> document;
+    Array<uint64_t> base_hashes;
+    Array<uint64_t> document_hashes;
+    Array<DiffHunk> hunks;
+    Arena scratch;
+    String directory_path;
+    uint64_t arena_used_size;   // behind the path: where the lines begin
+};
+
+constexpr uint64_t TEXT_LINE_CAPACITY = 1 << 14;
+
+static void text_fixture_create(TextFixture *fixture) {
+    fixture->arena = arena_create(1 << 26);
+    fixture->base = array_create<String>(TEXT_LINE_CAPACITY);
+    fixture->document = array_create<String>(TEXT_LINE_CAPACITY);
+    fixture->base_hashes = array_create<uint64_t>(TEXT_LINE_CAPACITY);
+    fixture->document_hashes = array_create<uint64_t>(TEXT_LINE_CAPACITY);
+    fixture->hunks = array_create<DiffHunk>(TEXT_LINE_CAPACITY);
+    fixture->scratch = arena_create(TEXT_LINE_CAPACITY * 2 * DIFF_SCRATCH_SIZE_PER_LINE);
+    fixture->directory_path = test_directory_create(&fixture->arena);
+    fixture->arena_used_size = fixture->arena.used_size;
+}
+
+static void text_fixture_destroy(TextFixture *fixture) {
+    test_directory_remove(fixture->directory_path);
+    array_destroy(&fixture->base);
+    array_destroy(&fixture->document);
+    array_destroy(&fixture->base_hashes);
+    array_destroy(&fixture->document_hashes);
+    array_destroy(&fixture->hunks);
+    arena_destroy(&fixture->scratch);
+    arena_destroy(&fixture->arena);
+}
+
+// `text` with every "#" replaced by `number`.
+static String text_line(Arena *arena, const char *text, uint64_t number) {
+    StringBuilder line = string_builder_create(256, arena);
+    for (const char *byte = text; *byte != 0; byte++) {
+        if (*byte == '#') {
+            string_builder_append_uint64(&line, number);
+        } else {
+            string_builder_append_byte(&line, (uint8_t)*byte);
+        }
+    }
+    ASSERT(!line.is_truncated);
+    return string_builder_string(&line);
+}
+
+static void text_append(Array<String> *lines, String line) {
+    String *appended = array_append(lines);
+    ASSERT(appended != nullptr);
+    *appended = line;
+}
+
+// One function as source code has them: a unique first line, statements that are unique or occur in
+// many functions, and the lines every function ends with.
+static void text_append_function(Array<String> *lines, Arena *arena, uint64_t number, uint64_t *random_state) {
+    const char *common_statements[] = {
+        "    if (thing == nullptr) {",
+        "        return 0;",
+        "    }",
+        "",
+        "    for (uint64_t index = 0; index < count; index++) {",
+        "        total += helper_measure(thing, index);",
+        "    } else {",
+        "        continue;",
+    };
+    if (random_next(random_state) % 3 == 0)
+        text_append(lines, text_line(arena, "// Computes part # of the result.", number));
+    text_append(lines, text_line(arena, "static uint64_t compute_part_#(const Thing *thing, uint64_t count) {", number));
+    text_append(lines, string_literal("    uint64_t total = 0;"));
+    uint64_t statement_count = 4 + random_next(random_state) % 24;
+    for (uint64_t statement = 0; statement < statement_count; statement++) {
+        uint64_t choice = random_next(random_state) % 16;
+        if (choice < 8) {
+            text_append(lines, string_from_c_string(common_statements[choice]));
+        } else if (choice < 10) {
+            text_append(lines, text_line(arena, "    total += helper_measure(thing, #);", random_next(random_state) % 6));
+        } else {
+            text_append(lines,
+                        text_line(arena, "    total = total * # + thing->weight;", random_next(random_state) % 100000));
+        }
+    }
+    text_append(lines, string_literal("    return total;"));
+    text_append(lines, string_literal("}"));
+    text_append(lines, string_literal(""));
+}
+
+// One record of a data file in which no line is unique: every line occurs in many records.
+static void text_append_record(Array<String> *lines, Arena *arena, uint64_t *random_state) {
+    const char *kinds[] = {"widget", "gadget", "thing", "part", "tool"};
+    const char *colors[] = {"red", "green", "blue", "big", "small"};
+    text_append(lines, string_literal("  {"));
+    StringBuilder kind = string_builder_create(64, arena);
+    string_builder_append(&kind, string_literal("    \"kind\": \""));
+    string_builder_append(&kind, string_from_c_string(kinds[random_next(random_state) % 5]));
+    string_builder_append(&kind, string_literal("\","));
+    text_append(lines, string_builder_string(&kind));
+    text_append(lines, random_next(random_state) % 2 == 0 ? string_literal("    \"enabled\": true,")
+                                                          : string_literal("    \"enabled\": false,"));
+    if (random_next(random_state) % 3 == 0) {
+        text_append(lines, string_literal("    \"tags\": ["));
+        uint64_t tag_count = 1 + random_next(random_state) % 3;
+        for (uint64_t tag = 0; tag < tag_count; tag++) {
+            StringBuilder color = string_builder_create(64, arena);
+            string_builder_append(&color, string_literal("      \""));
+            string_builder_append(&color, string_from_c_string(colors[random_next(random_state) % 5]));
+            string_builder_append(&color, string_literal("\","));
+            text_append(lines, string_builder_string(&color));
+        }
+        text_append(lines, string_literal("    ],"));
+    }
+    text_append(lines, text_line(arena, "    \"owner\": \"user#\"", random_next(random_state) % 40));
+    text_append(lines, string_literal("  },"));
+}
+
+static bool text_is_block_start(String line) {
+    return string_starts_with(line, string_literal("static ")) || string_starts_with(line, string_literal("// ")) ||
+           string_equals(line, string_literal("  {"));
+}
+
+// The lines [*first_line, *first_line + *line_count) of up to `block_count` blocks in a row, chosen
+// at random. A block is a function, from its first line to the blank line behind it, or a record.
+static void text_choose_blocks(const Array<String> *lines, uint64_t block_count, uint64_t *random_state,
+                               uint64_t *first_line, uint64_t *line_count) {
+    uint64_t line = random_next(random_state) % lines->count;
+    for (uint64_t step = 0; step < lines->count; step++) {
+        String text = lines->items[(line + step) % lines->count];
+        if (string_starts_with(text, string_literal("static ")) || string_equals(text, string_literal("  {"))) {
+            line = (line + step) % lines->count;
+            break;
+        }
+    }
+    uint64_t end_line = line;
+    for (uint64_t block = 0;
+         block < block_count && end_line < lines->count && (block == 0 || text_is_block_start(lines->items[end_line]));
+         block++) {
+        end_line += 1;
+        while (end_line < lines->count && !text_is_block_start(lines->items[end_line]) &&
+               !string_equals(lines->items[end_line], string_literal("]"))) {
+            end_line += 1;
+        }
+    }
+    *first_line = line;
+    *line_count = end_line - line;
+}
+
+enum struct TextEdit : uint8_t {
+    InsertBlock,
+    RemoveBlock,
+    MoveBlock,
+    ReindentBlock,
+    ChangeCalls,
+    DuplicateBlock,
+    EditNearRepeatedLines,
+    Count,
+};
+
+// The edit is made to `block_count` blocks in a row, where it is one of blocks.
+static void text_apply_edit(Array<String> *lines, Arena *arena, TextEdit edit, bool is_source, uint64_t block_count,
+                            uint64_t *random_state) {
+    uint64_t first_line;
+    uint64_t line_count;
+    text_choose_blocks(lines, block_count, random_state, &first_line, &line_count);
+    if (edit == TextEdit::InsertBlock) {
+        Array<String> block = array_create<String>(64 * block_count);
+        for (uint64_t inserted = 0; inserted < block_count; inserted++) {
+            if (is_source) {
+                text_append_function(&block, arena, 100000 + random_next(random_state) % 100000, random_state);
+            } else {
+                text_append_record(&block, arena, random_state);
+            }
+        }
+        memcpy(array_insert(lines, first_line, block.count), block.items, block.count * sizeof(String));
+        array_destroy(&block);
+    } else if (edit == TextEdit::RemoveBlock) {
+        array_remove(lines, first_line, line_count);
+    } else if (edit == TextEdit::MoveBlock || edit == TextEdit::DuplicateBlock) {
+        Array<String> block = array_create<String>(line_count);
+        memcpy(array_append(&block, line_count), lines->items + first_line, line_count * sizeof(String));
+        uint64_t target_line = first_line + line_count;
+        if (edit == TextEdit::MoveBlock) {
+            array_remove(lines, first_line, line_count);
+            uint64_t target_line_count;
+            text_choose_blocks(lines, 1, random_state, &target_line, &target_line_count);
+        }
+        memcpy(array_insert(lines, target_line, line_count), block.items, line_count * sizeof(String));
+        array_destroy(&block);
+    } else if (edit == TextEdit::ReindentBlock) {
+        // The lines between the first and the last two of the block move one level in.
+        if (line_count < 5) return;
+        for (uint64_t line = first_line + 1; line + 2 < first_line + line_count; line++) {
+            if (lines->items[line].size == 0) continue;
+            StringBuilder indented = string_builder_create(lines->items[line].size + 4, arena);
+            string_builder_append(&indented, string_literal("    "));
+            string_builder_append(&indented, lines->items[line]);
+            lines->items[line] = string_builder_string(&indented);
+        }
+        *array_insert(lines, first_line + line_count - 2) = string_literal("    }");
+        *array_insert(lines, first_line + 1) = string_literal("    if (is_enabled) {");
+    } else if (edit == TextEdit::ChangeCalls) {
+        String pattern = is_source ? string_literal("helper_measure(") : string_literal("\"enabled\": ");
+        String replacement =
+            is_source ? string_literal("helper_measure_checked(context, ") : string_literal("\"is_enabled\": ");
+        // Every call in a source file; in a data file the field of the chosen records.
+        uint64_t start_line = is_source ? 0 : first_line;
+        uint64_t end_line = is_source ? lines->count : first_line + line_count;
+        for (uint64_t line = start_line; line < end_line; line++) {
+            uint64_t offset = string_find(lines->items[line], pattern, 0);
+            if (offset == INVALID_OFFSET) continue;
+            StringBuilder changed = string_builder_create(lines->items[line].size + replacement.size, arena);
+            string_builder_append(&changed, string_slice(lines->items[line], 0, offset));
+            string_builder_append(&changed, replacement);
+            string_builder_append(&changed,
+                                  string_slice(lines->items[line], offset + pattern.size, lines->items[line].size));
+            lines->items[line] = string_builder_string(&changed);
+        }
+    } else if (edit == TextEdit::EditNearRepeatedLines) {
+        for (uint64_t round = 0; round < 8; round++) {
+            uint64_t line = random_next(random_state) % lines->count;
+            while (line < lines->count && lines->items[line].size > 6) line += 1;
+            if (line >= lines->count) continue;
+            uint64_t choice = random_next(random_state) % 4;
+            if (choice == 0) {
+                String *inserted = array_insert(lines, line, 2);
+                inserted[0] = string_literal("");
+                inserted[1] = string_literal("    }");
+            } else if (choice == 1 && line > 0) {
+                array_remove(lines, line - 1);
+            } else if (choice == 2) {
+                String *inserted = array_insert(lines, line + 1, 2);
+                inserted[0] = string_literal("    counter += 1;");
+                inserted[1] = lines->items[line];
+            } else {
+                String *inserted = array_insert(lines, line, 3);
+                inserted[0] = string_literal("    if (thing == nullptr) {");
+                inserted[1] = string_literal("        return 0;");
+                inserted[2] = string_literal("    }");
+            }
+        }
+    }
+}
+
+static void text_hash_and_write(TextFixture *fixture, const Array<String> *lines, const char *name,
+                                Array<uint64_t> *hashes) {
+    uint64_t arena_used_size = fixture->arena.used_size;
+    uint64_t size = 0;
+    for (uint64_t line = 0; line < lines->count; line++) size += lines->items[line].size + 1;
+    StringBuilder content = string_builder_create(size, &fixture->arena);
+    array_clear(hashes);
+    for (uint64_t line = 0; line < lines->count; line++) {
+        *array_append(hashes) = hash_bytes(lines->items[line].data, lines->items[line].size);
+        string_builder_append(&content, lines->items[line]);
+        string_builder_append_byte(&content, '\n');
+    }
+    ASSERT(!content.is_truncated);
+    String path = path_join(fixture->directory_path, string_from_c_string(name), &fixture->arena);
+    CHECK(test_file_write(path, string_builder_string(&content)));
+    arena_rewind(&fixture->arena, arena_used_size);
+}
+
+// The lines git counts as added and removed between the two files of the fixture, together.
+// INVALID_LINE when git could not be run.
+static uint64_t text_git_changed_line_count(TextFixture *fixture, const char *options) {
+    uint64_t arena_used_size = fixture->arena.used_size;
+    StringBuilder command = string_builder_create(4096, &fixture->arena);
+    string_builder_append(&command, string_literal("cd '"));
+    string_builder_append(&command, fixture->directory_path);
+    string_builder_append(&command, string_literal("' && exec env -i PATH=/usr/bin:/bin HOME='"));
+    string_builder_append(&command, fixture->directory_path);
+    string_builder_append(&command,
+                          string_literal("' GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 LC_ALL=C"
+                                         " git diff --no-index --numstat "));
+    string_builder_append(&command, string_from_c_string(options));
+    string_builder_append(&command, string_literal(" base document 2>/dev/null"));
+    ASSERT(!command.is_truncated);
+    String output = {};
+    int32_t status = test_command_run(string_builder_string(&command), &fixture->arena, 256, &output);
+    uint64_t added_line_count = 0;
+    uint64_t removed_line_count = 0;
+    uint64_t tab_offset = string_find_byte(output, '\t', 0);
+    uint64_t second_tab_offset =
+        tab_offset == INVALID_OFFSET ? INVALID_OFFSET : string_find_byte(output, '\t', tab_offset + 1);
+    // git exits with 1 when the files differ and prints nothing when they do not.
+    bool is_counted = (status == 0 && output.size == 0) ||
+                      (status == 1 && second_tab_offset != INVALID_OFFSET &&
+                       string_parse_uint64(string_slice(output, 0, tab_offset), &added_line_count) &&
+                       string_parse_uint64(string_slice(output, tab_offset + 1, second_tab_offset), &removed_line_count));
+    arena_rewind(&fixture->arena, arena_used_size);
+    return is_counted ? added_line_count + removed_line_count : INVALID_LINE;
+}
+
+struct GitComparison {
+    uint64_t case_count;
+    uint64_t changed_line_total;
+    uint64_t git_changed_line_total;       // of git's two results the one with fewer changed lines
+    uint64_t patience_changed_line_total;
+    uint64_t worst_changed_line_count;
+    uint64_t worst_git_changed_line_count;
+};
+
+// What diff_lines is held to against git: for one pair of files it reports at most this many times,
+// in quarters, the changed lines of git's default or of its patience algorithm, whichever reports more.
+constexpr uint64_t GIT_CHANGED_LINE_QUARTERS = 5;
+
+// With `must_be_complete` the work is expected to do. Without, a result may be worse than git's,
+// but only one that diff_lines itself reports as shaped by the work limit.
+static void text_compare_with_git(TextFixture *fixture, uint64_t work_limit, bool must_be_complete, const char *name,
+                                  uint64_t seed, GitComparison *comparison) {
+    text_hash_and_write(fixture, &fixture->base, "base", &fixture->base_hashes);
+    text_hash_and_write(fixture, &fixture->document, "document", &fixture->document_hashes);
+    Lines base = {fixture->base_hashes.items, fixture->base_hashes.count};
+    Lines document = {fixture->document_hashes.items, fixture->document_hashes.count};
+    DiffOutcome outcome = diff_lines_checked(base, document, work_limit, &fixture->scratch, &fixture->hunks, nullptr);
+    uint64_t changed_line_count = hunks_changed_line_count(fixture->hunks.items, fixture->hunks.count);
+    uint64_t default_changed_line_count = text_git_changed_line_count(fixture, "");
+    uint64_t patience_changed_line_count = text_git_changed_line_count(fixture, "--patience");
+    CHECK(default_changed_line_count != INVALID_LINE && patience_changed_line_count != INVALID_LINE);
+    if (default_changed_line_count == INVALID_LINE || patience_changed_line_count == INVALID_LINE) return;
+    uint64_t git_changed_line_count = minimum(default_changed_line_count, patience_changed_line_count);
+    uint64_t git_changed_line_limit = maximum(default_changed_line_count, patience_changed_line_count);
+    bool is_right = outcome.is_valid && (outcome.is_complete || !must_be_complete);
+    if (outcome.is_complete)
+        is_right = is_right && 4 * changed_line_count <= GIT_CHANGED_LINE_QUARTERS * git_changed_line_limit;
+    // Few changed lines are reported as a shortest script, which nothing can undercut.
+    if (git_changed_line_count <= DIFF_LINES_SHORT_SCRIPT_LINE_COUNT)
+        is_right = is_right && changed_line_count <= git_changed_line_count;
+    CHECK(is_right);
+    if (!is_right) {
+        printf("text_compare_with_git: %s, seed %llu: %llu changed lines, git %llu, git --patience %llu\n", name,
+               (unsigned long long)seed, (unsigned long long)changed_line_count,
+               (unsigned long long)default_changed_line_count, (unsigned long long)patience_changed_line_count);
+    }
+    comparison->case_count += 1;
+    comparison->changed_line_total += changed_line_count;
+    comparison->git_changed_line_total += git_changed_line_count;
+    comparison->patience_changed_line_total += patience_changed_line_count;
+    if (changed_line_count * comparison->worst_git_changed_line_count >=
+        comparison->worst_changed_line_count * git_changed_line_count) {
+        comparison->worst_changed_line_count = changed_line_count;
+        comparison->worst_git_changed_line_count = git_changed_line_count;
+    }
+}
+
+static void git_comparison_print(const GitComparison *comparison, const char *name) {
+    printf("diff_lines against git on %llu %s: %llu changed lines, git's better result %llu, git --patience %llu; "
+           "worst pair %llu where git has %llu\n",
+           (unsigned long long)comparison->case_count, name, (unsigned long long)comparison->changed_line_total,
+           (unsigned long long)comparison->git_changed_line_total,
+           (unsigned long long)comparison->patience_changed_line_total,
+           (unsigned long long)comparison->worst_changed_line_count,
+           (unsigned long long)comparison->worst_git_changed_line_count);
+}
+
+// What a user sees after ordinary edits, with git as the oracle for how many lines changed: source
+// code of a few hundred lines after each kind of edit and after several of them, and a data file
+// without a single unique line, where only the search for a short script can align anything.
+static void test_ordinary_edits_against_git() {
+    TextFixture fixture = {};
+    text_fixture_create(&fixture);
+    uint64_t seed_count = memory_is_guarded() ? 2 : 6;
+
+    GitComparison single = {0, 0, 0, 0, 0, 1};
+    GitComparison several = {0, 0, 0, 0, 0, 1};
+    for (uint64_t seed = 1; seed <= seed_count; seed++) {
+        uint64_t random_state = seed * 7368787;
+        arena_rewind(&fixture.arena, fixture.arena_used_size);
+        array_clear(&fixture.base);
+        uint64_t function_count = 20 + random_next(&random_state) % 20;
+        for (uint64_t function = 0; function < function_count; function++) {
+            text_append_function(&fixture.base, &fixture.arena, function, &random_state);
+        }
+        for (uint8_t edit = 0; edit < (uint8_t)TextEdit::Count; edit++) {
+            array_clear(&fixture.document);
+            memcpy(array_append(&fixture.document, fixture.base.count), fixture.base.items,
+                   fixture.base.count * sizeof(String));
+            text_apply_edit(&fixture.document, &fixture.arena, (TextEdit)edit, true, 1, &random_state);
+            text_compare_with_git(&fixture, UINT64_MAX, true, "one edit of source code", seed, &single);
+        }
+        array_clear(&fixture.document);
+        memcpy(array_append(&fixture.document, fixture.base.count), fixture.base.items, fixture.base.count * sizeof(String));
+        for (uint64_t round = 0; round < 12; round++) {
+            text_apply_edit(&fixture.document, &fixture.arena,
+                            (TextEdit)(random_next(&random_state) % (uint8_t)TextEdit::Count), true, 1, &random_state);
+        }
+        text_compare_with_git(&fixture, UINT64_MAX, true, "several edits of source code", seed, &several);
+    }
+    git_comparison_print(&single, "source files after one edit");
+    git_comparison_print(&several, "source files after twelve edits");
+
+    // Without a limit a region without rare lines gets a shortest script. With 16 units of work per
+    // line, which is what the large files below get, the searches are cut early and the result says so.
+    GitComparison records = {0, 0, 0, 0, 0, 1};
+    GitComparison limited_records = {0, 0, 0, 0, 0, 1};
+    for (uint64_t seed = 1; seed <= seed_count; seed++) {
+        uint64_t random_state = seed * 2750159;
+        arena_rewind(&fixture.arena, fixture.arena_used_size);
+        array_clear(&fixture.base);
+        text_append(&fixture.base, string_literal("["));
+        for (uint64_t record = 0; record < 400; record++) text_append_record(&fixture.base, &fixture.arena, &random_state);
+        text_append(&fixture.base, string_literal("]"));
+        array_clear(&fixture.document);
+        memcpy(array_append(&fixture.document, fixture.base.count), fixture.base.items, fixture.base.count * sizeof(String));
+        for (uint64_t round = 0; round < 10; round++) {
+            TextEdit edits[] = {TextEdit::InsertBlock, TextEdit::RemoveBlock, TextEdit::MoveBlock, TextEdit::ChangeCalls,
+                                TextEdit::DuplicateBlock};
+            uint64_t record_count = 1 + random_next(&random_state) % 30;
+            text_apply_edit(&fixture.document, &fixture.arena, edits[random_next(&random_state) % 5], false, record_count,
+                            &random_state);
+        }
+        text_compare_with_git(&fixture, UINT64_MAX, true, "a data file without unique lines", seed, &records);
+        uint64_t work_limit = 16 * (fixture.base.count + fixture.document.count);
+        text_compare_with_git(&fixture, work_limit, false, "a data file without unique lines, 16 units of work per line",
+                              seed, &limited_records);
+    }
+    git_comparison_print(&records, "data files without unique lines");
+    git_comparison_print(&limited_records, "data files without unique lines, 16 units of work per line");
+    CHECK(limited_records.changed_line_total >= records.changed_line_total);
+    text_fixture_destroy(&fixture);
+}
+
 // Values that all want the same few slots of a table, which hashes never do: grouping them must give
 // up instead of probing a quadratic number of slots.
 static void test_colliding_values() {
@@ -744,15 +1229,19 @@ static void test_identical_lines_ends_differ(LargeTest *test) {
     LargeResult result = large_test_run(test, "identical lines, first and last differ", LARGE_WORK_LIMIT, 7000 * MILLISECOND);
     CHECK(result.is_complete && result.changed_line_count == 3);
 
-    // Too many lines differ for a shortest script: every line is in one class, which must cost one
-    // probe per line and not a probe run per line, and there is no rare line to anchor on.
+    // Too many lines differ for the search every call makes: every line is in one class, which must
+    // cost one probe per line and not a probe run per line, and there is no rare line to anchor on.
+    // The search for a shortest script is then as long as the work allows.
     uint64_t changed_line_count = DIFF_LINES_SHORT_SCRIPT_LINE_COUNT;
     for (uint64_t change = 0; change < changed_line_count; change++) {
         test->document.items[(change + 1) * (line_count / (changed_line_count + 2))] = 100 + change;
     }
     result = large_test_run(test, "identical lines, 128 lines modified", LARGE_WORK_LIMIT, 20000 * MILLISECOND);
-    CHECK(result.is_complete && result.changed_line_count >= 3 + 2 * changed_line_count);
+    CHECK(!result.is_complete && result.changed_line_count >= 3 + 2 * changed_line_count);
     CHECK(result.changed_line_count <= CHANGED_LINE_FACTOR * (3 + 2 * changed_line_count));
+    result =
+        large_test_run(test, "identical lines, 128 lines modified, ample work", 64 * LARGE_WORK_LIMIT, 40000 * MILLISECOND);
+    CHECK(result.is_complete && result.changed_line_count == 3 + 2 * changed_line_count);
 }
 
 static void test_nothing_in_common(LargeTest *test) {
@@ -831,10 +1320,12 @@ static void test_shuffled_frequent_lines(LargeTest *test) {
     large_test_shuffle(&test->document, &random_state);
     LargeResult result = large_test_run(test, "a file of four distinct lines shuffled", LARGE_WORK_LIMIT, 45000 * MILLISECOND);
     CHECK(result.changed_line_count < 2 * line_count);
-    // The same without a limit: the search is cut where it stands instead of running to its end.
+    // With four times the work every line is reached: the searches are still cut where they stand,
+    // only later, instead of running to the end of a shortest script.
     if (!memory_is_guarded()) {
-        result = large_test_run(test, "a file of four distinct lines shuffled, unlimited work", UINT64_MAX, 120000 * MILLISECOND);
-        CHECK(result.is_complete && result.changed_line_count < line_count);
+        result = large_test_run(test, "a file of four distinct lines shuffled, four times the work", 4 * LARGE_WORK_LIMIT,
+                                120000 * MILLISECOND);
+        CHECK(!result.is_complete && result.changed_line_count < line_count);
     }
 }
 
@@ -861,7 +1352,7 @@ static void test_blocks_swapped(LargeTest *test) {
         *array_append(&test->document) = index < line_count / 2 ? 2 : 1;
     }
     LargeResult result = large_test_run(test, "two blocks of identical lines swapped", 8 * LARGE_WORK_LIMIT, 60000 * MILLISECOND);
-    CHECK(result.is_complete && result.changed_line_count == line_count);
+    CHECK(result.changed_line_count == line_count);
 }
 
 static void test_shuffled_rare_lines(LargeTest *test) {
@@ -891,20 +1382,17 @@ static void *canceller_run(void *argument) {
 // Cancels a call at several moments of its run, so that different passes are interrupted: whatever
 // is returned is valid and is not called complete. The moments are fractions of what the call took
 // when nothing stopped it, none later than a quarter, so that it cannot be done before one of them.
-static void test_cancelled_while_running(LargeTest *test) {
-    uint64_t line_count = test->line_scale;
-    array_clear(&test->base);
-    for (uint64_t index = 0; index < line_count; index++) *array_append(&test->base) = index % 4;
-    large_test_copy(&test->document, &test->base);
-    uint64_t random_state = 9;
-    large_test_shuffle(&test->base, &random_state);
-    large_test_shuffle(&test->document, &random_state);
+// Cancels the diff of the lines the test holds at several moments of its run. Whenever the cancel
+// request comes, the hunks are valid, and they are those of the whole run when the call reports
+// that it was not stopped.
+static void large_test_cancel(LargeTest *test, const char *name, uint64_t work_limit) {
     Lines base = {test->base.items, test->base.count};
     Lines document = {test->document.items, test->document.count};
-    LargeResult full = large_test_run(test, "four distinct lines shuffled, before it is cancelled", UINT64_MAX, 120000 * MILLISECOND);
-    CHECK(full.is_complete);
-    uint64_t divisors[] = {0, 1000, 200, 50, 16, 8, 4};
-    for (uint64_t divisor_index = 0; divisor_index < 7; divisor_index++) {
+    LargeResult full = large_test_run(test, name, work_limit, 120000 * MILLISECOND);
+    Array<DiffHunk> full_hunks = array_create<DiffHunk>(maximum(test->hunks.count, 1ull));
+    memcpy(array_append(&full_hunks, test->hunks.count), test->hunks.items, test->hunks.count * sizeof(DiffHunk));
+    uint64_t divisors[] = {0, 1000, 200, 50, 16, 8, 4, 2};
+    for (uint64_t divisor_index = 0; divisor_index < 8; divisor_index++) {
         uint64_t divisor = divisors[divisor_index];
         JobControl control = {};
         Canceller canceller = {&control, divisor == 0 ? 0 : (uint32_t)(full.nanoseconds / 1000 / divisor)};
@@ -913,16 +1401,44 @@ static void test_cancelled_while_running(LargeTest *test) {
         ASSERT(thread_error == 0);
         array_clear(&test->hunks);
         uint64_t start_time = time_now_nanoseconds();
-        bool is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, UINT64_MAX, &test->scratch,
+        bool is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, work_limit, &test->scratch,
                                       &test->hunks, &control);
         uint64_t nanoseconds = time_now_nanoseconds() - start_time;
         pthread_join(thread, nullptr);
-        CHECK(!is_complete);
+        CHECK(!is_complete || (full.is_complete && test->hunks.count == full_hunks.count &&
+                               memcmp(test->hunks.items, full_hunks.items, full_hunks.count * sizeof(DiffHunk)) == 0));
         CHECK(test->scratch.used_size == 0);
         CHECK(hunks_are_valid(base, document, test->hunks.items, test->hunks.count));
         printf("diff_lines cancelled after %7u microseconds: returned after %9.3f ms with %llu hunks\n",
                canceller.delay_microseconds, (double)nanoseconds / 1e6, (unsigned long long)test->hunks.count);
     }
+    array_destroy(&full_hunks);
+}
+
+// One input for each way the lines are matched: searches that are cut, unique lines in a new order,
+// and many small regions between unique lines.
+static void test_cancelled_while_running(LargeTest *test) {
+    uint64_t line_count = test->line_scale;
+    array_clear(&test->base);
+    for (uint64_t index = 0; index < line_count; index++) *array_append(&test->base) = index % 4;
+    large_test_copy(&test->document, &test->base);
+    uint64_t random_state = 9;
+    large_test_shuffle(&test->base, &random_state);
+    large_test_shuffle(&test->document, &random_state);
+    large_test_cancel(test, "four distinct lines shuffled, before it is cancelled", 4 * LARGE_WORK_LIMIT);
+
+    large_test_fill(&test->base, line_count, 1, 1);
+    large_test_copy(&test->document, &test->base);
+    large_test_shuffle(&test->document, &random_state);
+    large_test_cancel(test, "unique lines shuffled, before it is cancelled", 4 * LARGE_WORK_LIMIT);
+
+    array_clear(&test->document);
+    for (uint64_t index = 0; index < line_count; index++) {
+        uint64_t choice = random_next(&random_state) % 8;
+        if (choice == 0) continue;
+        *array_append(&test->document) = choice == 1 ? (1ull << 42) + index : test->base.items[index];
+    }
+    large_test_cancel(test, "a quarter of the lines removed or modified, before it is cancelled", 4 * LARGE_WORK_LIMIT);
 }
 
 // The limits of the small tests again where the passes are long: valid hunks whatever stops the call.
@@ -1035,6 +1551,8 @@ int32_t main() {
     test_quality_against_shortest_script();
     test_edited_files();
     test_structured_inputs();
+    test_small_edit_behind_expensive_region();
+    test_ordinary_edits_against_git();
     test_colliding_values();
     test_line_limit();
     LargeTest large_test = {};

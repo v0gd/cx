@@ -42,18 +42,29 @@ constexpr uint64_t DIFF_LINES_SHORT_SCRIPT_LINE_COUNT = 128;
 // Cost: O(base_line_count + document_line_count) for passes every call makes, in which equal lines
 // are grouped before anything is looked up, so a file of identical lines is the cheapest input and
 // not the worst. `work_limit` bounds the work beyond those passes, in units of about one line
-// comparison; without a limit that work is O((base_line_count + document_line_count) *
-// min(base_line_count, document_line_count)) in the worst case. Needs at most
-// DIFF_SCRATCH_SIZE_PER_LINE bytes of `scratch` per line of either side; `scratch` is rewound
-// before returning.
+// comparison; without a limit that work is O((base_line_count + document_line_count)^2) in the
+// worst case, because a region of differing lines without a rare line is then searched for a
+// shortest edit script however long that is. Needs at most DIFF_SCRATCH_SIZE_PER_LINE bytes of
+// `scratch` per line of either side; `scratch` is rewound before returning.
 //
-// When the work limit runs out, `scratch` is too small, `hunks` is full, the job is cancelled or
-// the hashes are so far from evenly spread that grouping them would not stay linear, every region
-// not yet resolved is reported as one hunk that replaces all its base lines with all its document
-// lines (the last hunk is extended when `hunks` has no room for another), and the function returns
-// false: the hunks are still a correct description of the difference, only coarser. A cancelled
-// call may report regions it had resolved that way too, so that it returns at once. `hunks` has
-// room for at least one hunk; `control` may be null.
+// The work limit is spread over the lines, so that a region of differing lines that uses the limit
+// up does not leave the regions behind it unresolved: a region can use its share and what the
+// lines above it have left of theirs, and what is left at the end goes to the regions that needed
+// more, from the top. In a region without a rare line the limit also decides how far the search
+// for a short script looks ahead before it settles for the best point found: with less work the
+// hunks there have more lines than those of a shortest script, and where even the shortest
+// look-ahead costs more than the share of the region, the lines the search did not reach stay one
+// hunk.
+//
+// When the work limit runs out, `scratch` is too small, `hunks` is full, the job is cancelled, a
+// side is beyond DIFF_LINES_LINE_LIMIT or the hashes are so far from evenly spread that grouping
+// them would not stay linear, every region not yet resolved is reported as one hunk that replaces
+// all its base lines with all its document lines (the last hunk is extended when `hunks` has no
+// room for another), and the function returns false: the hunks are still a correct description of
+// the difference, only coarser. It returns false as well when every region was resolved but a
+// search was cut short for lack of work: true means that the hunks are those of a call without a
+// work limit. A cancelled call may report regions it had resolved as one hunk too, so that it
+// returns at once. `hunks` has room for at least one hunk; `control` may be null.
 bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uint64_t *document_hashes,
                 uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks, JobControl *control);
 
