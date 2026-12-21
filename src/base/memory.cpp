@@ -67,7 +67,7 @@ constexpr uint64_t HEAP_ALIGNMENT = 16;
 Arena arena_create(uint64_t reserved_size) {
     Arena arena = {};
     arena.reserved_size = memory_round_up_to_page(maximum<uint64_t>(reserved_size, 1));
-    arena.base = memory_reserve(arena.reserved_size);
+    arena.memory = memory_reserve(arena.reserved_size);
     if (memory_is_guarded()) arena.guard_blocks = array_create<ArenaGuardBlock>(ARENA_GUARD_BLOCK_LIMIT);
     return arena;
 }
@@ -75,7 +75,7 @@ Arena arena_create(uint64_t reserved_size) {
 void arena_destroy(Arena *arena) {
     for (uint64_t i = 0; i < arena->guard_blocks.count; i++) free(arena->guard_blocks.items[i].block);
     array_destroy(&arena->guard_blocks);
-    memory_release(arena->base, arena->reserved_size);
+    memory_release(arena->memory, arena->reserved_size);
     *arena = {};
 }
 
@@ -109,7 +109,7 @@ uint8_t *arena_allocate(Arena *arena, uint64_t size, uint64_t alignment) {
     if (start > arena->reserved_size || size > arena->reserved_size - start) return nullptr;
     arena->used_size = start + size;
     uint8_t *memory = memory_is_guarded() ? arena_allocate_guard_block(arena, size, alignment, used_size_before)
-                                          : arena->base + start;
+                                          : arena->memory + start;
     memset(memory, 0, size);
     return memory;
 }
@@ -125,94 +125,91 @@ void arena_rewind(Arena *arena, uint64_t used_size) {
 }
 
 void arena_release_unused(Arena *arena) {
-    memory_discard(arena->base + arena->used_size, arena->reserved_size - arena->used_size);
+    memory_discard(arena->memory + arena->used_size, arena->reserved_size - arena->used_size);
 }
 
-constexpr uint64_t HASH_INDEX_INITIAL_SLOT_COUNT = 16;
+constexpr uint64_t HASH_INDEX_SLOT_COUNT_MINIMUM = 16;
+// Below this size clearing by writing zeros is cheaper than asking the OS for fresh pages.
+constexpr uint64_t HASH_INDEX_DISCARD_SIZE_MINIMUM = 1 << 20;
 
 static uint64_t hash_index_home_slot(const HashIndex *index, uint64_t key) {
     return hash_uint64(key) & (index->slot_count - 1);
 }
 
-static void hash_index_allocate_slots(HashIndex *index, uint64_t slot_count) {
-    index->keys = (uint64_t *)malloc(slot_count * sizeof(uint64_t));
-    index->values = (uint32_t *)malloc(slot_count * sizeof(uint32_t));
-    ASSERT(index->keys != nullptr && index->values != nullptr);
-    memset(index->values, 0xff, slot_count * sizeof(uint32_t));
-    index->slot_count = slot_count;
-    index->entry_count = 0;
-}
-
-static void hash_index_place(HashIndex *index, uint64_t key, uint32_t value) {
-    uint64_t slot = hash_index_home_slot(index, key);
-    while (index->values[slot] != INVALID_INDEX) slot = (slot + 1) & (index->slot_count - 1);
-    index->keys[slot] = key;
-    index->values[slot] = value;
-    index->entry_count += 1;
+HashIndex hash_index_create(uint64_t entry_limit) {
+    ASSERT(entry_limit < INVALID_INDEX);
+    HashIndex index = {};
+    index.entry_limit = entry_limit;
+    index.slot_count = HASH_INDEX_SLOT_COUNT_MINIMUM;
+    while (index.slot_count < entry_limit * 2) index.slot_count *= 2;
+    index.keys = (uint64_t *)memory_reserve(index.slot_count * sizeof(uint64_t));
+    index.stored_values = (uint32_t *)memory_reserve(index.slot_count * sizeof(uint32_t));
+    return index;
 }
 
 void hash_index_destroy(HashIndex *index) {
-    free(index->keys);
-    free(index->values);
+    memory_release((uint8_t *)index->keys, index->slot_count * sizeof(uint64_t));
+    memory_release((uint8_t *)index->stored_values, index->slot_count * sizeof(uint32_t));
     *index = {};
 }
 
 void hash_index_clear(HashIndex *index) {
     if (index->slot_count == 0) return;
-    memset(index->values, 0xff, index->slot_count * sizeof(uint32_t));
+    uint64_t values_size = memory_round_up_to_page(index->slot_count * sizeof(uint32_t));
+    if (values_size < HASH_INDEX_DISCARD_SIZE_MINIMUM) {
+        memset(index->stored_values, 0, index->slot_count * sizeof(uint32_t));
+    } else {
+        memory_discard((uint8_t *)index->stored_values, values_size);
+        memory_discard((uint8_t *)index->keys, memory_round_up_to_page(index->slot_count * sizeof(uint64_t)));
+    }
     index->entry_count = 0;
 }
 
-void hash_index_insert(HashIndex *index, uint64_t key, uint32_t value) {
+bool hash_index_insert(HashIndex *index, uint64_t key, uint32_t value) {
     ASSERT(value != INVALID_INDEX);
-    if (index->slot_count == 0) {
-        hash_index_allocate_slots(index, HASH_INDEX_INITIAL_SLOT_COUNT);
-    } else if ((index->entry_count + 1) * 2 > index->slot_count) {
-        HashIndex old = *index;
-        hash_index_allocate_slots(index, old.slot_count * 2);
-        for (uint64_t slot = 0; slot < old.slot_count; slot++) {
-            if (old.values[slot] != INVALID_INDEX) hash_index_place(index, old.keys[slot], old.values[slot]);
-        }
-        free(old.keys);
-        free(old.values);
-    }
-    hash_index_place(index, key, value);
+    if (index->entry_count >= index->entry_limit) return false;
+    uint64_t slot = hash_index_home_slot(index, key);
+    while (index->stored_values[slot] != 0) slot = (slot + 1) & (index->slot_count - 1);
+    index->keys[slot] = key;
+    index->stored_values[slot] = value + 1;
+    index->entry_count += 1;
+    return true;
 }
 
 bool hash_index_remove(HashIndex *index, uint64_t key, uint32_t value) {
-    if (index->slot_count == 0) return false;
+    if (index->slot_count == 0 || value == INVALID_INDEX) return false;
     uint64_t mask = index->slot_count - 1;
     uint64_t slot = hash_index_home_slot(index, key);
-    while (index->values[slot] != INVALID_INDEX && !(index->keys[slot] == key && index->values[slot] == value)) {
+    while (index->stored_values[slot] != 0 && !(index->keys[slot] == key && index->stored_values[slot] == value + 1)) {
         slot = (slot + 1) & mask;
     }
-    if (index->values[slot] == INVALID_INDEX) return false;
+    if (index->stored_values[slot] == 0) return false;
 
     // Backward-shift deletion: pull later entries of the same probe run into the hole so that lookups
     // never need tombstones.
     uint64_t hole = slot;
     uint64_t next = (hole + 1) & mask;
-    while (index->values[next] != INVALID_INDEX) {
+    while (index->stored_values[next] != 0) {
         uint64_t home = hash_index_home_slot(index, index->keys[next]);
         bool home_is_outside_hole_to_next = ((next - home) & mask) >= ((next - hole) & mask);
         if (home_is_outside_hole_to_next) {
             index->keys[hole] = index->keys[next];
-            index->values[hole] = index->values[next];
+            index->stored_values[hole] = index->stored_values[next];
             hole = next;
         }
         next = (next + 1) & mask;
     }
-    index->values[hole] = INVALID_INDEX;
+    index->stored_values[hole] = 0;
     index->entry_count -= 1;
     return true;
 }
 
 static uint32_t hash_index_scan(const HashIndex *index, uint64_t key, HashProbe *probe) {
     uint64_t mask = index->slot_count - 1;
-    while (index->values[probe->slot] != INVALID_INDEX) {
+    while (index->stored_values[probe->slot] != 0) {
         uint64_t slot = probe->slot;
         probe->slot = (slot + 1) & mask;
-        if (index->keys[slot] == key) return index->values[slot];
+        if (index->keys[slot] == key) return index->stored_values[slot] - 1;
     }
     return INVALID_INDEX;
 }

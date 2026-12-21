@@ -5,7 +5,7 @@
 
 // The text format shared by the settings file, theme files and the session file: one
 // `key = value` per line.
-//   - Lines end with "\n" or "\r\n".
+//   - Lines end with "\n" or "\r\n". A byte order mark at the start of the text is skipped.
 //   - Spaces and tabs around the key and around the value are ignored.
 //   - Empty lines and lines whose first character after spaces and tabs is '#' are skipped.
 //   - The value runs to the end of the line and may itself contain '=' and '#'; it may be empty.
@@ -17,7 +17,7 @@ struct KeyValueReader {
     uint32_t line_number;   // 1-based number of the line read last; 0 before the first read
 };
 
-enum struct KeyValueLine : uint8_t {
+enum struct KeyValueLineKind : uint8_t {
     End,       // no line is left
     Entry,
     Invalid,   // a line without '=' or with an empty key
@@ -30,7 +30,7 @@ struct KeyValueEntry {
 };
 
 // Reads on until a line holds an entry or cannot be understood.
-KeyValueLine key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry);
+KeyValueLineKind key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry);
 
 // What is wrong with one line of a file, in words fit for the status line: "unknown key 'fnot_size'".
 struct KeyValueProblem {
@@ -51,7 +51,7 @@ struct KeyValueProblems {
 // empty (cut after KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT bytes). The text is built in `arena`.
 // `problems` may be null: nothing is recorded then.
 constexpr uint64_t KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT = 64;
-void key_value_problems_add(KeyValueProblems *problems, Arena *arena, uint32_t line_number, String message, String detail);
+void key_value_problems_add(KeyValueProblems *problems, uint32_t line_number, String message, String detail, Arena *arena);
 
 // "true" or "false".
 bool key_value_parse_bool(String text, bool *value);

@@ -5,14 +5,14 @@
 constexpr uint32_t INVALID_CODE_POINT = UINT32_MAX;
 
 struct DecodedCodePoint {
-    uint32_t code_point;   // INVALID_CODE_POINT when the bytes at this position are not valid UTF-8
-    uint32_t size;         // bytes consumed: 1 to 4 for a valid code point, exactly 1 for an invalid position
+    uint32_t code_point;   // INVALID_CODE_POINT when the bytes at this offset are not valid UTF-8
+    uint32_t size;         // bytes consumed: 1 to 4 for a valid code point, exactly 1 otherwise
 };
 
 // Decodes the code point that starts at data[0]; `available_size` is at least 1.
 // Overlong forms, surrogates, values above U+10FFFF and sequences cut off by `available_size` are
-// invalid. An invalid position consumes one byte, so every byte of arbitrary input belongs to
-// exactly one decoding step and decoding always makes progress.
+// invalid. An invalid byte is consumed alone, so every byte of arbitrary input belongs to exactly
+// one decoding step and decoding always makes progress.
 DecodedCodePoint utf8_decode(const uint8_t *data, uint64_t available_size);
 
 // Writes the UTF-8 form of a Unicode scalar value to `bytes` (room for 4) and returns its size.

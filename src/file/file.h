@@ -1,0 +1,262 @@
+#pragma once
+
+#include "base/base.h"
+#include "base/job_control.h"
+#include "base/memory.h"
+#include "text/document.h"
+
+// Loading and saving files. Two promises hold on every path, including every failure:
+//   - What was loaded never changes underneath the document, whatever happens to the file later.
+//   - A path always holds either the complete old file or the complete new one, never a mixture
+//     and never a truncated file. The one exception is an in-place rewrite (see file_save), which
+//     happens only on request and only after the complete new content is durable in a recovery file.
+// Every function here may block for as long as the file is large, so they are called from jobs.
+// The process must not exit while file_save runs.
+
+enum struct FileResult : uint8_t {
+    Ok,
+    NotFound,
+    AccessDenied,
+    IsDirectory,
+    NotRegularFile,             // device, socket, pipe...
+    TooLarge,                   // larger than the caller's limit
+    NoSpace,
+    SystemError,                // any other failure the OS reported
+    ArenaFull,
+    ChangedOnDisk,              // the file is not the one that was expected; nothing was replaced
+    VerifyFailed,               // what was written does not read back as what was meant
+    NotEncodable,               // UTF-16 was requested for text that is not valid UTF-8
+    NeedsInPlaceRewrite,        // the file can only be saved by an in-place rewrite, which was not requested
+    InPlaceRewriteIncomplete,   // the file is neither the old nor the new one; a recovery file holds the new content
+    Cancelled,
+};
+// After every result except Ok and InPlaceRewriteIncomplete the old file is intact.
+
+// What fstat() said about a file when cx last read or wrote it. A later difference means someone
+// else changed the file.
+struct FileIdentity {
+    uint64_t device;
+    uint64_t inode;
+    uint64_t size;
+    int64_t modified_nanoseconds;
+    uint32_t mode;
+    bool is_present;
+};
+
+// Ok with is_present false when nothing exists at `path`.
+FileResult file_identity_read(String path, FileIdentity *identity);
+// Compares is_present, device, inode, size and modified_nanoseconds. `mode` does not count: a
+// changed permission bit is not changed content.
+bool file_identity_equals(const FileIdentity *a, const FileIdentity *b);
+
+enum struct FileEncoding : uint8_t {
+    Utf8,
+    Utf16LittleEndian,
+    Utf16BigEndian,
+};
+
+enum struct LineTerminator : uint8_t {
+    LineFeed,
+    CarriageReturnLineFeed,
+};
+
+constexpr uint64_t FILE_MEMORY_LOAD_SIZE_LIMIT = 64ull << 20;
+constexpr uint64_t FILE_LINE_TERMINATOR_SAMPLE_SIZE = 1ull << 20;
+constexpr uint32_t FILE_LOAD_ATTEMPT_LIMIT = 3;
+
+// The text of a file as a document holds it, and what was removed or converted to get it.
+struct FileText {
+    String bytes;   // UTF-8 without the byte order mark
+    FileEncoding encoding;
+    bool has_byte_order_mark;
+    // The more frequent line terminator in the first FILE_LINE_TERMINATOR_SAMPLE_SIZE bytes;
+    // LineFeed when there is none.
+    LineTerminator line_terminator;
+    bool has_mixed_line_terminators;
+    // False when the bytes are not valid UTF-8. The document still holds them exactly and they are
+    // saved back exactly; they are only drawn as escapes.
+    bool is_valid_utf8;
+    // The file starts with a UTF-16 or UTF-32 byte order mark but was kept byte for byte. One typed
+    // byte would shift every code unit behind it, so the application opens such a file read-only.
+    bool is_unconverted;
+};
+
+// Decodes the bytes of a file. file_load does exactly this, and the content of a file at the base
+// (a git blob) goes through it before it becomes a Document, so both sides of a diff are decoded alike.
+//
+// A UTF-8 byte order mark is removed and remembered. Bytes that start with a UTF-16 byte order mark
+// (FF FE or FE FF, but not the UTF-32 marks FF FE 00 00 and 00 00 FE FF), are at most
+// FILE_MEMORY_LOAD_SIZE_LIMIT long and convert to UTF-8 and back to the identical bytes are
+// converted. Everything else is kept byte for byte and reports Utf8 without a byte order mark,
+// whatever it starts with, so that saving writes the same bytes back.
+//
+// `text->bytes` lies inside `file_bytes` when nothing was converted and in `arena` otherwise.
+// O(file_bytes.size). Returns Ok, ArenaFull or Cancelled; `control` may be null.
+FileResult file_text_decode(String file_bytes, Arena *arena, FileText *text, JobControl *control);
+
+struct FileContent {
+    FileText text;   // text.bytes is in write-protected memory
+    // What file_content_destroy needs.
+    uint8_t *memory;
+    uint64_t memory_size;
+    bool is_mapped;
+
+    FileIdentity identity;
+    // The process may not write to the file; saving it needs should_replace_read_only_file.
+    bool is_read_only;
+};
+
+// Loads `path` (symbolic links are followed). `size_limit` bounds the file size (TooLarge beyond
+// it). `control` may be null.
+//
+// Files up to FILE_MEMORY_LOAD_SIZE_LIMIT are read into memory. Larger ones are mapped (PROT_READ,
+// MAP_PRIVATE) from a private copy that always lives in the user's cache directory: a clone of the
+// opened file when it is on the same volume (instant, shares storage with the file until either
+// changes), otherwise a full copy (NoSpace when it does not fit). The private copy has mode 0600
+// and is unlinked as soon as it has been created and opened, a full copy before its first byte is
+// written, so nothing is left behind even when cx dies while copying. No file is ever mapped from
+// where the user keeps it: a volume that goes away must not take the process with it.
+//
+// `identity` is fstat() of the descriptor the content comes from, taken before the first byte is
+// read or the private copy is made; it is never the identity of the private copy. After the last
+// byte fstat() is called again. When the two differ, the content may be a mixture of two versions
+// and the load starts over, FILE_LOAD_ATTEMPT_LIMIT attempts in all; the last attempt's content is
+// returned with the identity from before its read, so that the next comparison reports the file as
+// changed.
+FileResult file_load(String path, uint64_t size_limit, FileContent *content, JobControl *control);
+void file_content_destroy(FileContent *content);
+
+struct FileSaveRequest {
+    String path;
+    const DocumentSnapshot *snapshot;
+    FileEncoding encoding;
+    bool has_byte_order_mark;
+    // The identity recorded when the file was loaded or last saved; is_present == false for a file
+    // that is expected not to exist yet.
+    FileIdentity expected_identity;
+    bool should_overwrite_changed_file;
+    bool should_replace_read_only_file;
+    bool should_rewrite_in_place;
+};
+
+struct FileSaveOutcome {
+    FileIdentity identity;    // fstat() of the descriptor that was written; never stat() of the path
+    bool has_changed_owner;   // the owner or group of the old file could not be kept
+};
+
+// Writes the snapshot to request->path (symbolic links are followed: the link stays, its target is
+// replaced). UTF-16 is produced only from valid UTF-8 (NotEncodable otherwise); nothing is ever
+// substituted. After Ok the content on disk is request->snapshot->state_id, which is the value the
+// application records as saved. At most one file_save per path runs at a time; the caller holds
+// back a second request until the first has returned. `control` may be null.
+//
+//   1. Compares the file with expected_identity: ChangedOnDisk on a difference unless
+//      should_overwrite_changed_file. When the file exists and the process may not write to it
+//      (faccessat with W_OK and AT_EACCESS): AccessDenied unless should_replace_read_only_file.
+//      When the file has more than one hard link, or its directory does not allow creating files,
+//      steps 2 to 5 would lose the links or cannot run: NeedsInPlaceRewrite unless
+//      should_rewrite_in_place, otherwise the in-place rewrite below.
+//   2. Creates the temporary file ".cx-save-<8 hexadecimal digits>-<file name cut to 200 bytes>"
+//      with O_EXCL in the directory of the file the path resolves to, with mode 0600 when it
+//      replaces a file and 0666 (so that the umask applies) when it does not; writes everything and
+//      forces it to stable storage (F_FULLFSYNC; fsync() where the file system does not implement
+//      that and answers ENOTSUP, ENOTTY or EINVAL).
+//   3. Reads the temporary file back and compares it with what the snapshot encodes to:
+//      VerifyFailed on a difference.
+//   4. Gives the temporary file, in this order: owner and group of the old file (fchown; when they
+//      cannot be kept the save goes on and has_changed_owner is set), its permission bits (fchmod),
+//      its flags UF_HIDDEN and UF_NODUMP (fchflags), its creation time (fsetattrlist with
+//      ATTR_CMN_CRTIME), its access control list (acl_get_fd, acl_set_fd) and every extended
+//      attribute that xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) keeps, plus
+//      com.apple.quarantine. An attribute or list the file system refuses is skipped: only content
+//      can fail a save. The modification time is never copied.
+//   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
+//      put in place with renamex_np(RENAME_EXCL); EEXIST gives ChangedOnDisk. Otherwise, on a
+//      volume with VOL_CAP_INT_RENAME_SWAP: renamex_np(RENAME_SWAP), then fstat() of the old file,
+//      now under the temporary name; when it is not expected_identity and
+//      should_overwrite_changed_file is false, the two are swapped back and the result is
+//      ChangedOnDisk, else the old file is unlinked. Without that capability: stat() once more
+//      directly before rename(). Then the directory is forced to stable storage. The rename is the
+//      point of no return: from then on cancel requests are ignored, and a failure to sync the
+//      directory does not change the result, which is Ok.
+//
+// On a failure before step 5 the temporary file is removed. After a crash it is left where it is;
+// cx never deletes a temporary file it did not create in this run.
+//
+// The in-place rewrite:
+//   a. NoSpace unless the volume has at least the new size free (blocks shared with a clone or a
+//      file system snapshot need new space when they are overwritten).
+//   b. The complete new content is written to "<UserDirectory::State>/recovery/<id>.content"
+//      and the path of the file to "<id>.path"; both and their directory are forced to stable
+//      storage, and the content file is read back and compared (VerifyFailed).
+//   c. The file is overwritten from offset 0 without O_TRUNC, cut to the new size, forced to stable
+//      storage and, only when that succeeded, read back and compared.
+//   d. The two recovery files are removed.
+// From the first overwritten byte on, cancel requests are ignored and every failure returns
+// InPlaceRewriteIncomplete with outcome->identity describing the file as it is now.
+FileResult file_save(const FileSaveRequest *request, FileSaveOutcome *outcome, JobControl *control);
+
+struct FileRecovery {
+    String path;            // the file whose in-place rewrite did not finish
+    String recovery_path;   // holds the complete content that was being saved
+};
+
+// The in-place rewrites that did not finish (crash, power loss, disk error), for the application to
+// offer at startup and after InPlaceRewriteIncomplete. At most `recovery_limit` are listed.
+FileResult file_recovery_list(uint32_t recovery_limit, Arena *arena, FileRecovery **recoveries, uint32_t *recovery_count);
+// Removes a recovery file and the record of its path.
+void file_recovery_discard(String recovery_path);
+
+// Small-file helpers for settings, themes and session state.
+// Reads a whole file of at most `size_limit` bytes into `arena`.
+FileResult file_read_all(String path, uint64_t size_limit, Arena *arena, String *content);
+// Replaces `path` with `content` through a temporary file that is forced to stable storage and an
+// atomic rename; creates missing parent directories.
+FileResult file_write_all(String path, String content);
+
+enum struct DirectoryEntryKind : uint8_t {
+    File,
+    Directory,
+    Other,
+};
+
+struct DirectoryEntry {
+    String name;
+    DirectoryEntryKind kind;   // of the link target when is_symbolic_link
+    bool is_symbolic_link;
+};
+
+// Lists `path` without "." and "..", in no particular order; names are copied into `arena`.
+// Stops after `entry_limit` entries and sets `is_truncated`.
+FileResult directory_list(String path, uint32_t entry_limit, Arena *arena, DirectoryEntry **entries, uint32_t *entry_count,
+                          bool *is_truncated);
+
+// The absolute path with symbolic links, "." and ".." resolved and every component spelled as it is
+// stored on disk (case and Unicode normalization), copied into `arena`. NotFound when it does not
+// exist. Every path that enters the application goes through this before it is compared or stored.
+FileResult file_path_resolve(String path, Arena *arena, String *resolved_path);
+
+enum struct UserDirectory : uint8_t {
+    Settings,   // "~/.config/cx": settings and themes, edited by the user
+    State,      // "~/Library/Application Support/cx": session state and recovery files
+    Cache,      // "~/Library/Caches/cx": disposable; private copies of large files
+};
+// The directory, created when it is missing, copied into `arena`. When the environment variable
+// CX_USER_DIRECTORY is set, the three are its subdirectories "settings", "state" and "cache"; tests
+// and headless runs set it so that they never touch the user's own.
+FileResult user_directory_path(UserDirectory directory, Arena *arena, String *path);
+
+// Fault injection for tests. The system calls that file_save and file_write_all make on the file
+// system are counted from 0 within each call; the one at `operation_index` either fails as a disk
+// error would, or ends the process on the spot the way a crash would (a test runs that in a child
+// process and looks at what is left).
+enum struct FileFaultKind : uint8_t {
+    None,
+    Fail,
+    Exit,
+};
+struct FileFault {
+    FileFaultKind kind;
+    uint64_t operation_index;
+};
+extern FileFault file_fault;

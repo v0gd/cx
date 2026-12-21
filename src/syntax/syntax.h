@@ -3,10 +3,10 @@
 #include "base/base.h"
 #include "base/memory.h"
 
-// Syntax highlighting by lexing alone: one hand-written scanner per language that classifies
+// Syntax highlighting by lexing alone: one hand-written lexer per language that classifies
 // keywords, literals, comments and the like. There is no parser and nothing runs on another thread.
-// Every scanner makes a single forward pass without backtracking, so cost is linear in the bytes
-// lexed for any input, and the only state carried between lines is one LexerState.
+// Every lexer makes a single forward pass without backtracking, so cost is linear in the bytes
+// lexed for any input, and the only state carried between lines is one SyntaxState.
 
 enum struct Language : uint8_t {
     PlainText,
@@ -37,94 +37,123 @@ enum struct TokenKind : uint8_t {
 
 struct Token {
     uint32_t start_offset;   // within the lexed line
-    uint32_t size;
+    uint32_t end_offset;
     TokenKind kind;
 };
 
-// What a scanner remembers from one line to the next: that it is inside a block comment or a
+// What a lexer remembers from one line to the next: that it is inside a block comment or a
 // multi-line string, which delimiter ends a raw string or here-document, and the nesting of
 // interpolations such as `${ }` in template literals. Plain data: two states are the same exactly
 // when their bytes are equal, and the all-zero state is "nothing open".
-constexpr uint32_t LEXER_CONTEXT_DEPTH_LIMIT = 8;
+constexpr uint32_t SYNTAX_CONTEXT_DEPTH_LIMIT = 8;
 
-struct LexerState {
+struct SyntaxState {
     uint8_t mode;
     uint8_t context_depth;
-    uint8_t contexts[LEXER_CONTEXT_DEPTH_LIMIT];   // enclosing constructs, outermost first; deeper nesting is not tracked
+    uint8_t contexts[SYNTAX_CONTEXT_DEPTH_LIMIT];   // enclosing constructs, outermost first; deeper nesting is not tracked
     uint8_t delimiter_size;
     uint8_t padding;
     uint32_t delimiter_hash;
 };
 
-// A line is lexed up to this size; the rest of a longer line is TokenKind::Text and leaves the
-// state as it was at the limit.
+// A line is lexed as if it ended after this many bytes: the rest of a longer line is
+// TokenKind::Text and does not change the state. The caller passes at most this many bytes.
 constexpr uint32_t SYNTAX_LINE_SIZE_LIMIT = 64 * 1024;
 
-// Lexes one line (without its terminator) that starts in `state` and returns the state for the
-// start of the next line.
+// Lexes one line (without its line terminator) that starts in `state` and returns the state for
+// the start of the next line. `line` may also be the beginning of a line when only the tokens of
+// that part are wanted.
 //
-// Writes at most `token_capacity` tokens to `tokens`, ascending and non-overlapping; bytes not
+// Writes at most `token_capacity` tokens to `tokens`, ascending and not overlapping; bytes not
 // covered by a token are TokenKind::Text. Tokens that do not fit are dropped, the returned state is
 // still exact. With token_capacity 0 only the state is computed, which is the fast path for lines
 // that are not on screen.
 //
 // A construct that cannot continue past the end of a line in the language (an ordinary string, a
-// line comment) ends there even when it is not closed, so a typo colors one line at most.
-LexerState syntax_lex_line(Language language, LexerState state, String line, Token *tokens, uint32_t token_capacity,
-                           uint32_t *token_count);
+// line comment) ends there even when it is not closed, so a typo colors one line at most. For Cpp,
+// Python, JavaScript and TypeScript a '\r' inside the line ends such a construct too, and for
+// JavaScript and TypeScript so do U+2028 and U+2029, because that is where the language itself ends
+// the line.
+SyntaxState syntax_lex_line(Language language, SyntaxState state, String line, Token *tokens, uint32_t token_capacity,
+                            uint32_t *token_count);
 
 // Chooses by file name and extension, then by a "#!" first line; PlainText when nothing matches.
-Language syntax_language_of_file(String path, String first_line);
-String syntax_language_name(Language language);
+Language language_detect(String path, String first_line);
+String language_name(Language language);
 // The marker that starts a line comment ("//", "#"), for the comment toggle; empty for PlainText.
-String syntax_line_comment_prefix(Language language);
+String language_line_comment_prefix(Language language);
 
-// The lexer state at the start of every line of a document, stored as runs of lines that share a
-// state. Memory is proportional to the number of multi-line constructs, not to the number of lines.
+// The state at the start of every line of a document, stored as runs of lines that share a state.
+// Memory is proportional to the number of multi-line constructs, not to the number of lines.
 //
 // The owner drives it from its loop, in steps it can stop at any time:
 //
 //     while (time is left) {
 //         uint64_t line = syntax_states_next_line(&states);
-//         if (line == INVALID_OFFSET) break;
-//         LexerState state = syntax_lex_line(language, syntax_states_at_line(&states, line), <bytes of line>, nullptr, 0, &count);
-//         syntax_states_set_line_end(&states, state);
+//         if (line == INVALID_LINE) break;
+//         SyntaxState state = syntax_lex_line(language, syntax_states_at_line(&states, line), <bytes of line>, nullptr, 0, &count);
+//         syntax_states_set_line_end_state(&states, state);
 //     }
 //
-// After an edit, lexing resumes at the first changed line and stops as soon as the state at the
-// start of a later, untouched line equals what was recorded for it before: the rest is unchanged.
-constexpr uint64_t SYNTAX_RUN_LIMIT = 1ull << 20;
+// Line L is linked when the recorded start state of line L + 1 is what lexing the current text of
+// line L from its recorded start state gives. The start state of line 0 is all-zero. Every line
+// outside the stale ranges is linked, so the recorded start states are exact up to and including
+// the first line of the first stale range, and all of them are exact once no range is left.
+//
+// This is what makes a change cheap wherever it happens and whenever a pass was interrupted: only
+// the changed lines become stale, and lexing leaves a stale range as soon as the state it computes
+// for the line behind the range equals the recorded one.
+constexpr uint64_t SYNTAX_RUN_LIMIT = 1ull << 18;
+constexpr uint32_t SYNTAX_STALE_RANGE_LIMIT = 16;
 
 struct SyntaxRun {
+    // Runs before the gap hold their first line; runs behind it hold the distance of their first
+    // line from the end (line_count - first line), which a change in front of them leaves valid.
+    uint64_t line;
+    SyntaxState state;
+};
+
+struct SyntaxStaleRange {
     uint64_t first_line;
-    LexerState state;
+    uint64_t end_line;
 };
 
 struct SyntaxStates {
-    Array<SyntaxRun> runs;       // ascending by first_line; a run lasts until the next one begins
+    // A gap buffer of runs, ascending by first line; a run lasts until the next one begins. Slots
+    // [gap_start, gap_end) are unused. Changes and recorded states are applied at the gap, which
+    // costs the runs between this place and the previous one, so that a pass over the lines and a
+    // batch of changes in line order each cost O(runs + steps) in total.
+    Array<SyntaxRun> runs;
+    uint64_t gap_start;
+    uint64_t gap_end;
     uint64_t line_count;
-    // Start states of lines [0, confirmed_line_count) are exact. Beyond it they are what was
-    // recorded before the latest edits, shifted to the new line numbers: the best available guess.
-    uint64_t confirmed_line_count;
-    // Lines [first_stale_line, stale_line_end) changed since their end state was computed. A match
-    // with a recorded state only proves the rest unchanged at or after stale_line_end.
-    uint64_t first_stale_line;
-    uint64_t stale_line_end;
-    // Start states of lines [0, recorded_line_count) have been recorded at some point.
-    uint64_t recorded_line_count;
+    // Ascending, not touching. When a range would be the 17th, the two nearest are joined.
+    SyntaxStaleRange stale_ranges[SYNTAX_STALE_RANGE_LIMIT];
+    uint32_t stale_range_count;
+    // Set when a state could not be recorded because there are SYNTAX_RUN_LIMIT runs. Lexing ends
+    // there: the lines behind keep what is recorded for them until syntax_states_reset.
+    bool is_truncated;
 };
 
+// Every line has the all-zero state and lines [0, line_count - 1) are stale.
 void syntax_states_create(SyntaxStates *states, uint64_t line_count);
 void syntax_states_destroy(SyntaxStates *states);
-// Forgets everything, for a document whose changes could not be followed one by one or whose language changed.
+// Back to the state after create, for a document whose changes could not be followed one by one or
+// whose language changed.
 void syntax_states_reset(SyntaxStates *states, uint64_t line_count);
-// Follows one document change (the three values of a DocumentChange). Call once per change, in order.
+// Follows one document change (the three line values of a DocumentChange). Call once per change, in
+// order. Lines behind the change move with it, the lines it inserted take the start state recorded
+// for `first_line` as a guess, and lines [first_line, first_line + inserted_newline_count] become
+// stale. O(log runs) plus the runs between this change and the previous place of work.
 void syntax_states_apply_change(SyntaxStates *states, uint64_t first_line, uint64_t removed_newline_count,
                                 uint64_t inserted_newline_count);
-// The line to lex next, or INVALID_OFFSET when every start state is confirmed.
+// The line to lex next, which is the first line of the first stale range, or INVALID_LINE when
+// nothing is stale or is_truncated.
 uint64_t syntax_states_next_line(const SyntaxStates *states);
-// Records the state at the end of the line that syntax_states_next_line returned.
-// When there are more than SYNTAX_RUN_LIMIT runs, later lines are recorded as the all-zero state.
-void syntax_states_set_line_end(SyntaxStates *states, LexerState line_end_state);
-// The state at the start of `line`: exact below confirmed_line_count, otherwise the best guess.
-LexerState syntax_states_at_line(const SyntaxStates *states, uint64_t line);
+// Takes the state at the end of the line that syntax_states_next_line returned. That line is no
+// longer stale. When the next line lies outside the stale range and the state differs from the one
+// recorded for it, the state is recorded and the next line becomes stale.
+void syntax_states_set_line_end_state(SyntaxStates *states, SyntaxState line_end_state);
+// The recorded start state of `line`: exact in front of the first stale range, otherwise the best
+// guess there is. O(log runs).
+SyntaxState syntax_states_at_line(const SyntaxStates *states, uint64_t line);

@@ -3,9 +3,12 @@
 #include "base/string.h"
 
 static const char DARK_THEME_TEXT[] = R"(# The built-in dark theme of cx.
-# A theme file of your own needs only the keys it changes; `base` names the built-in theme
+# A theme file of your own needs only the keys it changes; `inherits` names the built-in theme
 # ("dark" or "light") that supplies the rest.
 is_dark = true
+
+# Font size in points. The font family is chosen in the settings.
+font_size = 13
 
 # Surfaces and text.
 editor_background = #1E1F22
@@ -71,9 +74,12 @@ token_operator = #DFE1E5
 )";
 
 static const char LIGHT_THEME_TEXT[] = R"(# The built-in light theme of cx.
-# A theme file of your own needs only the keys it changes; `base` names the built-in theme
+# A theme file of your own needs only the keys it changes; `inherits` names the built-in theme
 # ("dark" or "light") that supplies the rest.
 is_dark = false
+
+# Font size in points. The font family is chosen in the settings.
+font_size = 13
 
 # Surfaces and text.
 editor_background = #FFFFFF
@@ -215,7 +221,7 @@ static String token_kind_key(TokenKind kind) {
 bool color_parse(String text, Color *color) {
     if ((text.size != 7 && text.size != 9) || text.data[0] != '#') return false;
     uint64_t value = 0;
-    if (!string_parse_hex_uint64(string_slice(text, 1, text.size), &value)) return false;
+    if (!string_parse_hexadecimal_uint64(string_slice(text, 1, text.size), &value)) return false;
     if (text.size == 7) value = (value << 8) | 0xFF;
     *color = {(uint8_t)(value >> 24), (uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
     return true;
@@ -254,17 +260,29 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
     KeyValueReader reader = {text, 0, 0};
     KeyValueEntry entry = {};
     for (;;) {
-        KeyValueLine line = key_value_reader_next(&reader, &entry);
-        if (line == KeyValueLine::End) break;
-        if (line == KeyValueLine::Invalid) {
-            key_value_problems_add(problems, arena, entry.line_number, string_literal("expected key = value, found"), entry.key);
+        KeyValueLineKind line = key_value_reader_next(&reader, &entry);
+        if (line == KeyValueLineKind::End) break;
+        if (line == KeyValueLineKind::Invalid) {
+            key_value_problems_add(problems, entry.line_number, string_literal("expected key = value, found"), entry.key, arena);
             continue;
         }
-        if (string_equals(entry.key, string_literal("base"))) continue;
+        if (string_equals(entry.key, string_literal("inherits"))) continue;
+        if (string_equals(entry.key, string_literal("font_size"))) {
+            double font_size = 0;
+            if (!string_parse_double(entry.value, &font_size)) {
+                key_value_problems_add(problems, entry.line_number, string_literal("expected a number, found"), entry.value, arena);
+                continue;
+            }
+            if (font_size < (double)FONT_SIZE_MINIMUM || font_size > (double)FONT_SIZE_MAXIMUM) {
+                key_value_problems_add(problems, entry.line_number,
+                                       string_literal("out of range, using the nearest allowed value for"), entry.key, arena);
+            }
+            theme->font_size = (float)clamp(font_size, (double)FONT_SIZE_MINIMUM, (double)FONT_SIZE_MAXIMUM);
+            continue;
+        }
         if (string_equals(entry.key, string_literal("is_dark"))) {
             if (!key_value_parse_bool(entry.value, &theme->is_dark)) {
-                key_value_problems_add(problems, arena, entry.line_number, string_literal("expected true or false, found"),
-                                       entry.value);
+                key_value_problems_add(problems, entry.line_number, string_literal("expected true or false, found"), entry.value, arena);
             }
             continue;
         }
@@ -274,8 +292,7 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
             if (!string_equals(entry.key, theme_color_key((ThemeColor)index))) continue;
             is_known_key = true;
             if (!color_parse(entry.value, &theme->colors[index])) {
-                key_value_problems_add(problems, arena, entry.line_number,
-                                       string_literal("expected a color such as #1E1F22, found"), entry.value);
+                key_value_problems_add(problems, entry.line_number, string_literal("expected a color such as #1E1F22, found"), entry.value, arena);
             }
         }
         for (uint32_t index = 0; index < (uint32_t)TokenKind::Count && !is_known_key; index += 1) {
@@ -283,12 +300,11 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
             if (key.size == 0 || !string_equals(entry.key, key)) continue;
             is_known_key = true;
             if (!token_style_parse(entry.value, &theme->token_colors[index], &theme->token_styles[index])) {
-                key_value_problems_add(problems, arena, entry.line_number,
-                                       string_literal("expected a color and optionally bold, italic; found"), entry.value);
+                key_value_problems_add(problems, entry.line_number, string_literal("expected a color and optionally bold, italic; found"), entry.value, arena);
             }
         }
         if (!is_known_key) {
-            key_value_problems_add(problems, arena, entry.line_number, string_literal("unknown key"), entry.key);
+            key_value_problems_add(problems, entry.line_number, string_literal("unknown key"), entry.key, arena);
         }
     }
     theme->token_colors[(uint32_t)TokenKind::Text] = theme->colors[(uint32_t)ThemeColor::Text];
@@ -307,20 +323,20 @@ bool theme_set_built_in(Theme *theme, String name) {
 }
 
 void theme_parse(Theme *theme, String name, String text, Arena *arena, KeyValueProblems *problems) {
-    String base_name = theme_built_in_name(0);
+    String inherited_name = theme_built_in_name(0);
     KeyValueReader reader = {text, 0, 0};
     KeyValueEntry entry = {};
-    for (KeyValueLine line = key_value_reader_next(&reader, &entry); line != KeyValueLine::End;
+    for (KeyValueLineKind line = key_value_reader_next(&reader, &entry); line != KeyValueLineKind::End;
          line = key_value_reader_next(&reader, &entry)) {
-        if (line != KeyValueLine::Entry || !string_equals(entry.key, string_literal("base"))) continue;
+        if (line != KeyValueLineKind::Entry || !string_equals(entry.key, string_literal("inherits"))) continue;
         Theme probe = {};
         if (theme_set_built_in(&probe, entry.value)) {
-            base_name = probe.name;
+            inherited_name = probe.name;
         } else {
-            key_value_problems_add(problems, arena, entry.line_number, string_literal("unknown base theme"), entry.value);
+            key_value_problems_add(problems, entry.line_number, string_literal("unknown built-in theme"), entry.value, arena);
         }
     }
-    theme_set_built_in(theme, base_name);
-    theme->name = string_copy(arena, name);
+    theme_set_built_in(theme, inherited_name);
+    theme->name = string_copy(name, arena);
     theme_apply_text(theme, text, arena, problems);
 }

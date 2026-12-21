@@ -22,8 +22,9 @@ void memory_set_writable(uint8_t *memory, uint64_t size, bool is_writable);
 bool memory_is_guarded();
 
 // A growable array of plain structs whose storage never moves: address space for `capacity` items is
-// reserved at creation, and `capacity` is the hard limit. Item pointers and indices stay valid until
-// the item is removed. The last item slot ends at an inaccessible page.
+// reserved at creation, and `capacity` is the hard limit. Appending never moves an item; array_insert
+// and array_remove move every item behind the place they change, so pointers and indices to those
+// items are stale afterwards. The last item slot ends at an inaccessible page.
 template <typename T> struct Array {
     T *items;
     uint64_t count;
@@ -100,7 +101,7 @@ struct ArenaGuardBlock {
 // A bump allocator over one reservation. Allocations stay valid until the arena is rewound past
 // them or destroyed. Two consecutive allocations are not guaranteed to be adjacent in memory.
 struct Arena {
-    uint8_t *base;
+    uint8_t *memory;
     uint64_t reserved_size;
     uint64_t used_size;
     Array<ArenaGuardBlock> guard_blocks;   // used only when memory_is_guarded()
@@ -122,30 +123,38 @@ template <typename T> T *arena_allocate_array(Arena *arena, uint64_t count) {
     return (T *)arena_allocate(arena, size, alignof(T));
 }
 
-// An open-addressing table from 64-bit keys to 32-bit values. Keys are hashes or ids computed by the
-// caller; the table never sees the objects behind them, so several entries may share a key and the
-// caller checks every candidate:
+// An open-addressing table from 64-bit keys to 32-bit values for at most `entry_limit` entries. Its
+// storage is reserved once and never moves, and no insert rehashes. Keys are hashes or ids computed
+// by the caller; the table never sees the objects behind them, so several entries may share a key
+// and the caller checks every candidate:
 //
 //     HashProbe probe;
 //     for (uint32_t value = hash_index_first(&index, key, &probe); value != INVALID_INDEX;
 //          value = hash_index_next(&index, key, &probe)) { ... }
 //
-// A zero-filled HashIndex is a valid empty table. INVALID_INDEX cannot be stored as a value.
+// Cost: entries with equal keys form one probe run, so inserting, finding or removing among n
+// entries of one key costs O(n) each. Where keys can repeat without bound (line hashes), keep one
+// entry per key and chain the further objects through an array of the caller.
+//
+// A zero-filled HashIndex holds nothing and refuses every insert. INVALID_INDEX cannot be stored as a value.
 struct HashIndex {
     uint64_t *keys;
-    uint32_t *values;
-    uint64_t slot_count;
+    uint32_t *stored_values;   // value + 1; 0 marks a free slot, so untouched memory is an empty table
+    uint64_t slot_count;       // a power of two, at least twice entry_limit
     uint64_t entry_count;
+    uint64_t entry_limit;
 };
 
 struct HashProbe {
     uint64_t slot;
 };
 
+HashIndex hash_index_create(uint64_t entry_limit);
 void hash_index_destroy(HashIndex *index);
-// Removes all entries; memory stays allocated.
+// Removes all entries.
 void hash_index_clear(HashIndex *index);
-void hash_index_insert(HashIndex *index, uint64_t key, uint32_t value);
+// False (table unchanged) when the table already holds entry_limit entries.
+bool hash_index_insert(HashIndex *index, uint64_t key, uint32_t value);
 // Removes one entry equal to (key, value); returns false when there is none.
 bool hash_index_remove(HashIndex *index, uint64_t key, uint32_t value);
 uint32_t hash_index_first(const HashIndex *index, uint64_t key, HashProbe *probe);

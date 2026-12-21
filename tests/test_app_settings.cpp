@@ -17,41 +17,41 @@ static void test_key_value_reader() {
     KeyValueReader reader = {text, 0, 0};
     KeyValueEntry entry = {};
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::Entry);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::Entry);
     CHECK(string_equals(entry.key, string_literal("name")));
     CHECK(string_equals(entry.value, string_literal("value with = and # inside")));
     CHECK(entry.line_number == 3);
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::Entry);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::Entry);
     CHECK(string_equals(entry.key, string_literal("empty")));
     CHECK(entry.value.size == 0);
     CHECK(entry.line_number == 4);
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::Invalid);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::Invalid);
     CHECK(string_equals(entry.key, string_literal("no separator")));
     CHECK(entry.line_number == 6);
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::Invalid);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::Invalid);
     CHECK(string_equals(entry.key, string_literal("= no key")));
     CHECK(entry.line_number == 7);
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::Entry);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::Entry);
     CHECK(string_equals(entry.key, string_literal("last")));
     CHECK(string_equals(entry.value, string_literal("1")));
     CHECK(entry.line_number == 8);
 
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::End);
-    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLine::End);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::End);
+    CHECK(key_value_reader_next(&reader, &entry) == KeyValueLineKind::End);
 
     KeyValueReader empty_reader = {};
-    CHECK(key_value_reader_next(&empty_reader, &entry) == KeyValueLine::End);
+    CHECK(key_value_reader_next(&empty_reader, &entry) == KeyValueLineKind::End);
 }
 
 static void test_problem_list() {
     Arena arena = arena_create(1 << 20);
     KeyValueProblems problems = {};
     for (uint32_t index = 0; index < KEY_VALUE_PROBLEM_LIMIT + 5; index += 1) {
-        key_value_problems_add(&problems, &arena, index + 1, string_literal("unknown key"), string_literal("abc"));
+        key_value_problems_add(&problems, index + 1, string_literal("unknown key"), string_literal("abc"), &arena);
     }
     CHECK(problems.count == KEY_VALUE_PROBLEM_LIMIT);
     CHECK(problems.dropped_count == 5);
@@ -67,17 +67,17 @@ static void test_problem_list() {
         long_detail[index + 1] = 0xA9;
     }
     long_detail[199] = 'y';
-    key_value_problems_add(&cut, &arena, 1, string_literal("m"), {long_detail, 200});
+    key_value_problems_add(&cut, 1, string_literal("m"), {long_detail, 200}, &arena);
     // "m '" + 63 bytes ('x' and 31 two-byte characters) + "'"
     CHECK(cut.items[0].text.size == 3 + 63 + 1);
 
-    key_value_problems_add(nullptr, nullptr, 1, string_literal("ignored"), {});
+    key_value_problems_add(nullptr, 1, string_literal("ignored"), {}, nullptr);
     arena_destroy(&arena);
 }
 
 static bool settings_equal(const Settings *a, const Settings *b) {
     return string_equals(a->theme_name, b->theme_name) && string_equals(a->font_family, b->font_family) &&
-           a->font_size == b->font_size && a->line_height_factor == b->line_height_factor && a->tab_width == b->tab_width &&
+           a->font_size == b->font_size && a->row_height_factor == b->row_height_factor && a->tab_width == b->tab_width &&
            a->indent_width == b->indent_width && a->should_indent_with_spaces == b->should_indent_with_spaces &&
            a->should_detect_indentation == b->should_detect_indentation && a->should_wrap_lines == b->should_wrap_lines &&
            a->should_show_line_numbers == b->should_show_line_numbers &&
@@ -95,6 +95,7 @@ static void test_settings() {
     settings_parse(&parsed, settings_default_text(), &arena, &problems);
     CHECK(problems.count == 0);
     CHECK(settings_equal(&defaults, &parsed));
+    CHECK(defaults.font_size == 0);
 
     Settings settings = {};
     settings_set_defaults(&settings);
@@ -135,6 +136,9 @@ static void test_settings() {
     CHECK(problems.items[5].line_number == 6);
     CHECK(string_equals(problems.items[5].text, string_literal("unknown key 'fnot_size'")));
     CHECK(settings.font_size == FONT_SIZE_MAXIMUM);
+    problems = {};
+    settings_parse(&settings, string_literal("font_size = 0\nrow_height = 9\n"), &arena, &problems);
+    CHECK(settings.font_size == 0 && settings.row_height_factor == ROW_HEIGHT_FACTOR_MAXIMUM && problems.count == 1);
     CHECK(settings.tab_width == 1);
     CHECK(!settings.should_wrap_lines);
     CHECK(settings.indent_width == 2);
@@ -164,7 +168,7 @@ static void test_built_in_themes() {
         // A built-in theme is complete: it names every key at the start of a line.
         Arena arena = arena_create(1 << 20);
         for (uint32_t color_index = 0; color_index < (uint32_t)ThemeColor::Count; color_index += 1) {
-            StringBuilder line_start = string_builder_create(&arena, 128);
+            StringBuilder line_start = string_builder_create(128, &arena);
             string_builder_append_byte(&line_start, '\n');
             string_builder_append(&line_start, theme_color_key((ThemeColor)color_index));
             string_builder_append(&line_start, string_literal(" = #"));
@@ -208,13 +212,15 @@ static void test_theme_file() {
     Theme theme = {};
     KeyValueProblems problems = {};
     theme_parse(&theme, string_literal("mine"),
-                string_literal("base = light\n"
+                string_literal("\xEF\xBB\xBFinherits = light\n"
+                               "font_size = 15\n"
                                "caret = #FF0000\n"
                                "token_keyword = #112233 bold italic\n"
                                "token_comment = #445566\n"),
                 &arena, &problems);
     CHECK(problems.count == 0);
     CHECK(!theme.is_dark);
+    CHECK(theme.font_size == 15.0f && light.font_size == 13.0f);
     CHECK(colors_equal(theme.colors[(uint32_t)ThemeColor::Caret], Color{0xFF, 0, 0, 0xFF}));
     CHECK(colors_equal(theme.colors[(uint32_t)ThemeColor::Border], light.colors[(uint32_t)ThemeColor::Border]));
     CHECK(colors_equal(theme.token_colors[(uint32_t)TokenKind::Keyword], Color{0x11, 0x22, 0x33, 0xFF}));
@@ -229,14 +235,16 @@ static void test_theme_file() {
 
     problems = {};
     theme_parse(&theme, string_literal("broken"),
-                string_literal("base = sepia\n"
+                string_literal("inherits = sepia\n"
+                               "font_size = 400\n"
                                "caret = red\n"
                                "token_keyword = #112233 underline\n"
                                "token_text = #112233\n"
                                "is_dark = maybe\n"
                                "nonsense\n"),
                 &arena, &problems);
-    CHECK(problems.count == 6);
+    CHECK(problems.count == 7);
+    CHECK(theme.font_size == FONT_SIZE_MAXIMUM);
     Theme dark = {};
     theme_set_built_in(&dark, string_literal("dark"));
     CHECK(memcmp(theme.colors, dark.colors, sizeof(theme.colors)) == 0);

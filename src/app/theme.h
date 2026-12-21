@@ -7,14 +7,15 @@
 #include "render/glyph_atlas.h"
 #include "syntax/syntax.h"
 
-// A theme is every color the editor draws with and the font style of each kind of syntax token.
-// The font family and font size belong to the settings.
+// A theme is every color the editor draws with, the font style of each kind of syntax token, and
+// the font size. The font family belongs to the settings.
 //
 // A theme file uses the key = value format of app/key_value.h. The keys are the names below in
-// lower case with underscores: `editor_background = #1E1F22`. A color is "#RRGGBB" or "#RRGGBBAA".
-// Token keys are `token_<kind>` and take a color followed by any of the words `bold` and `italic`:
-// `token_keyword = #CF8E6D bold`. The key `base` names the built-in theme whose values are used for
-// every key the file leaves out, and decides `is_dark` unless the file sets it.
+// lower case with underscores: `editor_background = #1E1F22`. A color is "#RRGGBB" or "#RRGGBBAA",
+// digits of either case. Token keys are `token_<kind>` and take a color followed by any of the
+// words `bold` and `italic`: `token_keyword = #CF8E6D bold`. `font_size` is in points. The key
+// `inherits` names the built-in theme whose values are used for every key the file leaves out
+// ("dark" when there is no such key).
 
 enum struct ThemeColor : uint8_t {
     EditorBackground,
@@ -67,6 +68,7 @@ enum struct ThemeColor : uint8_t {
 struct Theme {
     String name;
     bool is_dark;    // selects the system appearance of the window buttons and system panels
+    float font_size; // points, FONT_SIZE_MINIMUM to FONT_SIZE_MAXIMUM; the settings may override it
     Color colors[(uint32_t)ThemeColor::Count];
     // TokenKind::Text is not configurable: it is ThemeColor::Text in FontStyle::Regular.
     Color token_colors[(uint32_t)TokenKind::Count];
@@ -85,11 +87,9 @@ String theme_color_key(ThemeColor color);
 // Sets `theme` to the built-in theme called `name`; false (theme unchanged) when there is none.
 bool theme_set_built_in(Theme *theme, String name);
 
-// Applies a theme file: starts from its `base` (the built-in "dark" when it names none) and then
-// sets every key that is present and valid. A line that cannot be used is reported in `problems`
-// (texts in `arena`) and skipped, so a theme with mistakes is still a complete theme.
-// `name` is stored as the theme's name.
+// Applies a theme file: starts from the built-in theme it inherits and then sets every key that is
+// present and valid. A line that cannot be used is reported in `problems` (texts in `arena`) and
+// skipped, so a theme with mistakes is still a complete theme. `name` is stored as the theme's name.
 void theme_parse(Theme *theme, String name, String text, Arena *arena, KeyValueProblems *problems);
 
-// "#RRGGBB" or "#RRGGBBAA", digits of either case.
 bool color_parse(String text, Color *color);

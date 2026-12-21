@@ -31,9 +31,9 @@ static void test_arena() {
     arena_rewind(&arena, 0);
     arena_release_unused(&arena);
     uint8_t *after_release = arena_allocate(&arena, 16, 1);
-    CHECK((after_release == arena.base || memory_is_guarded()) && after_release[0] == 0);
+    CHECK((after_release == arena.memory || memory_is_guarded()) && after_release[0] == 0);
     arena_destroy(&arena);
-    CHECK(arena.base == nullptr);
+    CHECK(arena.memory == nullptr);
 
     // A reservation far larger than physical memory must cost nothing until it is touched.
     Arena huge = arena_create(1ull << 40);
@@ -93,9 +93,14 @@ static void test_hash_index() {
     HashProbe probe;
     CHECK(hash_index_first(&index, 42, &probe) == INVALID_INDEX);
     CHECK(!hash_index_remove(&index, 42, 0));
+    CHECK(!hash_index_insert(&index, 42, 0));
+    hash_index_clear(&index);
+    hash_index_destroy(&index);
 
     // Model: values[] holds the key of every live entry, indexed by value.
     constexpr uint32_t ENTRY_LIMIT = 20000;
+    index = hash_index_create(ENTRY_LIMIT);
+    CHECK(hash_index_first(&index, 42, &probe) == INVALID_INDEX);
     Array<uint64_t> key_of_value = array_create<uint64_t>(ENTRY_LIMIT);
     Array<uint8_t> is_live = array_create<uint8_t>(ENTRY_LIMIT);
     uint64_t random_state = 7;
@@ -108,7 +113,7 @@ static void test_hash_index() {
             uint32_t value = (uint32_t)key_of_value.count;
             *array_append(&key_of_value) = key;
             *array_append(&is_live) = 1;
-            hash_index_insert(&index, key, value);
+            CHECK(hash_index_insert(&index, key, value));
             live_count += 1;
         } else if (key_of_value.count > 0) {
             uint32_t value = (uint32_t)(random_next(&random_state) % key_of_value.count);
@@ -136,9 +141,25 @@ static void test_hash_index() {
 
     hash_index_clear(&index);
     CHECK(index.entry_count == 0 && hash_index_first(&index, 1, &probe) == INVALID_INDEX);
-    hash_index_insert(&index, 1, 5);
+    CHECK(hash_index_insert(&index, 1, 5));
     CHECK(hash_index_first(&index, 1, &probe) == 5 && hash_index_next(&index, 1, &probe) == INVALID_INDEX);
+    hash_index_destroy(&index);
+    CHECK(index.keys == nullptr && index.slot_count == 0);
 
+    // A full table refuses and stays intact; a large one is cleared by discarding its pages.
+    constexpr uint32_t LARGE_ENTRY_LIMIT = 300000;
+    index = hash_index_create(LARGE_ENTRY_LIMIT);
+    bool has_inserted_all = true;
+    for (uint32_t value = 0; value < LARGE_ENTRY_LIMIT; value++) {
+        if (!hash_index_insert(&index, hash_uint64(value), value)) has_inserted_all = false;
+    }
+    CHECK(has_inserted_all);
+    CHECK(!hash_index_insert(&index, 12345, 1));
+    CHECK(index.entry_count == LARGE_ENTRY_LIMIT);
+    CHECK(hash_index_first(&index, hash_uint64(LARGE_ENTRY_LIMIT - 1), &probe) == LARGE_ENTRY_LIMIT - 1);
+    hash_index_clear(&index);
+    CHECK(index.entry_count == 0 && hash_index_first(&index, hash_uint64(7), &probe) == INVALID_INDEX);
+    CHECK(hash_index_insert(&index, hash_uint64(7), 7) && hash_index_first(&index, hash_uint64(7), &probe) == 7);
     hash_index_destroy(&index);
     array_destroy(&key_of_value);
     array_destroy(&is_live);
@@ -196,7 +217,7 @@ static void test_sort_pairs() {
 static void test_string_basics() {
     String empty = {};
     String abc = string_literal("abc");
-    String abd = string_from_c("abd");
+    String abd = string_from_c_string("abd");
     CHECK(abc.size == 3);
     CHECK(string_equals(abc, string_literal("abc")) && !string_equals(abc, abd));
     CHECK(string_equals(empty, string_literal("")));
@@ -240,11 +261,11 @@ static void test_string_parse() {
     CHECK(!string_parse_uint64(string_literal("-1"), &value));
     CHECK(!string_parse_uint64(string_literal(" 1"), &value));
 
-    CHECK(string_parse_hex_uint64(string_literal("fF00aB"), &value) && value == 0xff00ab);
-    CHECK(string_parse_hex_uint64(string_literal("ffffffffffffffff"), &value) && value == UINT64_MAX);
-    CHECK(!string_parse_hex_uint64(string_literal("1ffffffffffffffff"), &value));
-    CHECK(!string_parse_hex_uint64(string_literal("0x10"), &value));
-    CHECK(!string_parse_hex_uint64(string_literal(""), &value));
+    CHECK(string_parse_hexadecimal_uint64(string_literal("fF00aB"), &value) && value == 0xff00ab);
+    CHECK(string_parse_hexadecimal_uint64(string_literal("ffffffffffffffff"), &value) && value == UINT64_MAX);
+    CHECK(!string_parse_hexadecimal_uint64(string_literal("1ffffffffffffffff"), &value));
+    CHECK(!string_parse_hexadecimal_uint64(string_literal("0x10"), &value));
+    CHECK(!string_parse_hexadecimal_uint64(string_literal(""), &value));
 
     double number = 0.0;
     CHECK(string_parse_double(string_literal("13.5"), &number) && number == 13.5);
@@ -260,7 +281,7 @@ static void test_string_parse() {
 
 static void test_string_builder() {
     Arena arena = arena_create(1 << 16);
-    StringBuilder builder = string_builder_create(&arena, 64);
+    StringBuilder builder = string_builder_create(64, &arena);
     string_builder_append(&builder, string_literal("Ln "));
     string_builder_append_uint64(&builder, 0);
     string_builder_append_byte(&builder, ' ');
@@ -270,17 +291,17 @@ static void test_string_builder() {
     CHECK(string_equals(string_builder_string(&builder), string_literal("Ln 0 18446744073709551615 -9223372036854775808")));
     CHECK(!builder.is_truncated);
 
-    builder = string_builder_create(&arena, 64);
-    string_builder_append_hex(&builder, 0xab, 2);
+    builder = string_builder_create(64, &arena);
+    string_builder_append_hexadecimal(&builder, 0xab, 2);
     string_builder_append_byte(&builder, ' ');
-    string_builder_append_hex(&builder, 0x200b, 4);
+    string_builder_append_hexadecimal(&builder, 0x200b, 4);
     string_builder_append_byte(&builder, ' ');
-    string_builder_append_hex(&builder, 0x1f600, 4);
+    string_builder_append_hexadecimal(&builder, 0x1f600, 4);
     string_builder_append_byte(&builder, ' ');
-    string_builder_append_hex(&builder, 0, 2);
+    string_builder_append_hexadecimal(&builder, 0, 2);
     CHECK(string_equals(string_builder_string(&builder), string_literal("AB 200B 1F600 00")));
 
-    builder = string_builder_create(&arena, 64);
+    builder = string_builder_create(64, &arena);
     string_builder_append_double(&builder, 13.5, 1);
     string_builder_append_byte(&builder, ' ');
     string_builder_append_double(&builder, -0.125, 2);
@@ -292,18 +313,18 @@ static void test_string_builder() {
     string_builder_append_double(&builder, 1.05, 3);
     CHECK(string_equals(string_builder_string(&builder), string_literal("13.5 -0.13 3.00 8 1.050")));
 
-    builder = string_builder_create(&arena, 4);
+    builder = string_builder_create(4, &arena);
     string_builder_append(&builder, string_literal("abcdef"));
     CHECK(builder.is_truncated && string_equals(string_builder_string(&builder), string_literal("abcd")));
     string_builder_append_uint64(&builder, 5);
     CHECK(builder.size == 4);
 
-    String copy = string_copy(&arena, string_literal("copied"));
+    String copy = string_copy(string_literal("copied"), &arena);
     CHECK(string_equals(copy, string_literal("copied")) && copy.data[copy.size] == 0);
-    CHECK(strcmp(string_to_c(&arena, string_literal("c")), "c") == 0);
+    CHECK(strcmp(string_to_c_string(string_literal("c"), &arena), "c") == 0);
     Arena tiny = arena_create(1);
     arena_allocate(&tiny, tiny.reserved_size, 1);
-    CHECK(string_copy(&tiny, string_literal("x")).data == nullptr);
+    CHECK(string_copy(string_literal("x"), &tiny).data == nullptr);
     arena_destroy(&tiny);
     arena_destroy(&arena);
 }
@@ -321,10 +342,10 @@ static void test_paths() {
     CHECK(path_extension(string_literal("/a/.gitignore")).size == 0);
     CHECK(string_equals(path_extension(string_literal(".config.json")), string_literal("json")));
 
-    CHECK(string_equals(path_join(&arena, string_literal("/a"), string_literal("b")), string_literal("/a/b")));
-    CHECK(string_equals(path_join(&arena, string_literal("/a/"), string_literal("b")), string_literal("/a/b")));
-    CHECK(string_equals(path_join(&arena, string_literal("/"), string_literal("b")), string_literal("/b")));
-    CHECK(string_equals(path_join(&arena, string_literal(""), string_literal("b")), string_literal("b")));
+    CHECK(string_equals(path_join(string_literal("/a"), string_literal("b"), &arena), string_literal("/a/b")));
+    CHECK(string_equals(path_join(string_literal("/a/"), string_literal("b"), &arena), string_literal("/a/b")));
+    CHECK(string_equals(path_join(string_literal("/"), string_literal("b"), &arena), string_literal("/b")));
+    CHECK(string_equals(path_join(string_literal(""), string_literal("b"), &arena), string_literal("b")));
 
     CHECK(path_is_inside(string_literal("/a/b"), string_literal("/a/b")));
     CHECK(path_is_inside(string_literal("/a/b"), string_literal("/a/b/c")));
@@ -375,14 +396,14 @@ static void test_helpers() {
     Arena arena = arena_create(1 << 20);
     String directory = test_directory_create(&arena);
     CHECK(directory.size > 0 && directory.data[0] == '/');
-    String path = path_join(&arena, directory, string_literal("file with space.txt"));
+    String path = path_join(directory, string_literal("file with space.txt"), &arena);
     String content = string_literal("first\nsecond\n");
     CHECK(test_file_write(path, content));
     String read_back = {};
     test_file_read(path, &arena, &read_back);
     CHECK(string_equals(read_back, content));
 
-    StringBuilder command = string_builder_create(&arena, 4096);
+    StringBuilder command = string_builder_create(4096, &arena);
     string_builder_append(&command, string_literal("cat '"));
     string_builder_append(&command, path);
     string_builder_append(&command, string_literal("' && mkdir '"));
@@ -403,7 +424,7 @@ static void test_helpers() {
     test_directory_remove(directory);
     test_file_read(path, &arena, &read_back);
     CHECK(read_back.data == nullptr);
-    StringBuilder probe = string_builder_create(&arena, 4096);
+    StringBuilder probe = string_builder_create(4096, &arena);
     string_builder_append(&probe, string_literal("test ! -e '"));
     string_builder_append(&probe, directory);
     string_builder_append_byte(&probe, '\'');

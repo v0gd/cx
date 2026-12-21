@@ -1,6 +1,6 @@
 #include "base/string.h"
 
-String string_from_c(const char *c_string) {
+String string_from_c_string(const char *c_string) {
     return String{(const uint8_t *)c_string, strlen(c_string)};
 }
 
@@ -87,7 +87,7 @@ bool string_parse_uint64(String text, uint64_t *value) {
     return true;
 }
 
-bool string_parse_hex_uint64(String text, uint64_t *value) {
+bool string_parse_hexadecimal_uint64(String text, uint64_t *value) {
     if (text.size == 0 || text.size > 16) return false;
     uint64_t result = 0;
     for (uint64_t offset = 0; offset < text.size; offset++) {
@@ -133,18 +133,18 @@ bool string_parse_double(String text, double *value) {
     return true;
 }
 
-String string_copy(Arena *arena, String text) {
+String string_copy(String text, Arena *arena) {
     uint8_t *copy = arena_allocate(arena, text.size + 1, 1);
     if (copy == nullptr) return String{};
     if (text.size > 0) memcpy(copy, text.data, text.size);
     return String{copy, text.size};
 }
 
-const char *string_to_c(Arena *arena, String text) {
-    return (const char *)string_copy(arena, text).data;
+const char *string_to_c_string(String text, Arena *arena) {
+    return (const char *)string_copy(text, arena).data;
 }
 
-StringBuilder string_builder_create(Arena *arena, uint64_t capacity) {
+StringBuilder string_builder_create(uint64_t capacity, Arena *arena) {
     StringBuilder builder = {};
     builder.data = arena_allocate(arena, capacity, 1);
     builder.capacity = builder.data == nullptr ? 0 : capacity;
@@ -183,7 +183,7 @@ void string_builder_append_int64(StringBuilder *builder, int64_t value) {
     }
 }
 
-void string_builder_append_hex(StringBuilder *builder, uint64_t value, uint32_t minimum_digit_count) {
+void string_builder_append_hexadecimal(StringBuilder *builder, uint64_t value, uint32_t minimum_digit_count) {
     uint8_t digits[16];
     uint64_t digit_count = 0;
     do {
@@ -244,9 +244,9 @@ String path_extension(String path) {
     return string_slice(name, dot_offset + 1, name.size);
 }
 
-String path_join(Arena *arena, String directory, String name) {
+String path_join(String directory, String name, Arena *arena) {
     bool needs_separator = directory.size > 0 && directory.data[directory.size - 1] != '/';
-    StringBuilder builder = string_builder_create(arena, directory.size + name.size + 2);
+    StringBuilder builder = string_builder_create(directory.size + name.size + 2, arena);
     string_builder_append(&builder, directory);
     if (needs_separator) string_builder_append_byte(&builder, '/');
     string_builder_append(&builder, name);

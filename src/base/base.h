@@ -6,6 +6,7 @@
 
 constexpr uint32_t INVALID_INDEX = UINT32_MAX;
 constexpr uint64_t INVALID_OFFSET = UINT64_MAX;
+constexpr uint64_t INVALID_LINE = UINT64_MAX;
 
 // Active in every build type: stopping is better than carrying a broken invariant into a save.
 #define ASSERT(condition)                                                               \

@@ -3,7 +3,7 @@
 #include "base/base.h"
 #include "base/memory.h"
 
-String string_from_c(const char *c_string);
+String string_from_c_string(const char *c_string);
 
 template <uint64_t N> String string_literal(const char (&literal)[N]) {
     return String{(const uint8_t *)literal, N - 1};
@@ -16,6 +16,7 @@ int32_t string_compare(String a, String b);
 bool string_starts_with(String text, String prefix);
 bool string_ends_with(String text, String suffix);
 // Offset of the first occurrence at or after `start_offset`, or INVALID_OFFSET.
+// For short fixed patterns only: the worst case is O(text.size * pattern.size).
 uint64_t string_find(String text, String pattern, uint64_t start_offset);
 uint64_t string_find_byte(String text, uint8_t byte, uint64_t start_offset);
 uint64_t string_find_last_byte(String text, uint8_t byte);
@@ -31,14 +32,15 @@ bool string_equals_ignoring_ascii_case(String a, String b);
 // Decimal digits only. False on empty input, any other byte, or overflow.
 bool string_parse_uint64(String text, uint64_t *value);
 // Hexadecimal digits of either case, no prefix. False on empty input, any other byte, or overflow.
-bool string_parse_hex_uint64(String text, uint64_t *value);
+bool string_parse_hexadecimal_uint64(String text, uint64_t *value);
 // [-]digits[.digits]. False on anything else.
 bool string_parse_double(String text, double *value);
 
 // The copy is followed by a zero byte (not counted in size), so `data` also works as a C string.
 // Returns an empty string with null data when the arena is full.
-String string_copy(Arena *arena, String text);
-const char *string_to_c(Arena *arena, String text);
+String string_copy(String text, Arena *arena);
+// Null when the arena is full.
+const char *string_to_c_string(String text, Arena *arena);
 
 // Collects text in a fixed buffer. Content that does not fit is dropped and is_truncated is set.
 struct StringBuilder {
@@ -48,13 +50,14 @@ struct StringBuilder {
     bool is_truncated;
 };
 
-StringBuilder string_builder_create(Arena *arena, uint64_t capacity);
+// Capacity 0, so that everything is dropped, when the arena is full.
+StringBuilder string_builder_create(uint64_t capacity, Arena *arena);
 void string_builder_append(StringBuilder *builder, String text);
 void string_builder_append_byte(StringBuilder *builder, uint8_t byte);
 void string_builder_append_uint64(StringBuilder *builder, uint64_t value);
 void string_builder_append_int64(StringBuilder *builder, int64_t value);
 // Uppercase hexadecimal, left-padded with zeros to at least `minimum_digit_count` digits.
-void string_builder_append_hex(StringBuilder *builder, uint64_t value, uint32_t minimum_digit_count);
+void string_builder_append_hexadecimal(StringBuilder *builder, uint64_t value, uint32_t minimum_digit_count);
 // Fixed notation with exactly `decimal_count` digits after the point (none and no point when 0).
 void string_builder_append_double(StringBuilder *builder, double value, uint32_t decimal_count);
 String string_builder_string(const StringBuilder *builder);
@@ -66,7 +69,8 @@ String path_file_name(String path);
 String path_directory(String path);
 // The file name after its last '.', without the dot. Empty when there is none or the name starts with its only dot.
 String path_extension(String path);
-String path_join(Arena *arena, String directory, String name);
+// Empty with null data when the arena is full.
+String path_join(String directory, String name, Arena *arena);
 // True when `path` is `directory` itself or lies below it.
 bool path_is_inside(String directory, String path);
 // The part of `path` below `directory` (empty when they are equal). Requires path_is_inside.

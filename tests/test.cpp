@@ -32,21 +32,21 @@ int32_t test_finish(const char *suite_name) {
 String test_directory_create(Arena *arena) {
     const char *parent = getenv("TMPDIR");
     if (parent == nullptr || parent[0] == 0) parent = "/tmp";
-    String parent_path = string_from_c(parent);
+    String parent_path = string_from_c_string(parent);
     while (parent_path.size > 1 && parent_path.data[parent_path.size - 1] == '/') parent_path.size -= 1;
-    String pattern = path_join(arena, parent_path, string_literal("cx-test-XXXXXX"));
+    String pattern = path_join(parent_path, string_literal("cx-test-XXXXXX"), arena);
     ASSERT(pattern.data != nullptr);
     char *created = mkdtemp((char *)pattern.data);
     ASSERT(created != nullptr);
     // Tests compare paths with what the code under test resolves, so hand out the resolved form.
     char resolved[PATH_MAX];
     ASSERT(realpath(created, resolved) != nullptr);
-    return string_copy(arena, string_from_c(resolved));
+    return string_copy(string_from_c_string(resolved), arena);
 }
 
 void test_directory_remove(String path) {
     Arena arena = arena_create(1 << 16);
-    char *paths[2] = {(char *)string_to_c(&arena, path), nullptr};
+    char *paths[2] = {(char *)string_to_c_string(path, &arena), nullptr};
     FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOSTAT, nullptr);
     if (tree != nullptr) {
         for (FTSENT *entry = fts_read(tree); entry != nullptr; entry = fts_read(tree)) {
@@ -65,7 +65,7 @@ void test_directory_remove(String path) {
 
 bool test_file_write(String path, String content) {
     Arena arena = arena_create(1 << 16);
-    int descriptor = open(string_to_c(&arena, path), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int descriptor = open(string_to_c_string(path, &arena), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     arena_destroy(&arena);
     if (descriptor < 0) return false;
     uint64_t written_size = 0;
@@ -81,7 +81,7 @@ bool test_file_write(String path, String content) {
 void test_file_read(String path, Arena *arena, String *content) {
     *content = {};
     Arena path_arena = arena_create(1 << 16);
-    int descriptor = open(string_to_c(&path_arena, path), O_RDONLY);
+    int descriptor = open(string_to_c_string(path, &path_arena), O_RDONLY);
     arena_destroy(&path_arena);
     if (descriptor < 0) return;
     struct stat status;
@@ -104,7 +104,7 @@ int32_t test_command_run(String command, Arena *arena, uint64_t output_capacity,
     // Guard Malloc is already loaded into this process; children must not load it.
     unsetenv("DYLD_INSERT_LIBRARIES");
     Arena command_arena = arena_create(command.size + (1 << 16));
-    FILE *pipe = popen(string_to_c(&command_arena, command), "r");
+    FILE *pipe = popen(string_to_c_string(command, &command_arena), "r");
     arena_destroy(&command_arena);
     if (pipe == nullptr) return -1;
     uint8_t *data = output_capacity > 0 ? arena_allocate(arena, output_capacity, 1) : nullptr;

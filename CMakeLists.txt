@@ -89,13 +89,13 @@ cx_module(text DEPENDS base)
 cx_module(file DEPENDS base text)
 cx_module(syntax DEPENDS base)
 cx_module(diff DEPENDS base)
-cx_module(git DEPENDS base LIBRARIES z)
+cx_module(git DEPENDS base LIBRARIES z iconv)
 cx_module(render DEPENDS base text
     LIBRARIES "-framework CoreFoundation" "-framework CoreGraphics" "-framework CoreText" "-framework ImageIO")
 cx_module(view DEPENDS base text syntax diff)
 cx_module(platform DEPENDS base render NO_GUARDED_TESTS
-    LIBRARIES "-framework Cocoa" "-framework Metal" "-framework QuartzCore" "-framework CoreServices"
-              "-framework ImageIO" "-framework UniformTypeIdentifiers")
+    LIBRARIES "-framework Cocoa" "-framework Carbon" "-framework Metal" "-framework QuartzCore"
+              "-framework CoreServices" "-framework ImageIO" "-framework UniformTypeIdentifiers")
 cx_module(app DEPENDS base text file syntax diff git render view platform)
 
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)

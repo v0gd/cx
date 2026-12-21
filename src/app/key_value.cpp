@@ -3,7 +3,8 @@
 #include "base/string.h"
 #include "text/utf8.h"
 
-KeyValueLine key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry) {
+KeyValueLineKind key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry) {
+    if (reader->offset == 0 && string_starts_with(reader->text, string_literal("\xEF\xBB\xBF"))) reader->offset = 3;
     while (reader->offset < reader->text.size) {
         uint64_t line_end_offset = string_find_byte(reader->text, '\n', reader->offset);
         uint64_t next_line_offset = line_end_offset + 1;
@@ -23,16 +24,16 @@ KeyValueLine key_value_reader_next(KeyValueReader *reader, KeyValueEntry *entry)
         if (separator_offset != INVALID_OFFSET) key = string_trim(string_slice(line, 0, separator_offset));
         if (key.size == 0) {
             entry->key = line;
-            return KeyValueLine::Invalid;
+            return KeyValueLineKind::Invalid;
         }
         entry->key = key;
         entry->value = string_trim(string_slice(line, separator_offset + 1, line.size));
-        return KeyValueLine::Entry;
+        return KeyValueLineKind::Entry;
     }
-    return KeyValueLine::End;
+    return KeyValueLineKind::End;
 }
 
-void key_value_problems_add(KeyValueProblems *problems, Arena *arena, uint32_t line_number, String message, String detail) {
+void key_value_problems_add(KeyValueProblems *problems, uint32_t line_number, String message, String detail, Arena *arena) {
     if (problems == nullptr) return;
     if (problems->count == KEY_VALUE_PROBLEM_LIMIT) {
         problems->dropped_count += 1;
@@ -41,7 +42,7 @@ void key_value_problems_add(KeyValueProblems *problems, Arena *arena, uint32_t l
     if (detail.size > KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT) {
         detail.size = utf8_step_start(detail, KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT);
     }
-    StringBuilder builder = string_builder_create(arena, message.size + detail.size + 3);
+    StringBuilder builder = string_builder_create(message.size + detail.size + 3, arena);
     string_builder_append(&builder, message);
     if (detail.size > 0) {
         string_builder_append(&builder, string_literal(" '"));
