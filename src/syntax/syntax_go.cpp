@@ -59,18 +59,26 @@ static bool go_lex_until(Lexer *lexer, uint32_t start_offset, uint8_t end_byte, 
 
 static uint8_t go_lex_code(Lexer *lexer) {
     const uint8_t *data = lexer->data;
+    // Directly behind "func": an identifier here names the function, also in front of type parameters.
+    bool expects_function_name = false;
     while (lexer->offset < lexer->size) {
         uint32_t offset = lexer->offset;
         uint8_t byte = data[offset];
         uint8_t next = lexer_byte_at(lexer, offset + 1);
         if (character_has(byte, CHARACTER_BLANK)) {
             lexer->offset = lexer_skip_characters(lexer, offset, CHARACTER_BLANK);
-        } else if (character_has(byte, CHARACTER_IDENTIFIER_START)) {
+            continue;
+        }
+        bool is_function_name = expects_function_name;
+        expects_function_name = false;
+        if (character_has(byte, CHARACTER_IDENTIFIER_START)) {
             uint32_t end_offset = lexer_skip_characters(lexer, offset, CHARACTER_IDENTIFIER);
             lexer->offset = end_offset;
             if (!lexer_wants_tokens(lexer)) continue;
             TokenKind kind = keyword_table_find(&GO_KEYWORD_TABLE, data + offset, end_offset - offset);
-            if (kind == TokenKind::Text && lexer_byte_at(lexer, end_offset) == '(') kind = TokenKind::Function;
+            bool is_called = lexer_byte_at(lexer, end_offset) == '(';
+            if (kind == TokenKind::Text && (is_called || is_function_name)) kind = TokenKind::Function;
+            expects_function_name = kind == TokenKind::Keyword && lexer_text_equals(lexer, offset, end_offset, "func");
             lexer_add_token(lexer, offset, end_offset, kind);
         } else if (character_has(byte, CHARACTER_DIGIT) || (byte == '.' && character_has(next, CHARACTER_DIGIT))) {
             lexer->offset = lexer_scan_number(lexer, offset, 0);

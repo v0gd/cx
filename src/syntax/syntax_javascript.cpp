@@ -1,14 +1,15 @@
 #include "syntax/syntax_lexer.h"
 
-// SyntaxState.mode: the construct that is open at the end of the line, and what a '/' would mean
-// at the start of the next one.
+// SyntaxState.mode: the construct that is open at the end of the line.
 constexpr uint8_t JAVASCRIPT_MODE_CODE = 0;
 constexpr uint8_t JAVASCRIPT_MODE_BLOCK_COMMENT = 1;
 constexpr uint8_t JAVASCRIPT_MODE_TEMPLATE = 2;   // in the text of a template literal
 constexpr uint8_t JAVASCRIPT_MODE_SINGLE = 3;     // '...' whose line ended with a backslash
 constexpr uint8_t JAVASCRIPT_MODE_DOUBLE = 4;     // "..." whose line ended with a backslash
 constexpr uint8_t JAVASCRIPT_MODE_MASK = 7;
-// The last token in front of the line end closes an expression, so a '/' divides.
+// Only with JAVASCRIPT_MODE_BLOCK_COMMENT: the comment stands behind a value, so a '/' behind its
+// end divides. Code lines do not carry this: the state of a line would then depend on its last
+// token, and a document written without semicolons would need a run for about every second line.
 constexpr uint8_t JAVASCRIPT_MODE_AFTER_VALUE = 8;
 
 // SyntaxState.contexts: what a '}' closes. Levels above SYNTAX_CONTEXT_DEPTH_LIMIT are braces.
@@ -56,7 +57,14 @@ static_assert(keyword_table_is_complete(TYPESCRIPT_KEYWORD_TABLE));
 
 struct JavascriptLine {
     uint8_t mode;
+    // The last token closes an expression, so a '/' divides.
     bool is_after_value;
+    // The line held only blanks and comments so far, and no value is known to stand in front of
+    // them on the lines above.
+    bool is_before_first_token;
+    // Only "function" and a '*' stand in front: an identifier here is the name of the function,
+    // also when type parameters and not '(' follow it.
+    bool expects_function_name;
     bool is_typescript;
     uint32_t start_offset;
 };
@@ -163,7 +171,16 @@ static void javascript_lex_regular_expression(Lexer *lexer) {
     lexer->offset = offset;
 }
 
-static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line) {
+// Whether the word that ends at `end_offset` is followed by a blank and then by what a contextual
+// keyword applies to: a name, a literal or an opening bracket.
+static bool javascript_is_applied(const Lexer *lexer, uint32_t end_offset) {
+    if (end_offset + 1 >= lexer->size || !character_has(lexer->data[end_offset], CHARACTER_BLANK)) return false;
+    uint8_t following = lexer->data[end_offset + 1];
+    return javascript_is_identifier_byte(following) || following == '{' || following == '[' || following == '(' ||
+           following == '"' || following == '\'' || following == '`';
+}
+
+static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line, bool is_function_name) {
     const uint8_t *data = lexer->data;
     uint32_t start_offset = lexer->offset;
     uint32_t end_offset = start_offset + 1;
@@ -181,17 +198,24 @@ static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line) {
         uint32_t size = end_offset - start_offset;
         kind = keyword_table_find(&JAVASCRIPT_KEYWORD_TABLE, data + start_offset, size);
         if (kind == TokenKind::Keyword) {
-            bool is_value = lexer_text_equals(lexer, start_offset, end_offset, "this") ||
-                            lexer_text_equals(lexer, start_offset, end_offset, "super");
-            line->is_after_value = is_value;
+            bool is_contextual = lexer_text_equals(lexer, start_offset, end_offset, "as") ||
+                                 lexer_text_equals(lexer, start_offset, end_offset, "of") ||
+                                 lexer_text_equals(lexer, start_offset, end_offset, "from");
+            // "{ if: 1, from: 2 }": a word directly in front of ':' names a property. Not "default:"
+            // of a switch and not the "this: Type" parameter of TypeScript.
+            bool is_key = next == ':' && !lexer_text_equals(lexer, start_offset, end_offset, "default") &&
+                          !lexer_text_equals(lexer, start_offset, end_offset, "this");
+            if (is_key || (is_contextual && !javascript_is_applied(lexer, end_offset))) {
+                kind = TokenKind::Text;
+            } else {
+                line->is_after_value = lexer_text_equals(lexer, start_offset, end_offset, "this") ||
+                                       lexer_text_equals(lexer, start_offset, end_offset, "super");
+                line->expects_function_name = lexer_text_equals(lexer, start_offset, end_offset, "function");
+            }
         } else if (kind == TokenKind::Text && line->is_typescript) {
             kind = keyword_table_find(&TYPESCRIPT_KEYWORD_TABLE, data + start_offset, size);
             if (kind == TokenKind::Keyword) {
-                uint8_t following = lexer_byte_at(lexer, end_offset + 1);
-                bool is_applied = character_has(next, CHARACTER_BLANK) && end_offset + 1 < lexer->size &&
-                                  (javascript_is_identifier_byte(following) || following == '{' || following == '[' ||
-                                   following == '(' || following == '"' || following == '\'' || following == '`');
-                if (is_applied) {
+                if (javascript_is_applied(lexer, end_offset)) {
                     line->is_after_value = false;
                 } else {
                     kind = TokenKind::Text;
@@ -199,7 +223,7 @@ static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line) {
             }
         }
     }
-    if (kind == TokenKind::Text && next == '(') kind = TokenKind::Function;
+    if (kind == TokenKind::Text && (next == '(' || is_function_name)) kind = TokenKind::Function;
     lexer_add_token(lexer, start_offset, end_offset, kind);
 }
 
@@ -212,8 +236,24 @@ static void javascript_lex_code(Lexer *lexer, JavascriptLine *line) {
         uint8_t next = lexer_byte_at(lexer, offset + 1);
         if (character_has(byte, CHARACTER_BLANK)) {
             lexer->offset = lexer_skip_characters(lexer, offset, CHARACTER_BLANK);
-        } else if (character_has(byte, CHARACTER_IDENTIFIER_START) || byte == '$') {
-            javascript_lex_identifier(lexer, line);
+            continue;
+        }
+        if (byte == '/' && next == '/') {
+            lexer_add_token(lexer, offset, lexer->size, TokenKind::Comment);
+            lexer->offset = lexer->size;
+            continue;
+        }
+        if (byte == '/' && next == '*') {
+            lexer->offset = offset + 2;
+            javascript_lex_block_comment(lexer, line, offset);
+            continue;
+        }
+        bool is_first_token = line->is_before_first_token;
+        line->is_before_first_token = false;
+        bool is_function_name = line->expects_function_name;
+        line->expects_function_name = is_function_name && byte == '*';
+        if (character_has(byte, CHARACTER_IDENTIFIER_START) || byte == '$') {
+            javascript_lex_identifier(lexer, line, is_function_name);
         } else if (character_has(byte, CHARACTER_DIGIT) || (byte == '.' && character_has(next, CHARACTER_DIGIT))) {
             lexer->offset = lexer_scan_number(lexer, offset, 0);
             lexer_add_token(lexer, offset, lexer->offset, TokenKind::Number);
@@ -224,16 +264,13 @@ static void javascript_lex_code(Lexer *lexer, JavascriptLine *line) {
         } else if (byte == '`') {
             lexer->offset = offset + 1;
             javascript_lex_template(lexer, line, offset);
-        } else if (byte == '/' && next == '/') {
-            lexer_add_token(lexer, offset, lexer->size, TokenKind::Comment);
-            lexer->offset = lexer->size;
-        } else if (byte == '/' && next == '*') {
-            lexer->offset = offset + 2;
-            javascript_lex_block_comment(lexer, line, offset);
         } else if (byte == '/') {
             // "</" closes a JSX element; no expression puts a regular expression there.
-            bool follows_less_than = offset > line->start_offset && data[offset - 1] == '<';
-            if (line->is_after_value || follows_less_than) {
+            bool divides = line->is_after_value || (offset > line->start_offset && data[offset - 1] == '<');
+            // What the lines above ended with is not in the state, so what follows decides: "/>"
+            // closes a JSX element, and "/ " goes on with an expression that leads with its operator.
+            if (is_first_token) divides = next == '>' || character_has(next, CHARACTER_BLANK);
+            if (divides) {
                 lexer->offset = next == '=' ? offset + 2 : offset + 1;
                 lexer_add_token(lexer, offset, lexer->offset, TokenKind::Operator);
                 line->is_after_value = false;
@@ -247,7 +284,9 @@ static void javascript_lex_code(Lexer *lexer, JavascriptLine *line) {
             lexer->offset = offset + 1;
         } else if (byte == '}') {
             lexer->offset = offset + 1;
-            line->is_after_value = false;
+            // Behind a block a regular expression is rare; behind an object literal, and behind the
+            // "{value}" of JSX in "{used} / {total}" and "<Item key={id} />", a '/' is none.
+            line->is_after_value = true;
             uint8_t context = state_top_context(state);
             state_pop_context(state);
             if (context == JAVASCRIPT_CONTEXT_TEMPLATE_EXPRESSION) {
@@ -290,7 +329,9 @@ void javascript_lex_line(Lexer *lexer, bool is_typescript) {
     JavascriptLine line = {};
     line.mode = state->mode & JAVASCRIPT_MODE_MASK;
     if (line.mode > JAVASCRIPT_MODE_DOUBLE) line.mode = JAVASCRIPT_MODE_CODE;
-    line.is_after_value = (state->mode & JAVASCRIPT_MODE_AFTER_VALUE) != 0;
+    line.is_after_value = line.mode == JAVASCRIPT_MODE_BLOCK_COMMENT && (state->mode & JAVASCRIPT_MODE_AFTER_VALUE) != 0;
+    line.is_before_first_token =
+        line.mode == JAVASCRIPT_MODE_CODE || (line.mode == JAVASCRIPT_MODE_BLOCK_COMMENT && !line.is_after_value);
     line.is_typescript = is_typescript;
     line.start_offset = lexer->offset;
     state->mode = 0;
@@ -320,6 +361,6 @@ void javascript_lex_line(Lexer *lexer, bool is_typescript) {
     }
     if (line.mode == JAVASCRIPT_MODE_CODE) javascript_lex_code(lexer, &line);
 
-    bool keeps_meaning_of_slash = line.mode == JAVASCRIPT_MODE_CODE || line.mode == JAVASCRIPT_MODE_BLOCK_COMMENT;
-    state->mode = (uint8_t)(line.mode | (keeps_meaning_of_slash && line.is_after_value ? JAVASCRIPT_MODE_AFTER_VALUE : 0));
+    bool is_comment_after_value = line.mode == JAVASCRIPT_MODE_BLOCK_COMMENT && line.is_after_value;
+    state->mode = (uint8_t)(line.mode | (is_comment_after_value ? JAVASCRIPT_MODE_AFTER_VALUE : 0));
 }

@@ -28,18 +28,6 @@ static SyntaxState lex_source(Language language, SyntaxState state, String sourc
     return state;
 }
 
-// Whether nothing is open in `state`. JavaScript and TypeScript also remember what a '/' would mean,
-// which a ';' forgets.
-static bool state_is_closed(Language language, SyntaxState state) {
-    if (language == Language::JavaScript || language == Language::TypeScript) {
-        Token token = {};
-        uint32_t token_count = 0;
-        state = syntax_lex_line(language, state, string_literal(";"), &token, 1, &token_count);
-        if (token_count != 0) return false;
-    }
-    return test_state_is_zero(state);
-}
-
 enum struct EndState : uint8_t {
     Any,
     Zero,      // nothing is open behind the last line
@@ -52,7 +40,7 @@ static void expect_tokens_from(Language language, SyntaxState start_state, Strin
     StringBuilder rendered = string_builder_create(RENDER_CAPACITY, &arena);
     uint64_t violation_count_before = test_lexer.violation_count;
     SyntaxState state = lex_source(language, start_state, source, &rendered);
-    bool has_expected_state = end_state == EndState::Any || state_is_closed(language, state) == (end_state == EndState::Zero);
+    bool has_expected_state = end_state == EndState::Any || test_state_is_zero(state) == (end_state == EndState::Zero);
     bool is_as_expected = string_equals(string_builder_string(&rendered), expected) && has_expected_state &&
                           test_lexer.violation_count == violation_count_before;
     test_check_count += 1;
@@ -89,7 +77,7 @@ static void expect_construct_cut_anywhere(Language language, String construct, u
     for (uint32_t cut_offset = first_cut_offset; cut_offset <= last_cut_offset; cut_offset += 1) {
         uint64_t used_size_before = arena.used_size;
         SyntaxState state = lex_text(language, SyntaxState{}, string_slice(construct, 0, cut_offset));
-        if (state_is_closed(language, state)) failure_count += 1;
+        if (test_state_is_zero(state)) failure_count += 1;
         StringBuilder second_line = string_builder_create(construct.size + suffix.size, &arena);
         string_builder_append(&second_line, string_slice(construct, cut_offset, construct.size));
         uint64_t suffix_offset = second_line.size;
@@ -106,7 +94,7 @@ static void expect_construct_cut_anywhere(Language language, String construct, u
             string_builder_append(&rendered, string_slice(string_builder_string(&second_line), token->start_offset, token->end_offset));
             string_builder_append_byte(&rendered, ']');
         }
-        if (!string_equals(string_builder_string(&rendered), expected_suffix) || !state_is_closed(language, state)) {
+        if (!string_equals(string_builder_string(&rendered), expected_suffix) || !test_state_is_zero(state)) {
             failure_count += 1;
             fprintf(stderr, "  %.*s: cut at %u of %.*s: suffix lexed as %.*s\n", (int)language_name(language).size,
                     (const char *)language_name(language).data, cut_offset, (int)construct.size, (const char *)construct.data,
@@ -208,6 +196,10 @@ static void test_cpp_multi_line() {
 
 static void test_go_tokens() {
     EXPECT_TOKENS(Language::Go, "func main() { return nil }", "k[func] f[main] k[return] C[nil]");
+    // The name behind "func" is a Function in front of type parameters too.
+    EXPECT_TOKENS(Language::Go, "func Map[T any](xs []T, f func(T) T) []T {", "k[func] f[Map] t[any] k[func]");
+    EXPECT_TOKENS(Language::Go, "func (s *Stack[T]) Push(v T) { x := func() {}; y := Map[int](xs) }",
+                  "k[func] o[*] f[Push] o[:=] k[func] o[:=] t[int]");
     EXPECT_TOKENS(Language::Go, "var x int32 = 0x1F + 1_000 + 1e-3 + 0o17 + 3i", "k[var] t[int32] o[=] n[0x1F] o[+] n[1_000] o[+] n[1e-3] o[+] n[0o17] o[+] n[3i]");
     EXPECT_TOKENS(Language::Go, "s := \"a\\tb\" + 'c' + '\\''", "o[:=] s[\"a] e[\\t] s[b\"] o[+] s['c'] o[+] s['] e[\\'] s[']");
     EXPECT_TOKENS(Language::Go, "x := y // comment", "o[:=] c[// comment]");
@@ -228,12 +220,30 @@ static void test_go_tokens() {
 
 static void test_python_tokens() {
     EXPECT_TOKENS(Language::Python, "def f(x): return None", "k[def] f[f] o[:] k[return] C[None]");
+    EXPECT_TOKENS(Language::Python, "def first[T](xs: list[T]) -> T: return xs[0]",
+                  "k[def] f[first] o[:] t[list] o[->] o[:] k[return] n[0]");
     EXPECT_TOKENS(Language::Python, "# comment", "c[# comment]");
     EXPECT_TOKENS(Language::Python, "x = 'a\\n' + \"b\" + r'c\\n' + b\"d\" # e",
                   "o[=] s['a] e[\\n] s['] o[+] s[\"b\"] o[+] s[r'c\\n'] o[+] s[b\"d\"] c[# e]");
     EXPECT_TOKENS(Language::Python, "1_000 0xFF 1e-5 3.14j .5 0b1 0o7 1.", "n[1_000] n[0xFF] n[1e-5] n[3.14j] n[.5] n[0b1] n[0o7] n[1.]");
     EXPECT_TOKENS(Language::Python, "for i in range(10): print(str(i), True, x.y)", "k[for] k[in] f[range] n[10] o[:] f[print] t[str] C[True]");
-    EXPECT_TOKENS(Language::Python, "@app.route(\"/x\")\n  @staticmethod\nx = a @ b\n@", "p[@app.route] s[\"/x\"]\np[@staticmethod]\no[=]\n");
+    EXPECT_TOKENS(Language::Python, "@app.route(\"/x\")\n  @staticmethod\nx = a @ b\n@\nm @= n@o",
+                  "p[@app.route] s[\"/x\"]\np[@staticmethod]\no[=] o[@]\no[@]\no[@=] o[@]");
+    // "match", "case" and "type" are keywords only as the first word of a line, in front of a
+    // subject, a pattern or a name.
+    EXPECT_TOKENS(Language::Python, "match command:\n    case [\"go\", direction]:\n    case -1 | 2:",
+                  "k[match] o[:]\nk[case] s[\"go\"] o[:]\nk[case] o[-] n[1] o[|] n[2] o[:]");
+    EXPECT_TOKENS(Language::Python, "    case _:\n    case Point(x=0):", "k[case] o[:]\nk[case] f[Point] o[=] n[0] o[:]");
+    EXPECT_TOKENS(Language::Python, "match = re.match(p, s)\nmatch.group(1)\nmatch(x)\nmatch, case = 1, 2",
+                  "o[=] f[match]\nf[group] n[1]\nf[match]\no[=] n[1] n[2]");
+    EXPECT_TOKENS(Language::Python, "case - 1\nx = match if match else case\nmatch", "o[-] n[1]\no[=] k[if] k[else]\n");
+    EXPECT_TOKENS(Language::Python, "type Pair = tuple[int, int]\ntype = 1\ntype(x)\nx = type y",
+                  "k[type] o[=] t[tuple] t[int] t[int]\no[=] n[1]\nf[type]\no[=]");
+    // Not in front of a word that goes on with an expression.
+    EXPECT_TOKENS(
+        Language::Python,
+        "x = (a and\n     match is not None and\n     case in cases or\n     type if y else z)\ncase None:\ncase 1:",
+        "o[=] k[and]\nk[is] k[not] C[None] k[and]\nk[in] k[or]\nk[if] k[else]\nk[case] C[None] o[:]\nk[case] n[1] o[:]");
     EXPECT_TOKENS(Language::Python, "lambda: not a if b else c is None or NotImplemented",
                   "k[lambda] o[:] k[not] k[if] k[else] k[is] C[None] k[or] C[NotImplemented]");
     EXPECT_TOKENS(Language::Python, "rb'x' Rb\"x\" bR'x' f\"x\" F'x' fr\"x\" rf'x' u'x' br'x' t'x' tR'x'",
@@ -329,6 +339,19 @@ static void test_javascript_tokens() {
     EXPECT_TOKENS(Language::JavaScript, "@Component({}) class X {}\n@a.b.c", "p[@Component] k[class]\np[@a.b.c]");
     EXPECT_TOKENS(Language::JavaScript, "#!/usr/bin/env node\nlet x\n#!x", "c[#!/usr/bin/env node]\nk[let]\nc[#!x]");
     EXPECT_TOKENS(Language::JavaScript, "interface Foo { x: number }", "o[:]");
+    // A word directly in front of ':' names a property, except "default"; "as", "of" and "from"
+    // are keywords only in front of what they apply to.
+    EXPECT_TOKENS(Language::JavaScript, "o = { if: 1, class: 2, from: 3, new: 4, default: 5 }; switch (x) { default: }",
+                  "o[=] o[:] n[1] o[:] n[2] o[:] n[3] o[:] n[4] k[default] o[:] n[5] k[switch] k[default] o[:]");
+    EXPECT_TOKENS(Language::JavaScript, "import * as a from 'b'; for (const x of y) from(of, as); let from = of + as",
+                  "k[import] o[*] k[as] k[from] s['b'] k[for] k[const] k[of] f[from] k[let] o[=] o[+]");
+    EXPECT_TOKENS(Language::JavaScript, "x ? this : null; export { a as default }",
+                  "o[?] k[this] o[:] C[null] k[export] k[as] k[default]");
+    EXPECT_TOKENS(Language::TypeScript, "function f(this: Window, type: string, of?: number) {}",
+                  "k[function] f[f] k[this] o[:] o[:] t[string] o[?:] t[number]");
+    // The name behind "function" is a Function, also when no '(' follows it directly.
+    EXPECT_TOKENS(Language::JavaScript, "function a() {} function* b() {} function *c () {} x = function (y) {}",
+                  "k[function] f[a] k[function] o[*] f[b] k[function] o[*] f[c] o[=] k[function]");
     EXPECT_TOKENS(Language::JavaScript, "", "");
 }
 
@@ -346,17 +369,34 @@ static void test_javascript_regular_expressions() {
                   "k[typeof] s[/a/] k[case] s[/b/] o[:] k[void] s[/c/] k[in] s[/d/]");
     EXPECT_TOKENS(Language::JavaScript, "x = /unterminated\ny = 1", "o[=] s[/unterminated]\no[=] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "x = /a\\/b[\\]/]c/ + 1", "o[=] s[/a\\/b[\\]/]c/] o[+] n[1]");
-    // What a '/' means at the start of a line is decided by the last token of the lines in front.
+    // The lines in front do not say what a '/' at the start of a line means: with a blank behind
+    // it, it divides; "/>" closes a JSX element; anything else is a regular expression.
     EXPECT_TOKENS(Language::JavaScript, "x =\n/re/.test(y)", "o[=]\ns[/re/] f[test]");
     EXPECT_TOKENS(Language::JavaScript, "x = a\n/ 2 / 3", "o[=]\no[/] n[2] o[/] n[3]");
+    EXPECT_TOKENS(Language::JavaScript, "foo()\n/re/.test(y)\n  /re/g\n\t/ 2\n/",
+                  "f[foo]\ns[/re/] f[test]\ns[/re/g]\no[/] n[2]\ns[/]");
+    EXPECT_TOKENS(Language::JavaScript, "<Foo\n  bar={x}\n/>\n  /> / 2", "o[<]\no[=]\no[/] o[>]\no[/] o[>] s[/ 2]");
+    EXPECT_TOKENS(Language::JavaScript, "x = [\n  /a/,\n  /b/\n].length\n/ 2", "o[=]\ns[/a/]\ns[/b/]\n\no[/] n[2]");
+    EXPECT_TOKENS(Language::JavaScript, "/* a\n*/ / 2\n/* b\n*/ /re/.test(x)\nx = /* c\n*/ /re/",
+                  "c[/* a]\nc[*/] o[/] n[2]\nc[/* b]\nc[*/] s[/re/] f[test]\no[=] c[/* c]\nc[*/] s[/re/]");
+    // Whatever a line ends with, the next one starts in the same state: no run per line.
+    CHECK(test_state_is_zero(lex_text(Language::JavaScript, SyntaxState{}, string_literal("x = a"))));
+    CHECK(test_state_is_zero(lex_text(Language::JavaScript, SyntaxState{}, string_literal("x = a +"))));
+    CHECK(test_state_is_zero(lex_text(Language::TypeScript, SyntaxState{}, string_literal("f(x)"))));
+    CHECK(test_state_is_zero(lex_text(Language::TypeScript, SyntaxState{}, string_literal("`a${b}`"))));
     EXPECT_TOKENS(Language::JavaScript, "x = a // why\n\n  /* c */\n/ 2 / 3", "o[=] c[// why]\n\nc[/* c */]\no[/] n[2] o[/] n[3]");
     EXPECT_TOKENS(Language::JavaScript, "x = a /* c\n d */ / 2 / 3", "o[=] c[/* c]\nc[ d */] o[/] n[2] o[/] n[3]");
     EXPECT_TOKENS(Language::JavaScript, "x = ( /* c\n d */ /re/ )", "o[=] c[/* c]\nc[ d */] s[/re/]");
     EXPECT_TOKENS(Language::JavaScript, "/re/", "s[/re/]");
     EXPECT_TOKENS(Language::JavaScript, "x = y / z // comment /", "o[=] o[/] c[// comment /]");
-    EXPECT_TOKENS(Language::JavaScript, "x = { return: /a/, b: c / d }", "o[=] k[return] o[:] s[/a/] o[:] o[/]");
-    // JSX closes an element with "</", which is never the start of a regular expression.
+    EXPECT_TOKENS(Language::JavaScript, "x = { return: /a/, b: c / d }", "o[=] o[:] s[/a/] o[:] o[/]");
+    // JSX closes an element with "</", which is never the start of a regular expression, and
+    // neither is a '/' behind '}'.
     EXPECT_TOKENS(Language::JavaScript, "<div>{x}</div>", "o[<] o[>] o[<] o[/] o[>]");
+    EXPECT_TOKENS(Language::JavaScript, "<Item key={id} {...props} /> <br/> <a b=\"c\" />",
+                  "o[<] o[=] o[/] o[>] o[<] o[/] o[>] o[<] o[=] s[\"c\"] o[/] o[>]");
+    EXPECT_TOKENS(Language::JavaScript, "<p>{used} / {total}</p>; x = {a: 1}.a / 2",
+                  "o[<] o[>] o[/] o[<] o[/] o[>] o[=] o[:] n[1] o[/] n[2]");
 }
 
 static void test_javascript_templates() {
@@ -401,7 +441,7 @@ static void test_typescript_tokens() {
     EXPECT_TOKENS(Language::TypeScript, "declare module \"m\" { enum E { A } }\nnamespace N {}",
                   "k[declare] k[module] s[\"m\"] k[enum]\nk[namespace]");
     EXPECT_TOKENS(Language::TypeScript, "function f<T>(x: T): x is string { return x as unknown satisfies never }",
-                  "k[function] o[<] o[>] o[:] o[:] k[is] t[string] k[return] k[as] t[unknown] k[satisfies] t[never]");
+                  "k[function] f[f] o[<] o[>] o[:] o[:] k[is] t[string] k[return] k[as] t[unknown] k[satisfies] t[never]");
     EXPECT_TOKENS(Language::TypeScript, "const x = <T,>(y: T) => `a${y as string}` / 2",
                   "k[const] o[=] o[<] o[>] o[:] o[=>] s[`a] e[${] k[as] t[string] e[}] s[`] o[/] n[2]");
     EXPECT_TOKENS(Language::TypeScript, "x = y as any\n/ 2", "o[=] k[as] t[any]\no[/] n[2]");
@@ -450,6 +490,7 @@ static void test_bash_tokens() {
     EXPECT_TOKENS(Language::Bash, "x=( a b ); arr=($(ls)); f() ( exit ); if", "v[x] o[=] o[;] v[arr] o[=] e[$(] e[)] o[;] f[f] k[exit] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "[[ $x =~ ^(a|b)$ ]] && y=$([[ $x =~ ^(a|b)$ ]]); if", "v[$x] o[|] o[&&] v[y] o[=] e[$(] v[$x] o[|] e[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "function f() { :; }; if", "k[function] f[f] o[;] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "main () {\n  echo main ()\n}\ng  () { :; }", "f[main]\n\n\no[;]");
     EXPECT_TOKENS(Language::Bash, "a=$(echo ')' \\) \")\"); if", "v[a] o[=] e[$(] s[')'] e[\\)] s[\")\"] e[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "echo ${x:-\"}\"} \"$((1+2)) ${y:-$'z'}\"; if",
                   "v[${x:-] s[\"}\"] v[}] s[\"] e[$((] n[1] o[+] n[2] e[))] s[ ] v[${y:-] v[$] v['z'}] s[\"] o[;] k[if]");
@@ -541,6 +582,18 @@ static void test_bash_here_documents() {
     EXPECT_TOKENS_OPEN(Language::Bash, "cat <<EOF\nbody\nEOF2", "o[<<] s[EOF]\ns[body]\ns[EOF2]");
     EXPECT_TOKENS(Language::Bash, "cat <<\nif", "o[<<]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "cat <<EOF # c\n# not a comment\nEOF\n# c", "o[<<] s[EOF] c[# c]\ns[# not a comment]\ns[EOF]\nc[# c]");
+    // "UQMKCA" and "umbaaaa" have the same delimiter hash: a line of another size is not the end.
+    EXPECT_TOKENS(Language::Bash, "cat <<UQMKCA\numbaaaa\nUQMKCA\nif", "o[<<] s[UQMKCA]\ns[umbaaaa]\ns[UQMKCA]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<umbaaaa\nUQMKCA\numbaaaa\nif", "o[<<] s[umbaaaa]\ns[UQMKCA]\ns[umbaaaa]\nk[if]");
+
+    // A state that no line leaves: two here-documents and more levels than leave room for the
+    // second. Its bytes are then levels and nothing else, and the first here-document still ends
+    // at its own delimiter.
+    SyntaxState crowded = lex_text(Language::Bash, SyntaxState{}, string_literal("cat <<AB <<CD"));
+    crowded.context_depth = 3;
+    crowded.contexts[0] = crowded.contexts[1] = 4;
+    expect_tokens_from(Language::Bash, crowded, string_literal("x\nAB\nif"), string_literal("s[x]\ns[AB]\nk[if]"),
+                       EndState::NotZero, __FILE__, __LINE__);
 }
 
 // The lookahead no lexer exceeds: a token that ends this far in front of the end of a part of a
@@ -845,8 +898,10 @@ static void test_unclosed_levels() {
     for (uint32_t count = 1; count <= SYNTAX_CONTEXT_DEPTH_LIMIT; count += 1) {
         for (uint32_t layout_index = 0; layout_index < 2; layout_index += 1) {
             bool is_one_per_line = layout_index != 0;
-            CHECK(state_is_closed(Language::JavaScript, lex_levels(Language::JavaScript, string_literal("`${"), string_literal("}`"), count, is_one_per_line, &arena)));
-            CHECK(state_is_closed(Language::TypeScript, lex_levels(Language::TypeScript, string_literal("`a${{"), string_literal("}}b`"), count / 2, is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(lex_levels(Language::JavaScript, string_literal("`${"), string_literal("}`"), count,
+                                                is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(lex_levels(Language::TypeScript, string_literal("`a${{"), string_literal("}}b`"),
+                                                count / 2, is_one_per_line, &arena)));
             CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("\"$("), string_literal(")\""), count / 2, is_one_per_line, &arena)));
             CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("${x:-"), string_literal("}"), count, is_one_per_line, &arena)));
             CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$(( ("), string_literal(") ))"), count / 2, is_one_per_line, &arena)));
@@ -872,7 +927,7 @@ static void test_unclosed_levels() {
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_COUNT_LIMIT);
     saturated = lex_text(Language::JavaScript, saturated, repeat_pattern(string_literal("}"), SYNTAX_CONTEXT_COUNT_LIMIT - SYNTAX_CONTEXT_DEPTH_LIMIT, &arena));
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_DEPTH_LIMIT);
-    CHECK(state_is_closed(Language::JavaScript, lex_text(Language::JavaScript, saturated, string_literal("}`}`}`}`}`}`}`}`"))));
+    CHECK(test_state_is_zero(lex_text(Language::JavaScript, saturated, string_literal("}`}`}`}`}`}`}`}`"))));
 
     // Untracked levels inside tracked ones leave the tracked ones as they were: everything behind
     // them is lexed as if they had not been there.
@@ -947,7 +1002,7 @@ static void test_realistic_source_speed() {
         }
         CHECK(test_states_equal(end_states[0], end_states[1]));
         CHECK(token_totals[0] > source.line_index && token_totals[1] == 0);
-        CHECK(test_state_is_zero(end_states[1]) || language == Language::JavaScript || language == Language::TypeScript);
+        CHECK(test_state_is_zero(end_states[1]));
         printf("%-10.*s realistic source, %llu lines: %7.1f MB/s with tokens, %7.1f MB/s state only\n", (int)language_name(language).size,
                (const char *)language_name(language).data, (unsigned long long)source.line_index, megabytes_per_second(all.size, times[0]),
                megabytes_per_second(all.size, times[1]));

@@ -278,6 +278,8 @@ inline const String TEST_FRAGMENTS[] = {
     TEST_FRAGMENT("*"),        TEST_FRAGMENT("~"),        TEST_FRAGMENT("=>"),       TEST_FRAGMENT("x="),
     TEST_FRAGMENT("x+="),      TEST_FRAGMENT("$x"),       TEST_FRAGMENT("$1"),       TEST_FRAGMENT("$'"),
     TEST_FRAGMENT("#!"),       TEST_FRAGMENT("/re/g"),    TEST_FRAGMENT("[/]"),      TEST_FRAGMENT("</"),
+    TEST_FRAGMENT("match"),    TEST_FRAGMENT("func"),     TEST_FRAGMENT("as"),       TEST_FRAGMENT("of"),
+    TEST_FRAGMENT("this"),     TEST_FRAGMENT("from"),     TEST_FRAGMENT("/>"),       TEST_FRAGMENT("()"),
 };
 constexpr uint64_t TEST_FRAGMENT_COUNT = sizeof(TEST_FRAGMENTS) / sizeof(TEST_FRAGMENTS[0]);
 

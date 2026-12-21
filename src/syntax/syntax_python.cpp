@@ -171,8 +171,33 @@ static bool python_is_string_prefix(const Lexer *lexer, uint32_t start_offset, u
     return raw_count + format_count + other_count == size;
 }
 
+// Whether the first word of a line, [start_offset, end_offset), is "match", "case" or "type" used as
+// a keyword: a blank follows and then what begins a subject, a pattern or a name, not what goes
+// on with an expression as in "match = 1" and "match is None".
+static bool python_is_soft_keyword(const Lexer *lexer, uint32_t start_offset, uint32_t end_offset) {
+    bool is_type = lexer_text_equals(lexer, start_offset, end_offset, "type");
+    if (!is_type && !lexer_text_equals(lexer, start_offset, end_offset, "match") &&
+        !lexer_text_equals(lexer, start_offset, end_offset, "case")) {
+        return false;
+    }
+    if (!character_has(lexer_byte_at(lexer, end_offset), CHARACTER_BLANK)) return false;
+    uint32_t following_offset = end_offset + 1;
+    uint8_t following = lexer_byte_at(lexer, following_offset);
+    if (character_has(following, CHARACTER_IDENTIFIER_START)) {
+        uint32_t following_end_offset = lexer_skip_characters(lexer, following_offset, CHARACTER_IDENTIFIER);
+        return keyword_table_find(&PYTHON_KEYWORD_TABLE, lexer->data + following_offset,
+                                  following_end_offset - following_offset) != TokenKind::Keyword;
+    }
+    if (is_type) return false;
+    bool is_negative_number = following == '-' && character_has(lexer_byte_at(lexer, following_offset + 1), CHARACTER_DIGIT);
+    return character_has(following, CHARACTER_DIGIT) || following == '"' || following == '\'' || following == '(' ||
+           following == '[' || following == '{' || is_negative_number;
+}
+
 static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
     const uint8_t *data = lexer->data;
+    // Directly behind "def": an identifier here names the function, also in front of type parameters.
+    bool expects_function_name = false;
     while (lexer->offset < lexer->size) {
         uint32_t offset = lexer->offset;
         uint8_t byte = data[offset];
@@ -183,6 +208,8 @@ static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
         }
         bool is_first_token = is_before_first_token;
         is_before_first_token = false;
+        bool is_function_name = expects_function_name;
+        expects_function_name = false;
         if (character_has(byte, CHARACTER_IDENTIFIER_START)) {
             uint32_t end_offset = lexer_skip_characters(lexer, offset, CHARACTER_IDENTIFIER);
             uint8_t following = lexer_byte_at(lexer, end_offset);
@@ -196,7 +223,11 @@ static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
             }
             if (!lexer_wants_tokens(lexer)) continue;
             TokenKind kind = keyword_table_find(&PYTHON_KEYWORD_TABLE, data + offset, end_offset - offset);
-            if (kind == TokenKind::Text && following == '(') kind = TokenKind::Function;
+            bool is_soft_keyword =
+                kind == TokenKind::Text && is_first_token && python_is_soft_keyword(lexer, offset, end_offset);
+            if (is_soft_keyword) kind = TokenKind::Keyword;
+            if (kind == TokenKind::Text && (following == '(' || is_function_name)) kind = TokenKind::Function;
+            expects_function_name = kind == TokenKind::Keyword && lexer_text_equals(lexer, offset, end_offset, "def");
             lexer_add_token(lexer, offset, end_offset, kind);
         } else if (character_has(byte, CHARACTER_DIGIT) || (byte == '.' && character_has(next, CHARACTER_DIGIT))) {
             lexer->offset = lexer_scan_number(lexer, offset, 0);
@@ -214,8 +245,8 @@ static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
             }
             lexer_add_token(lexer, offset, end_offset, TokenKind::Preprocessor);
             lexer->offset = end_offset;
-        } else if (character_has(byte, CHARACTER_OPERATOR)) {
-            uint32_t end_offset = lexer_skip_characters(lexer, offset, CHARACTER_OPERATOR);
+        } else if (character_has(byte, CHARACTER_OPERATOR) || byte == '@') {
+            uint32_t end_offset = lexer_skip_characters(lexer, offset + 1, CHARACTER_OPERATOR);
             lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
             lexer->offset = end_offset;
         } else {

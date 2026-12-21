@@ -674,6 +674,37 @@ static void long_document_change_line(LongDocument *document, SyntaxStates *stat
            (unsigned long long)lexed_count, (unsigned long long)states_run_count(states));
 }
 
+// Code written without semicolons: what a line ends with makes no run, so a generated file of
+// 600,000 lines stays far from SYNTAX_RUN_LIMIT.
+static void test_javascript_without_semicolons() {
+    uint64_t line_count = memory_is_guarded() ? 200000 : 600000;
+    static const Language LANGUAGES[] = {Language::JavaScript, Language::TypeScript};
+    for (Language language : LANGUAGES) {
+        LongDocument document = {};
+        document.kind = LongDocumentKind::Cycle;
+        document.language = language;
+        document.lines[0] = string_literal("const total = items.length");
+        document.lines[1] = string_literal("let ratio = total /");
+        document.lines[2] = string_literal("  count");
+        document.lines[3] = string_literal("render(<Item key={id} />)");
+        document.cycle_size = 4;
+        document.line_count = line_count;
+
+        SyntaxStates states;
+        syntax_states_create(&states, line_count);
+        uint64_t start_time = time_now_nanoseconds();
+        uint64_t lexed_count = long_document_lex(&document, &states);
+        double pass_time = milliseconds_since(start_time);
+        CHECK(lexed_count == line_count - 1 && !states.is_truncated && states_run_count(&states) == 0);
+        CHECK(long_document_states_are_exact(&document, &states, line_count));
+        CHECK(pass_time < PASS_TIME_LIMIT_MILLISECONDS);
+        printf("%.*s %llu lines without semicolons: pass %8.2f ms, %llu runs\n", (int)language_name(language).size,
+               (const char *)language_name(language).data, (unsigned long long)line_count, pass_time,
+               (unsigned long long)states_run_count(&states));
+        syntax_states_destroy(&states);
+    }
+}
+
 // A full pass over a million lines of plausible C++ with a block comment every fifty lines, and
 // single changes in its middle.
 static void test_million_line_document() {
@@ -795,6 +826,7 @@ int32_t main() {
     test_remove_all_lines();
     test_lines_that_all_open();
     test_run_limit();
+    test_javascript_without_semicolons();
     test_million_line_document();
     test_costs_with_many_runs();
     return test_finish("syntax_states");

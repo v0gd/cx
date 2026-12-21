@@ -544,7 +544,10 @@ static void bash_lex_word(Lexer *lexer, BashLine *line, bool is_word_start, bool
         for (uint32_t offset = name_end_offset; offset < end_offset && is_function_name; offset += 1) {
             is_function_name = bash_byte_has(data[offset], BASH_BYTE_FUNCTION_NAME);
         }
-        if (is_function_name && lexer_byte_at(lexer, end_offset) == '(' && lexer_byte_at(lexer, end_offset + 1) == ')') {
+        // "name()" and "name ()".
+        uint32_t parenthesis_offset = lexer_byte_at(lexer, end_offset) == ' ' ? end_offset + 1 : end_offset;
+        if (is_function_name && lexer_byte_at(lexer, parenthesis_offset) == '(' &&
+            lexer_byte_at(lexer, parenthesis_offset + 1) == ')') {
             lexer_add_token(lexer, start_offset, end_offset, TokenKind::Function);
             return;
         }

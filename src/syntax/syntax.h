@@ -7,6 +7,34 @@
 // keywords, literals, comments and the like. There is no parser and nothing runs on another thread.
 // Every lexer makes a single forward pass without backtracking, so cost is linear in the bytes
 // lexed for any input, and the only state carried between lines is one SyntaxState.
+//
+// The constant of that cost: a byte is looked at a bounded number of times, most often where a
+// word is compared with the keywords of its size and where a ')' in a C++ raw string may be its
+// end, which hashes the up to 16 bytes behind it. Measured with the optimized build on an Apple
+// M3 Max, ordinary code takes 2 to 3 ns per byte and the slowest line found, one of '\r' bytes
+// only, 8 ns per byte: 0.5 ms for a line of SYNTAX_LINE_SIZE_LIMIT bytes.
+//
+// A lexer decides by the bytes around a token and knows no grammar. Where that shows:
+// - Cpp: a directive is one whose '#' is the first token of its line, comments aside; behind the
+//   end of a comment that began on a line above it is not.
+// - Python: "match", "case" and "type" are keywords as the first word of a line, in front of a
+//   blank and then the beginning of an operand that is not itself a keyword. The expression in a
+//   replacement field of a format string is not lexed: it is Text between its braces, a quote
+//   of the string's own kind ends the string there, and behind the end of a line the field goes
+//   on as string. A decorator is one whose '@' is the first token of its line.
+// - Bash: an expansion inside a here-document body ends with its line.
+// - JavaScript, TypeScript: a '/' divides when the token in front of it ends a value (a name, a
+//   number, a string, ')', ']' or '}') and starts a regular expression otherwise; block comments
+//   in between are skipped. So the regular expressions in "if (a) /b/.test(c)" and directly
+//   behind the '}' of a block are taken for divisions. Of the lines above only a value in front
+//   of a block comment that reaches into this line is known: a '/' with no token of its own line
+//   and no such value in front divides when a blank follows it, is the "/>" of JSX, and starts
+//   a regular expression otherwise.
+// - JavaScript, TypeScript: the text between JSX tags is lexed as code, so an apostrophe in it
+//   starts a string that ends with the line. A keyword directly in front of ':' is the name of a
+//   property, except "default" and "this". "as", "from", "of" and the keywords that only
+//   TypeScript has are keywords in front of a blank and then a name, a quote or an opening
+//   bracket.
 
 enum struct Language : uint8_t {
     PlainText,
@@ -28,7 +56,7 @@ enum struct TokenKind : uint8_t {
     Keyword,
     Type,           // built-in type names
     Constant,       // built-in constants such as true, nullptr, None, nil
-    Function,       // an identifier directly followed by '('
+    Function,       // an identifier directly followed by '(', or the name a function is defined with
     Preprocessor,   // C preprocessor directives; decorators and annotations elsewhere
     Variable,       // shell variables and parameter expansions
     Operator,
@@ -60,7 +88,8 @@ constexpr uint32_t SYNTAX_CONTEXT_DEPTH_LIMIT = 8;
 //
 // What an untracked level is cannot be remembered, so among them the lexers take the common case:
 // a JavaScript or TypeScript template literal that opens with every tracked level in use is one
-// string without `${ }` expressions, and in Bash the ')' behind a case pattern ends a level.
+// string without `${ }` expressions, and in Bash an untracked level is a command substitution:
+// the ')' behind a case pattern ends it, and "<<" opens a here-document in arithmetic too.
 constexpr uint32_t SYNTAX_CONTEXT_COUNT_LIMIT = 255;
 
 struct SyntaxState {
@@ -78,7 +107,9 @@ constexpr uint32_t SYNTAX_LINE_SIZE_LIMIT = 64 * 1024;
 
 // Lexes one line (without its line terminator) that starts in `state` and returns the state for
 // the start of the next line. `line` may also be the beginning of a line when only the tokens of
-// that part are wanted.
+// that part are wanted: those that end 16 bytes or more in front of its end are the tokens of the
+// whole line. Any bytes are accepted as `state`; bytes that the lexer of `language` did not
+// return are read as some state of it.
 //
 // Writes at most `token_capacity` tokens to `tokens`, ascending and not overlapping; bytes not
 // covered by a token are TokenKind::Text. Tokens that do not fit are dropped, the returned state is
@@ -102,11 +133,11 @@ String language_name(Language language);
 String language_line_comment_prefix(Language language);
 
 // The state at the start of every line of a document, stored as runs of lines that share a state.
-// Memory is proportional to the number of multi-line constructs, not to the number of lines.
-// JavaScript and TypeScript are the exception: their state also says whether the line ended with a
-// value, which decides what a '/' at the start of the next line is, so a run starts wherever
-// consecutive lines differ in that. In code written without semicolons that is about every second
-// line, so such a document reaches SYNTAX_RUN_LIMIT at about half a million lines.
+// Memory is proportional to the number of multi-line constructs, not to the number of lines: in
+// every language the state behind a line that leaves nothing open is all-zero, whatever the line
+// ends with, so a run begins only where a construct that spans lines opens, changes or closes.
+// A run is 24 bytes, and address space is reserved for SYNTAX_RUN_LIMIT of them (6.3 MB), of
+// which the pages that hold runs are memory.
 //
 // The owner drives it from its loop, in steps it can stop at any time:
 //
