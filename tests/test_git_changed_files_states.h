@@ -59,8 +59,13 @@ static const char *const STATES_IGNORE_LINES[] = {
 };
 static const char *const STATES_IGNORE_FILES[] = {".gitignore", ".gitignore", "d/.gitignore", "d/s/.gitignore",
                                                   ".git/info/exclude"};
-static const char *const STATES_LINK_TARGETS[] = {"a",    "b.txt",         ".",      "..", "d", "s", "nowhere", "/etc/hosts",
-                                                  "/tmp", "../../outside", "one\r\n"};
+// The targets of symbolic links. No operation may reach anything outside the root of the fixture through
+// them, so no target leads further than one directory above the link, and states_apply_operation makes
+// every link in a directory that is no link itself: then every link lies in the work tree, whatever it
+// names lies in the root, and no second link is found there to lead further out. The two absolute targets
+// are made from the root (states_link_target).
+static const char *const STATES_LINK_TARGETS[] = {"a",       "b.txt",          ".",      "..",         "d",      "s",
+                                                  "nowhere", "<root>/outside", "<root>", "../outside", "one\r\n"};
 
 template <uint64_t N> static const char *states_pick(StatesFixture *fixture, const char *const (&names)[N]) {
     return names[random_next(&fixture->random_state) % N];
@@ -136,6 +141,16 @@ static void states_make_parents(StatesFixture *fixture, const char *path) {
         if (lstat(parent, &status) == 0 && !S_ISDIR(status.st_mode)) unlink(parent);
         mkdir(parent, 0755);
     }
+}
+
+static const char *states_link_target(StatesFixture *fixture) {
+    const char *target = states_pick(fixture, STATES_LINK_TARGETS);
+    if (strcmp(target, "<root>") == 0) return string_to_c_string(fixture->root_path, &fixture->step_arena);
+    if (strcmp(target, "<root>/outside") == 0) {
+        return string_to_c_string(path_join(fixture->root_path, string_literal("outside"), &fixture->step_arena),
+                                  &fixture->step_arena);
+    }
+    return target;
 }
 
 static void states_write_file(StatesFixture *fixture, const char *path, String content) {
@@ -274,8 +289,8 @@ static void states_apply_operation(StatesFixture *fixture) {
         states_shell(fixture, "rm -rf -- '%s'", either_path);
     } else if (choice < 44) {
         states_make_parents(fixture, path);
-        states_shell(fixture, "rm -rf -- '%s'; ln -s '%s' '%s'", either_path, states_pick(fixture, STATES_LINK_TARGETS),
-                     either_path);
+        states_make_parents(fixture, either_path);
+        states_shell(fixture, "rm -rf -- '%s'; ln -s '%s' '%s'", either_path, states_link_target(fixture), either_path);
     } else if (choice < 46) {
         // Never in the place of a .gitignore: git opens that without O_NONBLOCK and waits for a writer.
         const char *pipe_path =
@@ -287,7 +302,9 @@ static void states_apply_operation(StatesFixture *fixture) {
         states_make_socket(fixture, either_path);
     } else if (choice < 50) {
         states_make_parents(fixture, path);
-        states_shell(fixture, "ln -- '%s' '%s'", index_path, path);
+        // -P: a hard link to a symbolic link is one to the link itself, not to what it names, which a later
+        // write to the new name would change.
+        states_shell(fixture, "ln -P -- '%s' '%s'", index_path, path);
     } else if (choice < 60) {
         states_shell(fixture, "git add %s -- '%s'", states_random(fixture, 5) == 0 ? "-f" : "",
                      states_random(fixture, 4) == 0 ? index_path : path);
@@ -298,6 +315,8 @@ static void states_apply_operation(StatesFixture *fixture) {
     } else if (choice < 69) {
         states_shell(fixture, "git rm -r -q --cached -- '%s'", index_path);
     } else if (choice < 71) {
+        // The moved file may be a symbolic link: it arrives in a directory that is no link itself.
+        states_make_parents(fixture, path);
         states_shell(fixture, "git mv -k -- '%s' '%s'", index_path, path);
     } else if (choice < 74) {
         // On disk only; with names that differ in case or in composition alone this renames in place.
@@ -1132,9 +1151,51 @@ static void states_model_check_against_git(const StatesModel *model, uint64_t *d
     }
 }
 
+// Whether a symbolic link lies below `path`.
+static bool states_directory_has_link(Arena *arena, String path, uint32_t depth) {
+    DIR *handle = opendir(string_to_c_string(path, arena));
+    if (handle == nullptr) return false;
+    bool has_link = false;
+    for (struct dirent *entry = readdir(handle); entry != nullptr && !has_link; entry = readdir(handle)) {
+        String name = string_from_c_string(entry->d_name);
+        if (string_equals(name, string_literal(".")) || string_equals(name, string_literal(".."))) continue;
+        String entry_path = path_join(path, name, arena);
+        struct stat status;
+        if (lstat((const char *)entry_path.data, &status) != 0) continue;
+        has_link = S_ISLNK(status.st_mode) ||
+                   (S_ISDIR(status.st_mode) && depth < 24 && states_directory_has_link(arena, entry_path, depth + 1));
+    }
+    closedir(handle);
+    return has_link;
+}
+
+// Whether a symbolic link lies in the root of the fixture outside the work tree, where STATES_LINK_TARGETS
+// says there is never one.
+static bool states_root_has_link_outside_work_tree(StatesFixture *fixture) {
+    DIR *handle = opendir(string_to_c_string(fixture->root_path, &fixture->step_arena));
+    if (handle == nullptr) return false;
+    bool has_link = false;
+    for (struct dirent *entry = readdir(handle); entry != nullptr && !has_link; entry = readdir(handle)) {
+        String name = string_from_c_string(entry->d_name);
+        if (string_equals(name, string_literal(".")) || string_equals(name, string_literal("..")) ||
+            string_equals(name, string_literal("w")))
+            continue;
+        String entry_path = path_join(fixture->root_path, name, &fixture->step_arena);
+        struct stat status;
+        if (lstat((const char *)entry_path.data, &status) != 0) continue;
+        has_link = S_ISLNK(status.st_mode) ||
+                   (S_ISDIR(status.st_mode) && states_directory_has_link(&fixture->step_arena, entry_path, 1));
+    }
+    closedir(handle);
+    return has_link;
+}
+
+constexpr uint64_t STATES_LISTING_CAPACITY = 4 << 20;
+
 // A hash over the name, kind, size, inode, link count, modification time and status change time of
 // everything below `path`: whatever a run that only reads leaves as it was. Access times are left out.
-static uint64_t states_tree_fingerprint(Arena *arena, String path, uint32_t depth) {
+// `listing` gets the same values as a line of text per entry, for the message when two hashes differ.
+static uint64_t states_tree_fingerprint(Arena *arena, String path, uint32_t depth, StringBuilder *listing) {
     uint64_t fingerprint = 0;
     DIR *handle = opendir(string_to_c_string(path, arena));
     if (handle == nullptr) return 1;
@@ -1156,12 +1217,50 @@ static uint64_t states_tree_fingerprint(Arena *arena, String path, uint32_t dept
             (uint64_t)status.st_ctimespec.tv_nsec,
         };
         uint64_t entry_fingerprint = hash_bytes((const uint8_t *)values, sizeof(values));
+        char line[256];
+        snprintf(line, sizeof(line), " mode %o size %lld inode %llu links %u modified %lld.%09ld changed %lld.%09ld\n",
+                 (uint32_t)status.st_mode, (long long)status.st_size, (unsigned long long)status.st_ino,
+                 (uint32_t)status.st_nlink, (long long)status.st_mtimespec.tv_sec, (long)status.st_mtimespec.tv_nsec,
+                 (long long)status.st_ctimespec.tv_sec, (long)status.st_ctimespec.tv_nsec);
+        string_builder_append(listing, entry_path);
+        string_builder_append(listing, string_from_c_string(line));
         if (S_ISDIR(status.st_mode) && depth < 24)
-            entry_fingerprint ^= hash_uint64(states_tree_fingerprint(arena, entry_path, depth + 1));
+            entry_fingerprint ^= hash_uint64(states_tree_fingerprint(arena, entry_path, depth + 1, listing));
         fingerprint += hash_uint64(entry_fingerprint);
     }
     closedir(handle);
     return fingerprint;
+}
+
+// The lines of `listing` that `other` does not have, at most 20 of them.
+static void states_print_listing_difference(const char *label, String listing, String other) {
+    uint32_t printed_count = 0;
+    uint64_t line_start = 0;
+    for (uint64_t offset = 0; offset < listing.size && printed_count < 20; offset += 1) {
+        if (listing.data[offset] != '\n') continue;
+        String line = string_slice(listing, line_start, offset + 1);
+        line_start = offset + 1;
+        bool is_found = false;
+        for (uint64_t other_offset = 0; other_offset + line.size <= other.size && !is_found; other_offset += 1) {
+            bool is_line_start = other_offset == 0 || other.data[other_offset - 1] == '\n';
+            is_found = is_line_start && memcmp(other.data + other_offset, line.data, line.size) == 0;
+        }
+        if (is_found) continue;
+        printf("  %s: %.*s", label, (int32_t)line.size, (const char *)line.data);
+        printed_count += 1;
+    }
+}
+
+// Whether everything below the root of the fixture is as `fingerprint_before` and `listing_before` (of
+// states_tree_fingerprint) found it; when not, says what differs.
+static bool states_tree_is_unchanged(StatesFixture *fixture, uint64_t fingerprint_before, StringBuilder *listing_before) {
+    StringBuilder listing_after = string_builder_create(STATES_LISTING_CAPACITY, &fixture->step_arena);
+    uint64_t fingerprint_after = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0, &listing_after);
+    if (fingerprint_before == fingerprint_after) return true;
+    printf("below the root of the fixture something changed while the lists were made:\n");
+    states_print_listing_difference("before", string_builder_string(listing_before), string_builder_string(&listing_after));
+    states_print_listing_difference("after ", string_builder_string(&listing_after), string_builder_string(listing_before));
+    return false;
 }
 
 static void states_print_log(StatesFixture *fixture) {
@@ -1279,6 +1378,8 @@ static void states_fixture_create(StatesFixture *fixture, uint64_t seed) {
     fixture->work_tree_path = path_join(fixture->root_path, string_literal("w"), &fixture->arena);
     fixture->log = string_builder_create(STATES_LOG_CAPACITY, &fixture->arena);
     test_git_run(&fixture->arena, fixture->root_path, "git init -q w");
+    CHECK(test_file_write(path_join(fixture->root_path, string_literal("outside"), &fixture->arena),
+                          string_literal("outside the work tree\n")));
     states_write_file(fixture, "a", string_literal("one\n"));
     states_write_file(fixture, "d/b.txt", string_literal("two\nlines\n"));
     states_write_file(fixture, "d/s/K", string_literal("aaa\n"));
@@ -1299,7 +1400,15 @@ static bool states_step(StatesFixture *fixture, GitChangedFiles *warm, uint64_t 
     arena_rewind(&fixture->step_arena, 0);
     fixture->log_step_offset = fixture->log.size;
     uint64_t operation_count = 1 + states_random(fixture, 4);
-    for (uint64_t operation = 0; operation < operation_count; operation += 1) states_apply_operation(fixture);
+    for (uint64_t operation = 0; operation < operation_count; operation += 1) {
+        states_apply_operation(fixture);
+        bool has_link_outside = states_root_has_link_outside_work_tree(fixture);
+        CHECK(!has_link_outside);
+        if (has_link_outside) {
+            states_print_log(fixture);
+            return false;
+        }
+    }
     uint64_t base_choice = states_random(fixture, 10);
     const char *base = base_choice == 0 || fixture->commit_count == 0 ? nullptr
                        : base_choice < 6                              ? fixture->commit_ids[fixture->commit_count - 1]
@@ -1331,18 +1440,22 @@ static bool states_step(StatesFixture *fixture, GitChangedFiles *warm, uint64_t 
     }
     if (!has_oracle) {
         // Without an expected list the run must still end well and change nothing.
-        uint64_t fingerprint = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0);
+        StringBuilder listing = string_builder_create(STATES_LISTING_CAPACITY, &fixture->step_arena);
+        uint64_t fingerprint = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0, &listing);
         GitTreeFile *files = nullptr;
         uint32_t file_count = 0;
         CHECK(states_list(fixture, repository, base, String{}, warm, &files, &file_count) == GitResult::Ok);
-        CHECK(fingerprint == states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0));
+        bool is_unchanged = states_tree_is_unchanged(fixture, fingerprint, &listing);
+        CHECK(is_unchanged);
+        if (!is_unchanged) states_print_log(fixture);
         git_repository_close(repository);
         departure_counts[(uint32_t)StatesReason::AsGit] += 1;
         return true;
     }
     states_model_check_against_git(&model, departure_counts);
 
-    uint64_t fingerprint_before = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0);
+    StringBuilder listing_before = string_builder_create(STATES_LISTING_CAPACITY, &fixture->step_arena);
+    uint64_t fingerprint_before = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0, &listing_before);
     GitTreeFile *base_files = nullptr;
     uint32_t base_file_count = 0;
     GitChangedFiles cold = {};
@@ -1378,8 +1491,9 @@ static bool states_step(StatesFixture *fixture, GitChangedFiles *warm, uint64_t 
         is_as_expected &= states_compare(fixture, repository, &restricted_model, expected, expected_count, restricted_result,
                                          &cold, base_files, base_file_count, label);
     }
-    uint64_t fingerprint_after = states_tree_fingerprint(&fixture->step_arena, fixture->root_path, 0);
-    CHECK(fingerprint_before == fingerprint_after);
+    bool is_unchanged = states_tree_is_unchanged(fixture, fingerprint_before, &listing_before);
+    CHECK(is_unchanged);
+    if (!is_unchanged) states_print_log(fixture);
     git_changed_files_destroy(&cold);
     git_repository_close(repository);
     return is_as_expected;
