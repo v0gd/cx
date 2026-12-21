@@ -114,7 +114,9 @@ struct DocumentDiff {
 // Reserves address space for two arrays of DOCUMENT_DIFF_HUNK_LIMIT hunks, 64 MB, and 160 KB for
 // refine. Physical memory is committed as hunks are stored, up to twice their size where a call
 // has moved them aside (follow with several changes, refine with several hunks that vanish or
-// split), and returned when 32,768 hunks or more are dropped or replaced.
+// split). It is returned whenever the hunks are dropped or replaced: by document_diff_set_base, by
+// a follow that drops them and by document_diff_set_hunks. Hunks that a change joins or refine
+// removes keep their memory until then.
 void document_diff_create(DocumentDiff *diff);
 // For tests: `hunks` has room for `hunk_capacity` hunks, at least one, instead of DOCUMENT_DIFF_HUNK_LIMIT.
 void document_diff_create_with_hunk_capacity(DocumentDiff *diff, uint64_t hunk_capacity);
@@ -141,17 +143,20 @@ void document_diff_follow(DocumentDiff *diff, const Document *document);
 // of a call without a work limit; they replace the hunk all the same) or the result does not fit
 // into `hunks`. Returns true when touched ranges are left for the next call.
 //
-// `line_limit` bounds the work of a call: it stops once the hunks it has looked at cost that much.
-// A hunk costs its lines on both sides, and a hunk that is compared one line more per
+// `line_limit` bounds the work of a call: it stops once the hunks it has looked at cost that much;
+// with a `line_limit` of 0 it looks at none, changes nothing and returns true while touched ranges
+// are left. A hunk costs its lines on both sides, and a hunk that is compared one line more per
 // DOCUMENT_DIFF_REFINE_SIZE_PER_LINE bytes of its document lines and per
 // DOCUMENT_DIFF_REFINE_WORK_PER_LINE pairs of one of its base lines and one of its document lines,
 // of which no more than DOCUMENT_DIFF_REFINE_WORK_LIMIT count: an estimate of the work diff_lines
 // does, which that limit bounds. A hunk at the refine limits costs 16,384 lines and takes up to
-// about 2 ms; a line of cost takes 0.1 to 0.4 us, the most where every hunk is one line against
+// about 2.5 ms; a line of cost takes 0.1 to 0.4 us, the most where every hunk is one line against
 // one line; a hunk that is not compared costs its lines and takes O(log hunks). A call therefore
 // takes at most what `line_limit` lines and one hunk at the refine limits take, plus O(hunks) when
 // hunks vanish or split: the hunks behind the first of them move once, and at most twice more when
-// others follow in the same call.
+// others follow in the same call. The cost does not count the pieces of the document lines: where
+// edits have cut them into a piece per byte, hashing takes up to five times as long, about 10 ms
+// for a hunk at the refine limits.
 //
 // Does nothing, and returns whether touched ranges are left, while follow has not caught up with
 // the document. `base` is the base the hunks were computed against. `scratch` needs
@@ -177,10 +182,10 @@ DocumentDiffResult document_diff_compute(const DocumentSnapshot *snapshot, const
 
 // Installs a compute result made from a snapshot at `change_sequence`: copies the hunks and
 // applies the changes the document has seen since, whose lines are then the only touched ranges.
-// O(hunk_count) for the copy, 32 MB at DOCUMENT_DIFF_HUNK_LIMIT, plus what follow costs for those
-// changes. Returns false, leaving `diff` as it was with needs_compute set, when those changes are
-// no longer in the change log, the hunks do not fit, DOCUMENT_DIFF_FOLLOW_WORK_LIMIT is exceeded or
-// the hunks reach beyond the last line of the document. Returns false and changes nothing unless
-// the base kind is Present.
+// O(hunk_count) for the copy, 32 MB and about 2 ms at DOCUMENT_DIFF_HUNK_LIMIT, plus what follow
+// costs for those changes. Returns false, leaving `diff` as it was with needs_compute set, when
+// those changes are no longer in the change log, the hunks do not fit,
+// DOCUMENT_DIFF_FOLLOW_WORK_LIMIT is exceeded or the hunks reach beyond the last line of the
+// document. Returns false and changes nothing unless the base kind is Present.
 bool document_diff_set_hunks(DocumentDiff *diff, const Document *document, const DiffHunk *hunks, uint64_t hunk_count,
                              uint64_t change_sequence);

@@ -46,13 +46,12 @@ void document_diff_destroy(DocumentDiff *diff) {
     *diff = {};
 }
 
-// Hunks that no longer count stop occupying physical memory when they were many.
-constexpr uint64_t HUNKS_RELEASED_COUNT = 1 << 15;
-
+// The count says nothing about the memory behind it: a change may have joined a million hunks into
+// one, and hunks that waited at the end of the array have left their pages there. Releasing costs
+// one system call, which a dropped diff or an installed compute result can afford.
 static void hunks_clear(Array<DiffHunk> *hunks) {
-    bool is_released = hunks->count >= HUNKS_RELEASED_COUNT;
     array_clear(hunks);
-    if (is_released) array_release_unused(hunks);
+    array_release_unused(hunks);
 }
 
 static void document_diff_drop_hunks(DocumentDiff *diff, bool needs_compute) {
