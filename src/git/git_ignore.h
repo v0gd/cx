@@ -10,12 +10,20 @@
 // Nothing below an ignored directory can be re-included.
 //
 // Cost: matching one name against one pattern takes at most GIT_IGNORE_MATCH_WORK_LIMIT steps, with
-// or without "**"; a match that would need more counts as no match. git_ignore_is_ignored tries
-// every pattern in scope, last to first: O(patterns.count) matches per call.
-// git_ignore_is_path_ignored also reads the .gitignore of every parent directory. Both are for
+// or without "**"; a match that would need more counts as no match. A step looks at one byte of the
+// pattern or of the path, and a match goes back only to the last "*" of a path component and to the
+// last "**": "a*a*a*b" against a run of "a" and "**/a/**/a/**/b" against a deep path cost one pass.
+// git_ignore_is_ignored tries every pattern in scope, last to first: O(patterns.count) matches per
+// call. git_ignore_is_path_ignored also reads the .gitignore of every parent directory. Both are for
 // jobs, not for the main loop thread.
+//
+// Where git itself departs from gitignore(5), git is followed, because the list of untracked files
+// must be the one `git status` shows: with `is_case_insensitive` an uppercase letter that is escaped
+// with "\" or stands alone in a bracket expression matches nothing, and "**" directly behind the
+// leading literal part of a pattern spans directories ("ab**/c" matches "abc" and "abx/y/c").
 
 constexpr uint32_t GIT_IGNORE_DEPTH_LIMIT = 256;
+constexpr uint32_t GIT_IGNORE_PATH_SIZE_LIMIT = 1u << 16;
 constexpr uint32_t GIT_IGNORE_PATTERN_LIMIT = 1u << 20;
 constexpr uint64_t GIT_IGNORE_FILE_SIZE_LIMIT = 4ull << 20;
 constexpr uint32_t GIT_IGNORE_PATTERN_SIZE_LIMIT = 4096;
@@ -23,7 +31,9 @@ constexpr uint32_t GIT_IGNORE_MATCH_WORK_LIMIT = 100000;
 constexpr uint64_t GIT_IGNORE_ARENA_SIZE = 256ull << 20;
 
 struct GitIgnorePattern {
-    String text;                    // without the leading "!" and "/", and without the trailing "/"
+    // Without the leading "!" and "/", and without the trailing "/". With has_wildcard as it was
+    // written; otherwise with every "\x" replaced by "x", so that it is compared byte for byte.
+    String text;
     uint32_t directory_path_size;   // size of the path, relative to the work tree, of the directory the pattern file is in
     bool is_negated;
     bool is_directory_only;
@@ -36,20 +46,28 @@ struct GitIgnore {
     String work_tree_path;
     bool is_case_insensitive;
     // A pattern file was larger than GIT_IGNORE_FILE_SIZE_LIMIT, a pattern line longer than
-    // GIT_IGNORE_PATTERN_SIZE_LIMIT, or a limit below was reached: some patterns are not applied.
+    // GIT_IGNORE_PATTERN_SIZE_LIMIT, or another limit of this header was reached: some patterns are
+    // not applied. Once set it stays set.
     bool is_truncated;
-    Array<GitIgnorePattern> patterns;                        // in order of increasing precedence
-    // patterns.count and arena.used_size when each directory was entered, so that leaving restores them.
+    // In order of increasing precedence. A pattern that can match nothing (empty, ending in a lone
+    // "\", with a bracket expression that has no end or names an unknown class) is not kept.
+    Array<GitIgnorePattern> patterns;
+    // patterns.count and arena.used_size when each directory was entered, so that leaving restores
+    // them. arena_used_size_at_depth is INVALID_OFFSET for a directory whose path is not held.
     uint64_t pattern_count_at_depth[GIT_IGNORE_DEPTH_LIMIT];
     uint64_t arena_used_size_at_depth[GIT_IGNORE_DEPTH_LIMIT];
-    uint32_t depth;
-    uint8_t *directory_path;                                 // path of the directory entered last, relative to the work tree
+    uint32_t depth;                                          // directories entered and not left; not bounded by the limit
+    // Path, relative to the work tree, of the deepest directory entered whose path is held;
+    // GIT_IGNORE_PATH_SIZE_LIMIT bytes in `arena`.
+    uint8_t *directory_path;
     uint64_t directory_path_size;
 };
 
 // Loads the global excludes file and the repository's info/exclude; either path may be empty or
 // name a file that does not exist. With `is_case_insensitive` (GitRepository.is_case_insensitive)
-// patterns and names are compared ignoring ASCII case.
+// patterns and names are compared ignoring ASCII case. A pattern file that cannot be opened or is
+// not a regular file holds no patterns. No .gitignore is read when `work_tree_path` is empty, nor
+// when open() cannot take it (PATH_MAX bytes or more, or a zero byte), which sets is_truncated.
 void git_ignore_create(GitIgnore *ignore, String work_tree_path, String info_exclude_path, String global_excludes_path,
                        bool is_case_insensitive);
 void git_ignore_destroy(GitIgnore *ignore);
@@ -58,14 +76,30 @@ void git_ignore_destroy(GitIgnore *ignore);
 // forgets it again. The work tree is entered first with an empty name; after that each call enters
 // the child `name` of the directory entered last. Beyond GIT_IGNORE_DEPTH_LIMIT nested directories
 // nothing more is loaded.
+//
+// Entering costs one open() (two when the path of the .gitignore has PATH_MAX bytes or more) and,
+// when there is a .gitignore, one pass over its bytes. As in git, a .gitignore that is a symbolic
+// link is not read, and neither is one whose path below the work tree has PATH_MAX bytes or more.
+// Leaving restores `patterns` and `arena` to what they were before the matching enter, in constant
+// time plus the size of the name.
+//
+// The path of a directory is not held when the directory lies beyond GIT_IGNORE_DEPTH_LIMIT nested
+// directories, when its path is longer than GIT_IGNORE_PATH_SIZE_LIMIT, when `name` cannot be a
+// directory entry (empty, ".", "..", or with a '/' or a zero byte in it), or when the path of its
+// parent is not held. Nothing is loaded for such a directory, patterns with is_anchored are not
+// applied to its entries, and is_truncated is set. It is left like any other. Leaving without a
+// matching enter does nothing.
 void git_ignore_enter_directory(GitIgnore *ignore, String name);
 void git_ignore_leave_directory(GitIgnore *ignore);
 
 // Whether the entry `name` of the directory entered last is ignored. `is_directory` is false for a
 // symbolic link, whatever it points to. The caller does not enter ignored directories, which is
-// what makes everything below them ignored.
+// what makes everything below them ignored. Before the work tree is entered, `name` is taken as an
+// entry of the work tree and only the patterns git_ignore_create loaded apply. False for an empty name.
 bool git_ignore_is_ignored(const GitIgnore *ignore, String name, bool is_directory);
 
-// For a single question outside a walk: enters every parent directory of `path` from the work tree
-// down, asks, and leaves them again. True as well when a parent is ignored.
+// For a single question outside a walk (depth 0): enters every parent directory of `path` from the
+// work tree down, asks, and leaves them again. True as well when a parent is ignored; the
+// directories below an ignored parent are not entered. Empty components of `path` are skipped, and
+// a path without any component is not ignored.
 bool git_ignore_is_path_ignored(GitIgnore *ignore, String path, bool is_directory);
