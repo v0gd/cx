@@ -297,6 +297,9 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
                              target.geometry.viewport_cell_count);
     }
     tab->should_scroll_to_caret = false;
+    uint64_t now = app_time_nanoseconds(app);
+    target.area.nanoseconds_since_previous_frame = now - minimum(now, app->editing.editor_area_drawn_nanoseconds);
+    app->editing.editor_area_drawn_nanoseconds = now;
 
     EditorAreaResult result =
         editor_area_update(&app->ui, ui_id(string_literal("editor area"), tab_index), &target.area, &target.geometry);

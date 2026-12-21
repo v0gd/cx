@@ -117,6 +117,12 @@ struct LineTokens {
     Token *tokens;
     uint32_t token_count;
     uint64_t scratch_used_size;
+    // The state behind the ghost line that was lexed to its end last: where the next ghost line starts.
+    bool has_ghost_end_state;
+    uint64_t ghost_end_line;
+    SyntaxState ghost_end_state;
+    // Ghost lines above the viewport are lexed once per frame.
+    bool has_lexed_ghost_lines_above;
 };
 
 struct AreaFrame {
@@ -135,7 +141,7 @@ struct AreaFrame {
     uint32_t row_count;
     float top_y;                   // of the first row, at or above the top of the viewport
     double top_scroll_fraction;    // the place of the first row
-    double end_scroll_fraction;    // the place of the first row below the viewport; 1 when there is none
+    double next_scroll_fraction;   // the place of the row below the first row; that of the first row when there is none
 
     uint32_t first_cell;           // the first cell that is at least partly visible
     double scroll_x;               // pixels scrolled out at the left
@@ -200,7 +206,7 @@ static void area_collect_rows(AreaFrame *frame) {
     uint64_t last_line = layout->document->newline_count;
     frame->row_count = 0;
     frame->top_scroll_fraction = layout_scroll_fraction_of_row(layout, &iterator.row);
-    frame->end_scroll_fraction = 1.0;
+    frame->next_scroll_fraction = frame->top_scroll_fraction;
     while (frame->row_count < wanted_row_count) {
         VisibleRow *visible = &frame->rows[frame->row_count];
         frame->row_count += 1;
@@ -236,9 +242,7 @@ static void area_collect_rows(AreaFrame *frame) {
             }
         }
         if (!row_iterator_next(&iterator)) break;
-        if (frame->row_count == wanted_row_count) {
-            frame->end_scroll_fraction = layout_scroll_fraction_of_row(layout, &iterator.row);
-        }
+        if (frame->row_count == 1) frame->next_scroll_fraction = layout_scroll_fraction_of_row(layout, &iterator.row);
     }
 
     float first_cell = view->scroll.first_cell;
@@ -377,6 +381,50 @@ static bool visible_rows_share_line(const VisibleRow *a, const VisibleRow *b) {
     return a->row.position.line == b->row.position.line && a->row.position.is_ghost == b->row.position.is_ghost;
 }
 
+// The state in which the ghost line of `visible` starts ("Ghost lines" in app/editor_area.h): the
+// one the ghost line above it left, or else what lexing the ghost lines above the viewport gives.
+// O(EDITOR_AREA_GHOST_LEXED_LINE_LIMIT lookups + EDITOR_AREA_GHOST_LEXED_SIZE_LIMIT bytes), once per frame.
+static SyntaxState area_ghost_line_start_state(const AreaFrame *frame, const VisibleRow *visible, LineTokens *tokens) {
+    uint64_t line = visible->row.position.line;
+    if (tokens->has_ghost_end_state && tokens->ghost_end_line + 1 == line) return tokens->ghost_end_state;
+    if (visible->hunk_index == INVALID_INDEX) return {};
+    const DiffHunk *hunk = &frame->layout.hunks[visible->hunk_index];
+    if (line > hunk->base_first_line && tokens->has_lexed_ghost_lines_above) return {};
+
+    const Document *base_document = frame->layout.base_document;
+    uint64_t start_offsets[EDITOR_AREA_GHOST_LEXED_LINE_LIMIT];
+    uint32_t sizes[EDITOR_AREA_GHOST_LEXED_LINE_LIMIT];
+    uint32_t line_count = 0;
+    uint64_t size = 0;
+    while (line - line_count > hunk->base_first_line && line_count < EDITOR_AREA_GHOST_LEXED_LINE_LIMIT) {
+        LineRange range = document_line_range(base_document, line - line_count - 1);
+        uint64_t line_size = minimum<uint64_t>(range.content_end_offset - range.start_offset, SYNTAX_LINE_SIZE_LIMIT);
+        if (size + line_size > EDITOR_AREA_GHOST_LEXED_SIZE_LIMIT) break;
+        size += line_size;
+        start_offsets[line_count] = range.start_offset;
+        sizes[line_count] = (uint32_t)line_size;
+        line_count += 1;
+    }
+    SyntaxState state = {};
+    const SyntaxStates *states = frame->area->syntax_states;
+    if (line - line_count == hunk->base_first_line && states != nullptr && hunk->document_first_line < states->line_count) {
+        state = syntax_states_at_line(states, hunk->document_first_line);
+    }
+    if (line_count == 0) return state;
+    tokens->has_lexed_ghost_lines_above = true;
+    Arena *scratch = frame->area->scratch;
+    uint64_t scratch_used_size = scratch->used_size;
+    for (uint32_t index = line_count; index > 0; index -= 1) {
+        String text = {};
+        uint64_t start_offset = start_offsets[index - 1];
+        if (!document_range_text(base_document, start_offset, start_offset + sizes[index - 1], scratch, &text)) return {};
+        uint32_t token_count = 0;
+        state = syntax_lex_line(frame->area->language, state, text, nullptr, 0, &token_count);
+        arena_rewind(scratch, scratch_used_size);
+    }
+    return state;
+}
+
 // The tokens of the line of row `row_index`, unless they are loaded already. Only as much of the
 // line is lexed as the viewport shows of it: O(the bytes of its visible rows) for ordinary lines
 // and at most twice SYNTAX_LINE_SIZE_LIMIT. Without tokens, also when scratch is full, the line is
@@ -397,17 +445,24 @@ static void area_load_line_tokens(const AreaFrame *frame, uint32_t row_index, Li
     if (language == Language::PlainText || (uint32_t)language >= (uint32_t)Language::Count) return;
     uint64_t line_start_offset = visible->line_start_offset;
     uint64_t line_size = minimum<uint64_t>(visible->line_end_offset - line_start_offset, SYNTAX_LINE_SIZE_LIMIT);
-    if (visible->row.start_offset - line_start_offset >= line_size) return;
+    // An empty line has no tokens, but it can end what the line above left open.
+    bool is_row_lexed = visible->row.start_offset - line_start_offset < line_size || line_size == 0;
+    SyntaxState state = {};
+    if (!is_row_lexed) {
+        // Nothing of the line is lexed, so its state is not known to the ghost line below it.
+    } else if (position.is_ghost) {
+        state = area_ghost_line_start_state(frame, visible, tokens);
+    } else if (frame->area->syntax_states != nullptr) {
+        state = syntax_states_at_line(frame->area->syntax_states, position.line);
+    }
+    tokens->has_ghost_end_state = false;
+    if (!is_row_lexed) return;
     uint32_t last_row_index = row_index;
     while (last_row_index + 1 < frame->row_count && visible_rows_share_line(visible, &frame->rows[last_row_index + 1])) {
         last_row_index += 1;
     }
     uint64_t visible_size = minimum(frame->rows[last_row_index].row.end_offset - line_start_offset, line_size);
     const Document *document = position.is_ghost ? frame->layout.base_document : frame->layout.document;
-    SyntaxState state = {};
-    if (!position.is_ghost && frame->area->syntax_states != nullptr) {
-        state = syntax_states_at_line(frame->area->syntax_states, position.line);
-    }
 
     uint64_t size = minimum(line_size, visible_size + LEXED_MARGIN_SIZE);
     while (true) {
@@ -420,8 +475,14 @@ static void area_load_line_tokens(const AreaFrame *frame, uint32_t row_index, Li
             return;
         }
         uint32_t token_count = 0;
-        syntax_lex_line(language, state, text, items, (uint32_t)size, &token_count);
+        SyntaxState end_state = syntax_lex_line(language, state, text, items, (uint32_t)size, &token_count);
         bool is_exact = size == line_size;
+        if (is_exact && position.is_ghost) {
+            // A ghost line with a visible ghost line below it is visible to its end, so it is lexed whole here.
+            tokens->has_ghost_end_state = true;
+            tokens->ghost_end_line = position.line;
+            tokens->ghost_end_state = end_state;
+        }
         if (!is_exact) {
             // The lexer makes one pass forward, so everything up to a token of the whole line is exact.
             uint32_t low = 0;
@@ -471,9 +532,13 @@ static TokenKind line_tokens_kind_at(const LineTokens *tokens, uint64_t offset, 
 // What the rows of one frame are drawn with.
 struct AreaDrawing {
     LineTokens tokens;
-    // Starts of the search matches that reach into the visible rows, ascending; each is as long as the pattern.
-    uint64_t *match_offsets;
-    uint32_t match_count;
+    // The search for the pattern goes through the document rows from top to bottom. It stands at
+    // `match_offset` once is_match_known: no match starts between the matches drawn and this one,
+    // and INVALID_OFFSET means that none starts in front of search_end_offset either.
+    uint64_t match_offset;
+    bool is_match_known;
+    uint64_t search_end_offset;   // the end of the last document row of the viewport
+    uint32_t match_count;         // drawn so far
     EditorAreaResult *result;
 };
 
@@ -553,27 +618,37 @@ static void area_draw_emphasis(const AreaFrame *frame, const VisibleRow *visible
     }
 }
 
-static void area_draw_matches(const AreaFrame *frame, const AreaDrawing *drawing, const VisibleRow *visible,
-                              const RowCells *cells, float y) {
-    uint64_t pattern_size = frame->area->search_pattern.size;
+// The matches of the search pattern that reach into the visible cells of a document row; the rows
+// come in ascending order. A search starts in front of the visible bytes of the row, or behind
+// the match before, and runs to the end of the viewport, so that all rows together cost
+// O(the bytes from the first row to the last), plus the pattern once per match.
+static void area_draw_matches(const AreaFrame *frame, AreaDrawing *drawing, const VisibleRow *visible, const RowCells *cells,
+                              float y) {
+    String pattern = frame->area->search_pattern;
+    if (pattern.size == 0 || pattern.size > SEARCH_PATTERN_SIZE_LIMIT) return;
     uint64_t visible_start_offset = visible->row.start_offset + cells->start_offset;
     uint64_t visible_end_offset = visible->row.start_offset + cells->end_offset;
-    uint32_t match_index = 0;
-    uint32_t high = drawing->match_count;
-    while (match_index < high) {
-        uint32_t middle = match_index + (high - match_index) / 2;
-        if (drawing->match_offsets[middle] + pattern_size > visible_start_offset) {
-            high = middle;
-        } else {
-            match_index = middle + 1;
+    // A match that starts in front of the visible bytes can reach into them.
+    uint64_t first_offset = visible_start_offset - minimum(visible_start_offset, pattern.size - 1);
+    while (drawing->match_count < EDITOR_AREA_SEARCH_MATCH_LIMIT) {
+        bool is_match_passed = drawing->is_match_known && drawing->match_offset < first_offset;
+        if (!drawing->is_match_known || is_match_passed) {
+            uint64_t search_offset =
+                is_match_passed ? maximum(first_offset, drawing->match_offset + pattern.size) : first_offset;
+            drawing->match_offset = document_search_forward(frame->layout.document, pattern, frame->area->search_options,
+                                                            search_offset, drawing->search_end_offset);
+            drawing->is_match_known = true;
         }
-    }
-    for (; match_index < drawing->match_count && drawing->match_offsets[match_index] < visible_end_offset;
-         match_index += 1) {
-        uint64_t start_offset = row_offset_of(&visible->row, drawing->match_offsets[match_index]);
-        uint64_t end_offset = row_offset_of(&visible->row, drawing->match_offsets[match_index] + pattern_size);
+        uint64_t match_offset = drawing->match_offset;
+        if (match_offset == INVALID_OFFSET || match_offset >= visible_end_offset) return;
+        uint64_t start_offset = row_offset_of(&visible->row, match_offset);
+        uint64_t end_offset = row_offset_of(&visible->row, match_offset + pattern.size);
         area_add_cells(frame, y, row_cells_start_cell(cells, start_offset), row_cells_end_cell(cells, end_offset),
                        ThemeColor::SearchMatchBackground);
+        drawing->match_count += 1;
+        // The rows below show the rest of a match that goes on behind this row.
+        if (match_offset + pattern.size > visible_end_offset) return;
+        first_offset = match_offset + pattern.size;
     }
 }
 
@@ -816,7 +891,8 @@ static double area_scroll_fraction_limit(const AreaFrame *frame) {
     uint64_t line_count = document_line_count(layout->document);
     uint32_t middle_row = clamp<uint32_t>(frame->viewport_row_count, 1, VIEW_ROW_COUNT_LIMIT) / 2;
     float track_height = frame->geometry->scrollbar.height;
-    if (!(track_height > 0.0f) || (double)line_count > 2.0 * (double)middle_row * (double)track_height) return 1.0;
+    // The last row is within one line of the place 1, and each row above it within one line more.
+    if (!(track_height > 0.0f) || (double)line_count > 2.0 * (double)(middle_row + 1) * (double)track_height) return 1.0;
     RowPosition last_position = {layout->document->newline_count, LINE_SEGMENT_LIMIT - 1, UINT32_MAX, false};
     if (layout_shows_ghost_rows(layout) && layout->hunk_count > 0) {
         const DiffHunk *last_hunk = &layout->hunks[layout->hunk_count - 1];
@@ -831,8 +907,39 @@ static double area_scroll_fraction_limit(const AreaFrame *frame) {
     return layout_scroll_fraction_of_row(layout, &iterator.row);
 }
 
+// How places stand on the track of the scrollbar ("Scrollbar" in app/editor_area.h).
+struct AreaScrollbar {
+    double limit;           // the place at which the thumb is at its end
+    double track_extent;    // the places the track stands for: the limit and what a viewport shows behind it
+    double track_height;
+    double thumb_height;    // whole pixels
+    bool has_thumb;
+};
+
+static AreaScrollbar area_scrollbar(const AreaFrame *frame) {
+    AreaScrollbar scrollbar = {};
+    float track_height = frame->geometry->scrollbar.height;
+    scrollbar.track_height = track_height > 0.0f ? (double)track_height : 0.0;
+    scrollbar.limit = clamp(area_scroll_fraction_limit(frame), 0.0, 1.0);
+    // At its end the viewport shows the rows from the limit on, one more than half of its rows.
+    uint32_t row_count = clamp<uint32_t>(frame->viewport_row_count, 1, VIEW_ROW_COUNT_LIMIT);
+    double viewport_extent = (1.0 - scrollbar.limit) * (double)row_count / (double)(row_count / 2 + 1);
+    scrollbar.track_extent = scrollbar.limit + viewport_extent;
+    double thumb_height = floor(scrollbar.track_height * viewport_extent / scrollbar.track_extent + 0.5);
+    scrollbar.thumb_height = maximum(thumb_height, ceil((double)frame->ui->metrics.row_height));
+    scrollbar.has_thumb = scrollbar.limit > 0.0 && scrollbar.thumb_height < scrollbar.track_height;
+    if (!scrollbar.has_thumb) scrollbar.thumb_height = scrollbar.track_height;
+    return scrollbar;
+}
+
+// The pixel below the top of the track at which `place` stands, before rounding.
+static double area_scrollbar_pixel(const AreaScrollbar *scrollbar, double place) {
+    if (scrollbar->has_thumb) return (scrollbar->track_height - scrollbar->thumb_height) * (place / scrollbar->limit);
+    return scrollbar->track_height * place / scrollbar->track_extent;
+}
+
 // Marks at the places of the hunks, over the right half of the track so that the thumb stays visible.
-static void area_draw_scrollbar_marks(const AreaFrame *frame) {
+static void area_draw_scrollbar_marks(const AreaFrame *frame, const AreaScrollbar *scrollbar) {
     const Layout *layout = &frame->layout;
     Rectangle track = frame->geometry->scrollbar;
     if (layout->hunk_count == 0 || !(track.height > 0.0f)) return;
@@ -849,8 +956,8 @@ static void area_draw_scrollbar_marks(const AreaFrame *frame) {
         const DiffHunk *hunk = &layout->hunks[hunk_index];
         double start_fraction = minimum((double)hunk->document_first_line / line_count, 1.0);
         double end_fraction = minimum((double)(hunk->document_first_line + hunk->document_line_count) / line_count, 1.0);
-        float top = track.y + floorf((float)(start_fraction * (double)track.height));
-        float bottom = track.y + floorf((float)(end_fraction * (double)track.height));
+        float top = track.y + (float)floor(area_scrollbar_pixel(scrollbar, start_fraction) + 0.5);
+        float bottom = track.y + (float)floor(area_scrollbar_pixel(scrollbar, end_fraction) + 0.5);
         if (top > track_bottom - height_minimum) top = track_bottom - height_minimum;
         bottom = minimum(maximum(bottom, top + height_minimum), track_bottom);
         if (top == previous_top && bottom == previous_bottom) continue;
@@ -861,6 +968,67 @@ static void area_draw_scrollbar_marks(const AreaFrame *frame) {
                                                             : ThemeColor::DiffModifiedMarker;
         draw_list_add_rectangle(list, {mark_x, top, mark_width, bottom - top}, area_color(frame, color));
     }
+}
+
+// The place of the top of the viewport: that of the top row, moved on towards the place of the row
+// below it by the part of the top row that is scrolled out.
+static double area_top_place(const AreaFrame *frame) {
+    float top_row_fraction = frame->area->view->scroll.top_row_fraction;
+    // Also true for a NaN.
+    if (!(top_row_fraction >= 0.0f && top_row_fraction < 1.0f)) top_row_fraction = 0.0f;
+    return frame->top_scroll_fraction +
+           (double)top_row_fraction * (frame->next_scroll_fraction - frame->top_scroll_fraction);
+}
+
+// The largest part of a row that the view is scrolled into a row for the scrollbar.
+constexpr double THUMB_ROW_FRACTION_LIMIT = 1.0 - 1.0 / (double)(1 << 20);
+// How near the place of the thumb may be to the edge of the pixel the thumb is drawn at, in pixels.
+constexpr double THUMB_PIXEL_MARGIN = 1.0 / 1024.0;
+
+// Scrolls the view to where the scrollbar has put the thumb, so that area_top_place gives the place
+// of the thumb again: to the last row at or above that place, scrolled out by the part that the
+// place lies between it and the row below. O(viewport rows) at the end of the track, else O(1) rows.
+static void area_scroll_to_thumb(const AreaFrame *frame, const AreaScrollbar *scrollbar, double scroll_fraction) {
+    const Layout *layout = &frame->layout;
+    View *view = frame->area->view;
+    uint32_t row_count = frame->viewport_row_count;
+    double travel = scrollbar->track_height - scrollbar->thumb_height;
+    // The thumb is drawn on whole pixels. A place that the rounding of a later frame could take
+    // for the neighbouring pixel is moved away from the edge, so that a thumb that is held still
+    // stands still.
+    double pixel = travel * scroll_fraction;
+    double whole_pixel = floor(pixel + 0.5);
+    pixel = clamp(pixel, whole_pixel - 0.5 + THUMB_PIXEL_MARGIN, whole_pixel + 0.5 - THUMB_PIXEL_MARGIN);
+    pixel = clamp(pixel, 0.0, travel);
+    double place = pixel / travel * scrollbar->limit;
+
+    RowIterator iterator;
+    row_iterator_set(&iterator, layout, layout_row_at_scroll_fraction(layout, place));
+    double row_place = layout_scroll_fraction_of_row(layout, &iterator.row);
+    double next_place = row_place;
+    if (row_place > place) {
+        // The nearest row is the first of its place, so the row above is the last one of a place in front.
+        next_place = row_place;
+        if (row_iterator_previous(&iterator)) row_place = layout_scroll_fraction_of_row(layout, &iterator.row);
+    } else {
+        // Ghost rows share the place of the document line below them, whose row is the last of that place.
+        if (iterator.row.position.is_ghost) {
+            uint32_t hunk_index = layout_hunk_at_base_line(layout, iterator.row.position.line);
+            uint64_t line = hunk_index != INVALID_INDEX ? layout->hunks[hunk_index].document_first_line : UINT64_MAX;
+            if (line <= layout->document->newline_count) row_iterator_set(&iterator, layout, {line, 0, 0, false});
+        }
+        if (row_iterator_next(&iterator)) next_place = layout_scroll_fraction_of_row(layout, &iterator.row);
+    }
+    double row_fraction = next_place > row_place ? (place - row_place) / (next_place - row_place) : 0.0;
+    row_fraction = clamp(row_fraction, 0.0, THUMB_ROW_FRACTION_LIMIT);
+    if (row_fraction > 0.0) {
+        view_scroll_to_fraction(view, layout, next_place, row_count);
+        view_scroll_by(view, layout, (float)(row_fraction - 1.0), 0.0f, row_count, frame->viewport_cell_count);
+    } else {
+        view_scroll_to_fraction(view, layout, place, row_count);
+    }
+    // Rows at the end can share the place of the limit: the end of the track is the end of the scrolling.
+    if (pixel >= travel) view_scroll_by(view, layout, (float)row_count, 0.0f, row_count, frame->viewport_cell_count);
 }
 
 // Computes the details of the hunks in view; true when some are outstanding for the next frame.
@@ -890,42 +1058,18 @@ static bool area_compute_hunk_details(const AreaFrame *frame) {
     return false;
 }
 
-// The matches of the search pattern that reach into the document rows of the viewport. One search
-// over their bytes: O(those bytes), plus the pattern once per match.
-static void area_find_matches(const AreaFrame *frame, AreaDrawing *drawing) {
-    String pattern = frame->area->search_pattern;
-    if (pattern.size == 0 || pattern.size > SEARCH_PATTERN_SIZE_LIMIT) return;
-    uint64_t start_offset = INVALID_OFFSET;
-    uint64_t end_offset = 0;
-    for (uint32_t row_index = 0; row_index < frame->row_count; row_index += 1) {
-        const Row *row = &frame->rows[row_index].row;
-        if (row->position.is_ghost) continue;
-        if (start_offset == INVALID_OFFSET) start_offset = row->start_offset;
-        end_offset = row->end_offset;
-    }
-    if (start_offset == INVALID_OFFSET) return;
-    drawing->match_offsets = arena_allocate_array<uint64_t>(frame->area->scratch, EDITOR_AREA_SEARCH_MATCH_LIMIT);
-    if (drawing->match_offsets == nullptr) return;
-    // A match that starts above the viewport can reach into it.
-    uint64_t search_offset = start_offset - minimum(start_offset, pattern.size - 1);
-    while (drawing->match_count < EDITOR_AREA_SEARCH_MATCH_LIMIT && search_offset < end_offset) {
-        uint64_t match_offset =
-            document_search_forward(frame->layout.document, pattern, frame->area->search_options, search_offset, end_offset);
-        if (match_offset == INVALID_OFFSET) break;
-        drawing->match_offsets[drawing->match_count] = match_offset;
-        drawing->match_count += 1;
-        search_offset = match_offset + pattern.size;
-    }
+// The index in frame->rows of the row that the pixel row `y` points at; a pixel above or below the
+// rows counts as the first or the last of them. There is at least one row.
+static uint32_t area_row_index_at_pixel(const AreaFrame *frame, float y) {
+    float row = floorf((y - frame->top_y) / frame->cell_height);
+    // Also true for a NaN.
+    if (!(row > 0.0f)) return 0;
+    return row >= (float)frame->row_count ? frame->row_count - 1 : (uint32_t)row;
 }
 
-// The row and the cell of the layout that the pixel (x, y) points at; a pixel above or below the
-// rows counts as the first or the last of them. There is at least one row.
+// The row and the cell of the layout that the pixel (x, y) points at.
 static void area_place_at_pixel(const AreaFrame *frame, float x, float y, RowPosition *position, float *cell) {
-    float row = floorf((y - frame->top_y) / frame->cell_height);
-    uint32_t row_index = 0;
-    // Also false for a NaN.
-    if (row > 0.0f) row_index = row >= (float)frame->row_count ? frame->row_count - 1 : (uint32_t)row;
-    *position = frame->rows[row_index].row.position;
+    *position = frame->rows[area_row_index_at_pixel(frame, y)].row.position;
     *cell = (float)(((double)x - (double)frame->geometry->viewport.x + frame->scroll_x) / (double)frame->cell_width);
 }
 
@@ -935,8 +1079,36 @@ static bool scroll_position_equals(const ScrollPosition *a, const ScrollPosition
            a->first_cell == b->first_cell;
 }
 
-// Rows per frame that a drag scrolls for every row height between the pointer and the viewport.
-constexpr float DRAG_SCROLL_ROWS_PER_ROW = 0.125f;
+// Rows per second that a drag scrolls for every row height between the pointer and the viewport,
+// and cells per second for every cell width.
+constexpr double DRAG_SCROLL_SPEED = 15.0;
+constexpr double DRAG_SCROLL_FRAME_SECONDS_DEFAULT = 1.0 / 120.0;
+// A frame that comes later than this scrolls as if it came then: the first frame of a drag follows
+// whenever an event arrived, and a frame that took long must not scroll out of sight what the
+// pointer was aimed at.
+constexpr uint64_t DRAG_SCROLL_FRAME_NANOSECONDS_LIMIT = 1000000000 / 30;
+
+// How far `position` lies outside [start, start + size): negative in front of it, 0 inside it, and
+// 1 at the first pixel behind it.
+static float distance_outside(float position, float start, float size) {
+    if (position < start) return position - start;
+    if (position >= start + size) return position - (start + size) + 1.0f;
+    return 0.0f;
+}
+
+// The most cells a drag scrolls to the right: as many as bring the end of the row under the pointer,
+// with the cell behind it where the caret stands, into the viewport. O(SEGMENT_SIZE_LIMIT).
+static float area_drag_cell_delta_limit(const AreaFrame *frame, float pointer_y) {
+    uint8_t buffer[SEGMENT_SIZE_LIMIT];
+    const Row *row = &frame->rows[area_row_index_at_pixel(frame, pointer_y)].row;
+    String text = layout_row_text(&frame->layout, row, buffer);
+    uint32_t row_cell_count = layout_cell_at_offset(&frame->layout, text, (uint32_t)text.size);
+    float first_cell = frame->area->view->scroll.first_cell;
+    // Also true for a NaN.
+    if (!(first_cell > 0.0f)) first_cell = 0.0f;
+    float first_cell_limit = (float)(row_cell_count + 1) - (float)maximum<uint32_t>(frame->viewport_cell_count, 1);
+    return maximum(first_cell_limit - first_cell, 0.0f);
+}
 
 // Applies the pointer events addressed to the area, in order. They were aimed at the rows of the
 // previous frame, which are the rows collected before anything scrolls.
@@ -1023,14 +1195,25 @@ EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const
     }
     bool is_dragging = state.is_pressed && view->pointer_press_count != 0 && frame.row_count > 0;
     if (is_dragging) {
-        float distance = 0.0f;
-        if (ui->pointer_y < viewport.y) distance = ui->pointer_y - viewport.y;
-        if (ui->pointer_y >= viewport.y + viewport.height) distance = ui->pointer_y - (viewport.y + viewport.height) + 1.0f;
-        if (distance != 0.0f) {
-            float row_limit = (float)maximum<uint32_t>(frame.viewport_row_count, 1);
-            float row_delta = clamp(distance / frame.cell_height * DRAG_SCROLL_ROWS_PER_ROW, -row_limit, row_limit);
+        double seconds = DRAG_SCROLL_FRAME_SECONDS_DEFAULT;
+        if (area->nanoseconds_since_previous_frame != 0) {
+            seconds = (double)minimum(area->nanoseconds_since_previous_frame, DRAG_SCROLL_FRAME_NANOSECONDS_LIMIT) / 1e9;
+        }
+        float distance_factor = (float)(DRAG_SCROLL_SPEED * seconds);
+        float row_limit = (float)maximum<uint32_t>(frame.viewport_row_count, 1);
+        float row_distance = distance_outside(ui->pointer_y, viewport.y, viewport.height) / frame.cell_height;
+        float row_delta = clamp(row_distance * distance_factor, -row_limit, row_limit);
+        float cell_delta = 0.0f;
+        // A press that selects lines does so wherever the pointer stands in them.
+        if (frame.layout.wrap_cell_count == 0 && view->pointer_press_count < 3) {
+            float cell_limit = (float)maximum<uint32_t>(frame.viewport_cell_count, 1);
+            float cell_distance = distance_outside(ui->pointer_x, viewport.x, viewport.width) / frame.cell_width;
+            cell_delta = clamp(cell_distance * distance_factor, -cell_limit, cell_limit);
+            if (cell_delta > 0.0f) cell_delta = minimum(cell_delta, area_drag_cell_delta_limit(&frame, ui->pointer_y));
+        }
+        if (row_delta != 0.0f || cell_delta != 0.0f) {
             ScrollPosition scroll_before_drag = view->scroll;
-            view_scroll_by(view, &frame.layout, row_delta, 0.0f, frame.viewport_row_count, frame.viewport_cell_count);
+            view_scroll_by(view, &frame.layout, row_delta, cell_delta, frame.viewport_row_count, frame.viewport_cell_count);
             if (!scroll_position_equals(&scroll_before_drag, &view->scroll)) result.needs_another_frame = true;
         }
     }
@@ -1044,15 +1227,15 @@ EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const
         }
     }
 
-    double fraction_limit = area_scroll_fraction_limit(&frame);
-    double scroll_fraction = fraction_limit > 0.0 ? minimum(frame.top_scroll_fraction / fraction_limit, 1.0) : 0.0;
-    double visible_fraction = frame.end_scroll_fraction - frame.top_scroll_fraction;
+    AreaScrollbar scrollbar = area_scrollbar(&frame);
+    double scroll_fraction = scrollbar.has_thumb ? minimum(area_top_place(&frame) / scrollbar.limit, 1.0) : 0.0;
+    double visible_fraction = scrollbar.has_thumb ? scrollbar.thumb_height / scrollbar.track_height : 1.0;
     uint64_t scrollbar_id = ui_id(string_literal("editor area scrollbar"), id);
     if (ui_scrollbar(ui, scrollbar_id, geometry->scrollbar, visible_fraction, &scroll_fraction)) {
-        view_scroll_to_fraction(view, &frame.layout, scroll_fraction * fraction_limit, frame.viewport_row_count);
+        area_scroll_to_thumb(&frame, &scrollbar, scroll_fraction);
         area_collect_rows(&frame);
     }
-    area_draw_scrollbar_marks(&frame);
+    area_draw_scrollbar_marks(&frame, &scrollbar);
     result.did_scroll = !scroll_position_equals(&scroll_before, &view->scroll);
     if (state.is_pressed || (state.is_hovered && rectangle_contains(viewport, ui->pointer_x, ui->pointer_y))) {
         ui->pointer_shape = PointerShape::TextBeam;
@@ -1070,10 +1253,21 @@ EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const
     area_draw_gutter(&frame);
     AreaDrawing drawing = {};
     drawing.result = &result;
-    area_find_matches(&frame, &drawing);
+    for (uint32_t row_index = 0; row_index < frame.row_count; row_index += 1) {
+        const Row *row = &frame.rows[row_index].row;
+        if (!row->position.is_ghost) drawing.search_end_offset = row->end_offset;
+    }
     drawing.tokens.scratch_used_size = scratch->used_size;
     draw_list_push_clip(list, viewport);
-    for (uint32_t row_index = 0; row_index < frame.row_count; row_index += 1) area_draw_row(&frame, &drawing, row_index);
+    // What a row draws at most: per cell a glyph and one rectangle each of an escape, a selection
+    // and a caret, twice that for the cells under a composition, and a few rectangles of its own;
+    // emphasis ranges and matches can be many inside one cluster, so they count by their limits.
+    uint64_t row_instance_limit =
+        8 * (uint64_t)frame.visible_cell_count + 64 + HUNK_DETAIL_RANGE_LIMIT + EDITOR_AREA_SEARCH_MATCH_LIMIT;
+    for (uint32_t row_index = 0; row_index < frame.row_count; row_index += 1) {
+        if (list->instances.capacity - list->instances.count < row_instance_limit + EDITOR_AREA_INSTANCE_RESERVE) break;
+        area_draw_row(&frame, &drawing, row_index);
+    }
     draw_list_pop_clip(list);
     draw_list_pop_clip(list);
     arena_rewind(scratch, scratch_used_size);

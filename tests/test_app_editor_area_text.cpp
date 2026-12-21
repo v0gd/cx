@@ -295,6 +295,73 @@ static void test_search_matches() {
     arena_destroy(&arena);
 }
 
+// Rows that are much longer than the viewport is wide: the matches in the visible cells of every
+// row are shown, however many matches the rows hold outside them.
+static void test_search_matches_of_long_rows() {
+    Arena arena = arena_create(8 << 20);
+    uint64_t size = 1 << 20;
+    uint8_t *bytes = arena_allocate(&arena, size, 1);
+    for (uint64_t index = 0; index < size; index += 1) bytes[index] = index % 2 == 0 ? 'a' : 'b';
+    Fixture fixture = {};
+    fixture_create_unlexed(&fixture, 1.0f, {bytes, size}, Language::PlainText);
+    ThemeColor match = ThemeColor::SearchMatchBackground;
+    const char *every_second = "#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.";
+    const char *every_other = ".#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#.#";
+    fixture.area.search_pattern = string_literal("a");
+    // A viewport of whole cells, so that no match is cut at its right edge.
+    float cell_width = ui_metrics(&fixture.atlas).cell_width;
+    fixture.rectangle.width = 105.0f * cell_width + floorf(1.5f * cell_width);
+    fixture_frame(&fixture);
+    uint32_t row_count = fixture.geometry.viewport_row_count;
+    CHECK(row_count >= 40 && fixture.geometry.viewport_cell_count == 100);
+    // The rows are segments of SEGMENT_STRIDE bytes, an odd number: every second row starts with "b".
+    for (uint32_t row = 0; row < row_count; row += 1) {
+        CHECK(row_mask_is(&fixture, row, match, row % 2 == 0 ? every_second : every_other, &arena));
+    }
+    fixture.view.scroll.first_cell = 4001.0f;
+    fixture_frame(&fixture);
+    for (uint32_t row = 0; row < row_count; row += 1) {
+        CHECK(row_mask_is(&fixture, row, match, row % 2 == 0 ? every_other : every_second, &arena));
+    }
+    fixture_destroy(&fixture);
+
+    // A match across the boundary of two segments shows in the first cells of the second one, and
+    // with the first one scrolled to its end in its last cells too.
+    memset(bytes, '-', 3 * SEGMENT_STRIDE);
+    memcpy(bytes + SEGMENT_STRIDE - 2, "needle", 6);
+    fixture_create_unlexed(&fixture, 1.0f, {bytes, 3 * SEGMENT_STRIDE}, Language::PlainText);
+    fixture.area.search_pattern = string_literal("needle");
+    fixture_frame(&fixture);
+    CHECK(row_mask_is(&fixture, 0, match, "", &arena) && row_mask_is(&fixture, 1, match, "####", &arena));
+    CHECK(fixture_count_color(&fixture, fixture_color(&fixture, match)) == 1);
+    fixture.view.scroll.first_cell = (float)(SEGMENT_STRIDE - 10);
+    fixture_frame(&fixture);
+    CHECK(row_mask_is(&fixture, 0, match, "........##", &arena) && row_mask_is(&fixture, 1, match, "", &arena));
+    CHECK(fixture_count_color(&fixture, fixture_color(&fixture, match)) == 1);
+    fixture_destroy(&fixture);
+
+    // With soft wrap a match across two rows shows in both.
+    fixture_create(&fixture, 1.0f, string_literal("one two three four five six seven eight nine ten"), Language::PlainText);
+    fixture.settings.should_wrap_lines = true;
+    fixture.rectangle.width = ui_metrics(&fixture.atlas).cell_width * 30.0f;
+    fixture.area.search_pattern = string_literal("four five six");
+    fixture_frame(&fixture);
+    Layout layout = fixture_layout(&fixture);
+    RowIterator iterator;
+    row_iterator_set(&iterator, &layout, {0, 0, 0, false});
+    CHECK(iterator.row.end_offset > 14 && iterator.row.end_offset < 27);
+    uint32_t first_row_cell_count = (uint32_t)iterator.row.end_offset;
+    uint8_t expected[2][MASK_CELL_COUNT + 1] = {};
+    for (uint32_t cell = 0; cell < MASK_CELL_COUNT; cell += 1) {
+        expected[0][cell] = cell >= 14 && cell < first_row_cell_count ? '#' : '.';
+        expected[1][cell] = cell + first_row_cell_count < 27 ? '#' : '.';
+    }
+    CHECK(row_mask_is(&fixture, 0, match, (const char *)expected[0], &arena));
+    CHECK(row_mask_is(&fixture, 1, match, (const char *)expected[1], &arena));
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
 static void test_composition() {
     Fixture fixture = {};
     Arena arena = arena_create(1 << 20);
@@ -388,6 +455,122 @@ static void test_composition() {
     arena_destroy(&arena);
 }
 
+// Whether "return" at the start of viewport row `row` has the color of `kind`.
+static bool row_starts_with_return(Fixture *fixture, uint32_t row, TokenKind kind) {
+    return fixture_has_text(fixture, row, 0, "return", token_style(fixture, kind), token_color(fixture, kind));
+}
+
+// A base whose lines 1 to 600 are removed in the document: a comment that opens in a line of
+// `first_line_size` bytes and holds lines of `line_size` bytes that begin with "return".
+static String ghost_comment_base(Arena *arena, uint32_t first_line_size, uint32_t line_size) {
+    StringBuilder base = string_builder_create(1 << 20, arena);
+    string_builder_append(&base, string_literal("int a;\n/*"));
+    for (uint32_t index = 2; index < first_line_size; index += 1) string_builder_append_byte(&base, ' ');
+    string_builder_append_byte(&base, '\n');
+    for (uint32_t line = 0; line < 599; line += 1) {
+        string_builder_append(&base, string_literal("return 1;"));
+        for (uint32_t index = 9; index < line_size; index += 1) string_builder_append_byte(&base, ' ');
+        string_builder_append_byte(&base, '\n');
+    }
+    string_builder_append(&base, string_literal("*/ return 2;\nint b;\n"));
+    CHECK(!base.is_truncated);
+    return string_builder_string(&base);
+}
+
+// Draws a frame with ghost line `ghost_line` of the hunk of ghost_comment_base at the top.
+static void frame_at_ghost_line(Fixture *fixture, uint32_t ghost_line) {
+    Layout layout = fixture_layout(fixture);
+    view_scroll_to_fraction(&fixture->view, &layout, 0.0, fixture->geometry.viewport_row_count);
+    view_scroll_by(&fixture->view, &layout, (float)(1 + ghost_line), 0.0f, fixture->geometry.viewport_row_count,
+                   fixture->geometry.viewport_cell_count);
+    fixture_frame(fixture);
+    layout = fixture_layout(fixture);
+    RowPosition top_row = view_top_row(&fixture->view, &layout);
+    CHECK(top_row.is_ghost && top_row.line == 1 + ghost_line);
+}
+
+static void test_ghost_line_tokens() {
+    // A removed comment: its later lines are comment only by the state the line above left.
+    Fixture fixture = {};
+    fixture_create(&fixture, 1.0f, string_literal("int a;\nint b;\n"), Language::Cpp);
+    fixture_set_base(&fixture, string_literal("int a;\n/* removed\nreturn 1;\n\nreturn 2; */ return 3;\nint b;\n"));
+    fixture_frame(&fixture);
+    CHECK(fixture_has_text(&fixture, 1, 0, "/* removed", token_style(&fixture, TokenKind::Comment),
+                           token_color(&fixture, TokenKind::Comment)));
+    CHECK(row_starts_with_return(&fixture, 2, TokenKind::Comment));
+    CHECK(row_starts_with_return(&fixture, 4, TokenKind::Comment));
+    CHECK(fixture_has_text(&fixture, 4, 13, "return", token_style(&fixture, TokenKind::Keyword),
+                           token_color(&fixture, TokenKind::Keyword)));
+    CHECK(fixture_has_text(&fixture, 5, 0, "int", token_style(&fixture, TokenKind::Type),
+                           token_color(&fixture, TokenKind::Type)));
+    fixture_destroy(&fixture);
+
+    // The first ghost line starts in the state of the document line its hunk stands at, as far as
+    // there are states.
+    fixture_create(&fixture, 1.0f, string_literal("/* open\nkept\n*/\n"), Language::Cpp);
+    fixture_set_base(&fixture, string_literal("/* open\nkept\nreturn 1;\nreturn 2;\n*/\n"));
+    fixture_frame(&fixture);
+    CHECK(row_starts_with_return(&fixture, 2, TokenKind::Comment) &&
+          row_starts_with_return(&fixture, 3, TokenKind::Comment));
+    fixture.area.syntax_states = nullptr;
+    fixture_frame(&fixture);
+    CHECK(row_starts_with_return(&fixture, 2, TokenKind::Keyword) &&
+          row_starts_with_return(&fixture, 3, TokenKind::Keyword));
+    fixture_destroy(&fixture);
+
+    // Lines removed at the end of the document stand at no document line: the all-zero state.
+    fixture_create(&fixture, 1.0f, string_literal("/* open\nkept"), Language::Cpp);
+    fixture_set_base(&fixture, string_literal("/* open\nkept\nreturn 1;\nreturn 2; /*\nreturn 3;"));
+    CHECK(fixture.diff.hunks.count == 1 && fixture.diff.hunks.items[0].document_first_line == 2);
+    fixture_frame(&fixture);
+    CHECK(row_starts_with_return(&fixture, 2, TokenKind::Keyword) &&
+          row_starts_with_return(&fixture, 3, TokenKind::Keyword));
+    CHECK(row_starts_with_return(&fixture, 4, TokenKind::Comment));
+    fixture_destroy(&fixture);
+
+    // Deep inside a hunk the ghost lines above the viewport are lexed for their state, as many as
+    // the line limit allows: with one line more above, the lexing starts behind the opening of the
+    // comment, in the all-zero state.
+    Arena arena = arena_create(4 << 20);
+    fixture_create(&fixture, 1.0f, string_literal("int a;\nint b;\n"), Language::Cpp);
+    fixture_set_base(&fixture, ghost_comment_base(&arena, 2, 9));
+    CHECK(fixture.diff.hunks.count == 1 && fixture.diff.hunks.items[0].base_line_count == 601);
+    frame_at_ghost_line(&fixture, EDITOR_AREA_GHOST_LEXED_LINE_LIMIT);
+    for (uint32_t row = 0; row < 20; row += 1) CHECK(row_starts_with_return(&fixture, row, TokenKind::Comment));
+    frame_at_ghost_line(&fixture, EDITOR_AREA_GHOST_LEXED_LINE_LIMIT + 1);
+    for (uint32_t row = 0; row < 20; row += 1) CHECK(row_starts_with_return(&fixture, row, TokenKind::Keyword));
+    // The end of the hunk, from the state the lines in the viewport carry.
+    frame_at_ghost_line(&fixture, 570);
+    CHECK(row_starts_with_return(&fixture, 29, TokenKind::Keyword));
+    CHECK(fixture_has_text(&fixture, 30, 0, "*/", token_style(&fixture, TokenKind::Text),
+                           token_color(&fixture, TokenKind::Text)));
+    CHECK(fixture_has_text(&fixture, 30, 3, "return", token_style(&fixture, TokenKind::Keyword),
+                           token_color(&fixture, TokenKind::Keyword)));
+    frame_at_ghost_line(&fixture, 400);
+    CHECK(row_starts_with_return(&fixture, 0, TokenKind::Keyword));
+    fixture_destroy(&fixture);
+
+    // The size limit: 163 lines of 200 bytes and the first line fill it exactly.
+    uint32_t first_line_size = (uint32_t)EDITOR_AREA_GHOST_LEXED_SIZE_LIMIT - 163 * 200;
+    fixture_create(&fixture, 1.0f, string_literal("int a;\nint b;\n"), Language::Cpp);
+    fixture_set_base(&fixture, ghost_comment_base(&arena, first_line_size, 200));
+    frame_at_ghost_line(&fixture, 164);
+    CHECK(row_starts_with_return(&fixture, 0, TokenKind::Comment) &&
+          row_starts_with_return(&fixture, 19, TokenKind::Comment));
+    frame_at_ghost_line(&fixture, 165);
+    CHECK(row_starts_with_return(&fixture, 0, TokenKind::Keyword) &&
+          row_starts_with_return(&fixture, 19, TokenKind::Keyword));
+    fixture_destroy(&fixture);
+    fixture_create(&fixture, 1.0f, string_literal("int a;\nint b;\n"), Language::Cpp);
+    fixture_set_base(&fixture, ghost_comment_base(&arena, first_line_size + 1, 200));
+    frame_at_ghost_line(&fixture, 164);
+    CHECK(row_starts_with_return(&fixture, 0, TokenKind::Keyword));
+    frame_at_ghost_line(&fixture, 163);
+    CHECK(row_starts_with_return(&fixture, 0, TokenKind::Comment));
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
 int32_t main() {
     Arena arena = arena_create(1 << 16);
     String user_directory = test_user_directory_create(&arena);
@@ -397,7 +580,9 @@ int32_t main() {
     test_token_colors_of_cut_lines();
     test_escapes_and_tab_characters();
     test_search_matches();
+    test_search_matches_of_long_rows();
     test_composition();
+    test_ghost_line_tokens();
 
     test_directory_remove(user_directory);
     arena_destroy(&arena);

@@ -24,8 +24,10 @@ struct HunkDetailsFrame {
 };
 
 enum struct HunkDetailsResult : uint8_t {
-    Complete,      // the hunk has all the details it will get
-    Outstanding,   // the budget of the frame is used up, or `scratch` is too small: more in a later frame
+    // The hunk has all the details this frame can give it: all there are, or those that `scratch`
+    // and the arena of the details had room for.
+    Complete,
+    Outstanding,   // the budget of the frame is used up: more in a later frame
 };
 
 // Pairs the lines of `hunk` (a hunk of `layout`, which has a base document) and compares its pairs,

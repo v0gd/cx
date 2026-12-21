@@ -101,10 +101,13 @@ static void test_hunks_by_hand() {
     CHECK(mark_count == 3);
     CHECK(color_equals(mark_colors[0], removed_marker) && color_equals(mark_colors[1], modified_marker) &&
           color_equals(mark_colors[2], added_marker));
-    // 8 document lines: the hunks stand at lines 1, 2 and 4.
-    CHECK(mark_tops[0] == track.y + floorf(track.height * 1.0f / 8.0f));
-    CHECK(mark_tops[1] == track.y + floorf(track.height * 2.0f / 8.0f));
-    CHECK(mark_tops[2] == track.y + floorf(track.height * 4.0f / 8.0f));
+    // 8 document lines: the hunks stand at lines 1, 2 and 4. Nothing scrolls, so the track stands
+    // for one viewport, of which the lines take the part in front of its middle row.
+    uint32_t row_count = fixture.geometry.viewport_row_count;
+    double line_height = (double)track.height * (double)(row_count / 2 + 1) / (double)row_count / 8.0;
+    CHECK(mark_tops[0] == track.y + (float)floor(line_height * 1.0 + 0.5));
+    CHECK(mark_tops[1] == track.y + (float)floor(line_height * 2.0 + 0.5));
+    CHECK(mark_tops[2] == track.y + (float)floor(line_height * 4.0 + 0.5));
 
     // The main caret in the modified line: the hunk background stays, there is no current line.
     view_select_range(&fixture.view, &fixture.document, 20, 20);

@@ -426,10 +426,11 @@ static void test_scrollbar() {
     Layout layout = fixture_layout(&fixture);
     Rectangle track = fixture.geometry.scrollbar;
     Rectangle thumb = {};
-    // 40 of 401 rows are visible: the thumb is that part of the track and stands at its top.
+    // Rows 0 to 380 can be the first one: the track stands for them and the 40 rows the viewport
+    // shows from the last of them on, and the thumb is the part of it that the viewport is.
     CHECK(fixture_find_thumb(&fixture, &thumb));
     CHECK(thumb.y == track.y);
-    CHECK(fabsf(thumb.height - track.height * 40.0f / 401.0f) <= 1.0f);
+    CHECK(fabsf(thumb.height - track.height * 40.0f / 420.0f) <= 1.0f);
 
     // A press on the track puts the middle of the thumb there.
     float track_x = track.x + track.width / 2.0f;

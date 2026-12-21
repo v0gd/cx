@@ -40,6 +40,9 @@ struct Editing {
     uint32_t composition_selection_size;
     Arena clipboard_arena;
     Rectangle text_input_rectangle;      // what the platform was told last
+    // When editing_draw drew an editor area last (app_time_nanoseconds); 0 before the first time.
+    // The time since then is what a drag held outside the viewport scrolls by (app/editor_area.h).
+    uint64_t editor_area_drawn_nanoseconds;
 };
 
 void editing_create(App *app);

@@ -55,7 +55,7 @@ static const char ESCAPE_TEXT[] = "control codes: \x01 \x02 \x1B[0m \x7F and a N
                                   "\ttab\tcharacters\tare\tempty\tcells\n"
                                   "plain text again\n";
 
-// Creates the fixture of one of the seven cases at `scale`; returns the name of the picture.
+// Creates the fixture of one of the eight cases at `scale`; returns the name of the picture.
 static const char *picture_prepare(Fixture *fixture, uint32_t picture, float scale, Arena *arena) {
     switch (picture) {
     case 0: {
@@ -64,7 +64,8 @@ static const char *picture_prepare(Fixture *fixture, uint32_t picture, float sca
         view_select_range(&fixture->view, &fixture->document, 61, 61);
         return "cpp";
     }
-    case 1: {
+    case 1:
+    case 6: {
         // Three copies, so that there is something to scroll and the scrollbar has marks.
         String document_text = string_literal(DIFF_DOCUMENT);
         String base_text = string_literal(CPP_SAMPLE);
@@ -78,7 +79,11 @@ static const char *picture_prepare(Fixture *fixture, uint32_t picture, float sca
         fixture_set_base(fixture, string_builder_string(&base_builder));
         fixture_set_picture_size(fixture, 600.0f, 520.0f);
         view_select_range(&fixture->view, &fixture->document, 0, 0);
-        return "diff";
+        if (picture == 1) return "diff";
+        // The added line of the third copy at the top of the viewport: its mark begins where the thumb does.
+        uint64_t line = document_line_count(&fixture->document) - 19;
+        fixture->view.scroll.top_offset = document_line_range(&fixture->document, line).start_offset;
+        return "diff_scrolled";
     }
     case 2: {
         fixture_create(fixture, scale, string_literal(WRAP_TEXT), Language::Cpp);
@@ -133,7 +138,7 @@ static const char *picture_prepare(Fixture *fixture, uint32_t picture, float sca
 
 static void test_pictures() {
     Arena arena = arena_create(1 << 20);
-    for (uint32_t picture = 0; picture < 7; picture += 1) {
+    for (uint32_t picture = 0; picture < 8; picture += 1) {
         for (uint32_t variant = 0; variant < THEME_BUILT_IN_COUNT * 2; variant += 1) {
             arena_rewind(&arena, 0);
             Fixture fixture = {};
