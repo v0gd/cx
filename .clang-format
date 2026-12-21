@@ -1,0 +1,27 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 125
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Empty
+AlwaysBreakTemplateDeclarations: No
+BreakTemplateDeclarations: No
+PointerAlignment: Right
+SpaceAfterTemplateKeyword: true
+SortIncludes: false
+IncludeBlocks: Preserve
+ReflowComments: false
+AlignTrailingComments:
+  Kind: Leave
+AlignConsecutiveAssignments: None
+AlignArrayOfStructures: None
+BinPackArguments: true
+BinPackParameters: true
+Cpp11BracedListStyle: true
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+IndentCaseLabels: false
+NamespaceIndentation: None

@@ -11,6 +11,8 @@ build/cx.app/Contents/MacOS/cx <directory or file>...
 
 cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=undefined
 cmake --build build-debug && ctest --test-dir build-debug --output-on-failure
+
+xcrun clang-format -i <files>                                # the style is in .clang-format
 ```
 
 Every test runs twice: plain, and as `<name>_guarded` with each arena allocation as its own block
