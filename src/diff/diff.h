@@ -23,25 +23,37 @@ struct DiffHunk {
 };
 
 constexpr uint64_t DIFF_SCRATCH_SIZE_PER_LINE = 32;
+// A side that has more lines than this between the common prefix and the common suffix of the two
+// sides is not looked into: diff_lines reports everything between them as one hunk.
+constexpr uint64_t DIFF_LINES_LINE_LIMIT = 1ull << 30;
+// When a shortest edit script changes at most this many lines, removed and added lines counted
+// together, diff_lines reports such a script.
+constexpr uint64_t DIFF_LINES_SHORT_SCRIPT_LINE_COUNT = 128;
 
 // Computes the hunks that turn the base lines into the document lines and appends them to `hunks`,
 // ascending. Lines are equal exactly when their hashes are equal (text/line_hash.h). The line
 // numbers in the hunks count from the first hash of each array.
 //
 // The result favours hunks a person would recognise (anchored on lines that are rare on both sides)
-// over the mathematically shortest edit script.
+// over the mathematically shortest edit script, except for small differences
+// (DIFF_LINES_SHORT_SCRIPT_LINE_COUNT). A hunk with lines of one side only stands as far down as it
+// can: unless the call was cancelled, the line behind it never equals its first line.
 //
 // Cost: O(base_line_count + document_line_count) for passes every call makes, in which equal lines
 // are grouped before anything is looked up, so a file of identical lines is the cheapest input and
 // not the worst. `work_limit` bounds the work beyond those passes, in units of about one line
-// comparison. Needs at most DIFF_SCRATCH_SIZE_PER_LINE bytes of `scratch` per line of either side;
-// `scratch` is rewound before returning.
+// comparison; without a limit that work is O((base_line_count + document_line_count) *
+// min(base_line_count, document_line_count)) in the worst case. Needs at most
+// DIFF_SCRATCH_SIZE_PER_LINE bytes of `scratch` per line of either side; `scratch` is rewound
+// before returning.
 //
-// When the work limit runs out, `scratch` is too small, `hunks` is full or the job is cancelled,
-// every region not yet resolved is reported as one hunk that replaces all its base lines with all
-// its document lines (the last hunk is extended when `hunks` has no room for another), and the
-// function returns false: the hunks are still a correct description of the difference, only
-// coarser. `hunks` has room for at least one hunk; `control` may be null.
+// When the work limit runs out, `scratch` is too small, `hunks` is full, the job is cancelled or
+// the hashes are so far from evenly spread that grouping them would not stay linear, every region
+// not yet resolved is reported as one hunk that replaces all its base lines with all its document
+// lines (the last hunk is extended when `hunks` has no room for another), and the function returns
+// false: the hunks are still a correct description of the difference, only coarser. A cancelled
+// call may report regions it had resolved that way too, so that it returns at once. `hunks` has
+// room for at least one hunk; `control` may be null.
 bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uint64_t *document_hashes,
                 uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks, JobControl *control);
 
@@ -51,11 +63,13 @@ bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uin
 //
 // Hunks behind the change move with their lines. The document lines the change replaced count as
 // differing from now on: they, every hunk they touch and the base lines facing them become one hunk
-// whose document lines are [first_line, first_line + inserted_newline_count]. Hunks stay ascending
+// whose document lines are [first_line, first_line + inserted_newline_count] and the document lines
+// of those hunks. A hunk touches lines when no equal line lies between them. Hunks stay ascending
 // and separated by at least one equal line.
 //
-// O(log hunks), plus O(hunks) when the line count changes or a hunk is added. Returns false when
-// `hunks` is full; the caller then clears it and waits for the next diff_lines result.
+// O(log hunks), plus O(hunks) when the line count or the number of hunks changes. Returns false,
+// leaving the hunks as they were, when `hunks` is full or the line numbers exceed 64 bits; the
+// caller then clears it and waits for the next diff_lines result.
 bool diff_hunks_apply_change(Array<DiffHunk> *hunks, uint64_t first_line, uint64_t removed_newline_count,
                              uint64_t inserted_newline_count);
 
