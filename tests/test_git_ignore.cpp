@@ -1773,6 +1773,21 @@ static void test_million_identical_lines(IgnoreFixture *fixture) {
         CHECK(ignore.patterns.count == (is_full ? GIT_IGNORE_PATTERN_LIMIT : GIT_IGNORE_PATTERN_LIMIT - 1));
         CHECK(git_ignore_is_ignored(&ignore, string_literal("x"), false));
         CHECK(!git_ignore_is_ignored(&ignore, string_literal("y"), false));
+        if (!is_full) {
+            // A name of the size of the patterns takes one step for each of them, a longer one takes none.
+            constexpr uint32_t CALL_COUNT = 5;
+            uint64_t call_nanoseconds[2] = {};
+            for (uint32_t name_index = 0; name_index < 2; name_index += 1) {
+                String name = name_index == 0 ? string_literal("y") : string_literal("yy");
+                uint64_t start_time = time_now_nanoseconds();
+                for (uint32_t call = 0; call < CALL_COUNT; call += 1) CHECK(!git_ignore_is_ignored(&ignore, name, false));
+                call_nanoseconds[name_index] = (time_now_nanoseconds() - start_time) / CALL_COUNT;
+            }
+            CHECK(!ignore.is_truncated);
+            printf("git_ignore: one name against %llu patterns: %llu ns at one step each, %llu ns without a step\n",
+                   (unsigned long long)ignore.patterns.count, (unsigned long long)call_nanoseconds[0],
+                   (unsigned long long)call_nanoseconds[1]);
+        }
         uint64_t arena_used_size = ignore.arena.used_size;
         git_ignore_enter_directory(&ignore, String{});
         // One slot was left for the pattern of the .gitignore, or none.
@@ -2002,8 +2017,10 @@ static void test_work_limit(IgnoreFixture *fixture) {
     // Within the limit: the star gives way thirty times, and two thousand bytes are compared each time.
     CHECK(git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 2030, string_literal("b")), false));
     CHECK(!git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 2030, string_literal("c")), false));
+    CHECK(!ignore.is_truncated);
     // Beyond it: three thousand times two thousand bytes.
     CHECK(!git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 5000, string_literal("b")), false));
+    CHECK(ignore.is_truncated);
     git_ignore_enter_directory(&ignore, string_literal("x"));
     CHECK(git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 2030, string_literal("c")), false));
     CHECK(!git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 5000, string_literal("c")), false));
@@ -2016,6 +2033,199 @@ static void test_work_limit(IgnoreFixture *fixture) {
     // Generous: a step is a few instructions, so fifty times the 100 thousand steps still fit.
     CHECK(call_nanoseconds < 50ull * 1000 * 1000);
     git_ignore_destroy(&ignore);
+}
+
+struct PatternFileFaultCase {
+    uint64_t size_limit;
+    uint32_t fault_call_index;
+    uint32_t interrupt_count;
+    bool should_fail;
+    bool is_file_cut;
+    uint64_t cut_size;
+    bool is_loaded;
+};
+
+// A read() of a pattern file that is interrupted or returns less than was asked for is continued. A
+// file that cannot be read to its end holds no patterns, as in git: not those of the part that was
+// read either, whose last line may be cut.
+static void test_pattern_file_read_faults(IgnoreFixture *fixture) {
+    Arena *arena = &fixture->arena;
+    arena_rewind(arena, 0);
+    String work_tree_path = test_work_tree_create(fixture, string_literal("read-fault-work"));
+    String content = string_literal("one\ntwo\nthree\n");
+    String ignore_file_path = path_join(work_tree_path, string_literal(".gitignore"), arena);
+    const char *ignore_file_c_path = fixture_c_path(fixture, ignore_file_path);
+    const PatternFileFaultCase cases[] = {
+        {0, 0, 0, false, false, 0, true},
+        {1, 0, 0, false, false, 0, true},
+        {5, 0, 3, false, false, 0, true},
+        {5, 2, 1, false, false, 0, true},
+        {0, 0, 0, true, false, 0, false},
+        {5, 2, 0, true, false, 0, false},
+        {5, 2, 2, true, false, 0, false},
+        {0, 0, 0, false, true, 0, false},
+        {0, 0, 0, false, true, 6, false},
+        {5, 2, 0, false, true, 10, false},
+        {5, 2, 0, false, true, 12, false},
+        {5, 1, 0, false, true, 2, false},
+        {0, 0, 0, false, true, content.size - 1, false},
+    };
+    for (uint32_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index += 1) {
+        const PatternFileFaultCase *fault_case = &cases[case_index];
+        test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, content);
+        GitIgnore ignore = {};
+        git_ignore_create(&ignore, work_tree_path, String{}, String{}, false);
+        uint64_t arena_used_size = ignore.arena.used_size;
+        test_read_faults = {};
+        test_read_faults.size_limit = fault_case->size_limit;
+        test_read_faults.fault_call_index = fault_case->fault_call_index;
+        test_read_faults.interrupt_count = fault_case->interrupt_count;
+        test_read_faults.should_fail = fault_case->should_fail;
+        test_read_faults.cut_path = fault_case->is_file_cut ? ignore_file_c_path : nullptr;
+        test_read_faults.cut_size = fault_case->cut_size;
+        git_ignore_enter_directory(&ignore, String{});
+        bool is_fault_reached = test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
+        test_read_faults = {};
+        if (ignore.patterns.count != (fault_case->is_loaded ? 3u : 0u)) {
+            fprintf(stderr, "pattern file read fault case %u: %llu patterns\n", case_index, (unsigned long long)ignore.patterns.count);
+        }
+        CHECK(is_fault_reached && !ignore.is_truncated);
+        CHECK(ignore.patterns.count == (fault_case->is_loaded ? 3u : 0u));
+        CHECK(git_ignore_is_ignored(&ignore, string_literal("one"), false) == fault_case->is_loaded);
+        CHECK(git_ignore_is_ignored(&ignore, string_literal("three"), false) == fault_case->is_loaded);
+        CHECK(!git_ignore_is_ignored(&ignore, string_literal("tw"), false) && !git_ignore_is_ignored(&ignore, string_literal("th"), false));
+        if (!fault_case->is_loaded) CHECK(ignore.arena.used_size == arena_used_size);
+        git_ignore_leave_directory(&ignore);
+        CHECK(ignore.arena.used_size == arena_used_size);
+        git_ignore_destroy(&ignore);
+    }
+
+    // An open() that a signal interrupts is repeated, for each of the three kinds of pattern file.
+    String excludes_path = path_join(fixture->git.root_path, string_literal("read-fault-excludes"), arena);
+    String info_path = path_join(fixture->git.root_path, string_literal("read-fault-info"), arena);
+    git_fixture_write_file(&fixture->git, excludes_path, string_literal("global\n"));
+    git_fixture_write_file(&fixture->git, info_path, string_literal("info\n"));
+    test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, content);
+    GitIgnore ignore = {};
+    test_open_interrupt_count = 2;
+    git_ignore_create(&ignore, work_tree_path, info_path, excludes_path, false);
+    CHECK(test_open_interrupt_count == 0 && ignore.patterns.count == 2);
+    git_ignore_destroy(&ignore);
+    test_open_interrupt_count = 3;
+    git_ignore_create(&ignore, work_tree_path, info_path, excludes_path, false);
+    CHECK(test_open_interrupt_count == 0 && ignore.patterns.count == 2);
+    test_open_interrupt_count = 2;
+    git_ignore_enter_directory(&ignore, String{});
+    CHECK(test_open_interrupt_count == 0 && ignore.patterns.count == 5 && !ignore.is_truncated);
+    CHECK(git_ignore_is_ignored(&ignore, string_literal("global"), false) && git_ignore_is_ignored(&ignore, string_literal("info"), false));
+    CHECK(git_ignore_is_ignored(&ignore, string_literal("two"), false));
+    git_ignore_destroy(&ignore);
+}
+
+// However many patterns are in scope and whatever each costs, one call stops when
+// GIT_IGNORE_CALL_WORK_LIMIT steps are spent: the name is then not ignored and is_truncated is set.
+static void test_call_work_limit(IgnoreFixture *fixture) {
+    Arena *arena = &fixture->arena;
+    arena_rewind(arena, 0);
+    String work_tree_path = test_work_tree_create(fixture, string_literal("call-limit-work"));
+    String excludes_path = path_join(fixture->git.root_path, string_literal("call-limit-excludes"), arena);
+
+    // Patterns without wildcards that are as long as the name cost its size each. The pattern that
+    // is tried last is the name: the comparison with it is the last one the steps allow, or the
+    // first one they do not.
+    constexpr uint64_t NAME_SIZE = 1024;
+    constexpr uint64_t COMPARISON_LIMIT = GIT_IGNORE_CALL_WORK_LIMIT / NAME_SIZE;
+    String name = repeated_bytes(arena, 'n', NAME_SIZE, String{});
+    String other_line = repeated_bytes(arena, 'n', NAME_SIZE - 1, string_literal("x\n"));
+    for (uint32_t extra_count = 0; extra_count < 2; extra_count += 1) {
+        uint64_t other_count = COMPARISON_LIMIT - 1 + extra_count;
+        uint64_t excludes_other_count = other_count / 2;
+        StringBuilder excludes = string_builder_create((excludes_other_count + 1) * (NAME_SIZE + 1), arena);
+        string_builder_append(&excludes, name);
+        string_builder_append_byte(&excludes, '\n');
+        for (uint64_t line_index = 0; line_index < excludes_other_count; line_index += 1) string_builder_append(&excludes, other_line);
+        git_fixture_write_file(&fixture->git, excludes_path, string_builder_string(&excludes));
+        StringBuilder content = string_builder_create((other_count - excludes_other_count) * (NAME_SIZE + 1), arena);
+        for (uint64_t line_index = excludes_other_count; line_index < other_count; line_index += 1) {
+            string_builder_append(&content, other_line);
+        }
+        test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, string_builder_string(&content));
+        GitIgnore ignore = {};
+        git_ignore_create(&ignore, work_tree_path, String{}, excludes_path, false);
+        git_ignore_enter_directory(&ignore, String{});
+        CHECK(ignore.patterns.count == other_count + 1 && !ignore.is_truncated);
+        bool is_within_limit = extra_count == 0;
+        CHECK(git_ignore_is_ignored(&ignore, name, false) == is_within_limit);
+        CHECK(ignore.is_truncated == !is_within_limit);
+        // A name of another size costs no step.
+        ignore.is_truncated = false;
+        CHECK(!git_ignore_is_ignored(&ignore, string_slice(name, 0, NAME_SIZE - 1), false) && !ignore.is_truncated);
+        git_ignore_destroy(&ignore);
+    }
+    git_fixture_write_file(&fixture->git, excludes_path, String{});
+
+    // Matches that each stay below GIT_IGNORE_MATCH_WORK_LIMIT, sixty thousand steps for the long
+    // name, and that together would take two hundred million. The first line would ignore the name.
+    constexpr uint32_t PATTERN_COUNT = 4000;
+    StringBuilder content = string_builder_create(PATTERN_COUNT * 40, arena);
+    string_builder_append(&content, string_literal("*b\n"));
+    String pattern_line = repeated_bytes(arena, 'a', 30, string_literal("cb\n"));
+    for (uint32_t pattern_index = 0; pattern_index < PATTERN_COUNT; pattern_index += 1) {
+        string_builder_append_byte(&content, '*');
+        string_builder_append(&content, pattern_line);
+    }
+    test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, string_builder_string(&content));
+    GitIgnore ignore = {};
+    git_ignore_create(&ignore, work_tree_path, String{}, String{}, false);
+    git_ignore_enter_directory(&ignore, String{});
+    CHECK(ignore.patterns.count == PATTERN_COUNT + 1);
+    CHECK(git_ignore_is_ignored(&ignore, string_literal("ab"), false));
+    CHECK(git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 30, string_literal("b")), false));
+    CHECK(!ignore.is_truncated);
+    String long_name = repeated_bytes(arena, 'a', 2000, string_literal("b"));
+    CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
+    CHECK(ignore.is_truncated);
+    constexpr uint32_t CALL_COUNT = 5;
+    uint64_t start_time = time_now_nanoseconds();
+    for (uint32_t call = 0; call < CALL_COUNT; call += 1) CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
+    uint64_t call_nanoseconds = (time_now_nanoseconds() - start_time) / CALL_COUNT;
+    printf("git_ignore: a call given up at the work limit, with %u patterns that take 60000 steps each, takes %llu ns\n", PATTERN_COUNT,
+           (unsigned long long)call_nanoseconds);
+    // Generous, as in test_work_limit: without the limit of a call this is fifty times as much.
+    CHECK(call_nanoseconds < 2000ull * 1000 * 1000);
+    git_ignore_destroy(&ignore);
+
+    // A "**/" that finds no directory to span looks through the rest of the name for a '/', and
+    // those bytes are steps as well: each line costs a little more than the size of the name. The
+    // line that is tried last is the name: half the lines that the steps allow leave room for it,
+    // twice as many do not.
+    constexpr uint64_t SPANNED_NAME_SIZE = 4000;
+    String spanned_name = repeated_bytes(arena, 'b', SPANNED_NAME_SIZE - 1, string_literal("a"));
+    for (uint32_t case_index = 0; case_index < 2; case_index += 1) {
+        bool is_within_limit = case_index == 0;
+        uint64_t line_count = GIT_IGNORE_CALL_WORK_LIMIT / SPANNED_NAME_SIZE * (is_within_limit ? 1 : 4) / 2;
+        StringBuilder lines = string_builder_create(SPANNED_NAME_SIZE + 1 + line_count * 5, arena);
+        string_builder_append(&lines, spanned_name);
+        string_builder_append_byte(&lines, '\n');
+        for (uint64_t line_index = 0; line_index < line_count; line_index += 1) {
+            string_builder_append(&lines, string_literal("**/a\n"));
+        }
+        test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, string_builder_string(&lines));
+        GitIgnore spanned = {};
+        git_ignore_create(&spanned, work_tree_path, String{}, String{}, false);
+        git_ignore_enter_directory(&spanned, String{});
+        CHECK(spanned.patterns.count == line_count + 1 && !spanned.is_truncated);
+        CHECK(git_ignore_is_ignored(&spanned, spanned_name, false) == is_within_limit);
+        CHECK(spanned.is_truncated == !is_within_limit);
+        // A short name costs few steps a line, and in a directory below, "**/" has a '/' to stop at.
+        spanned.is_truncated = false;
+        CHECK(!git_ignore_is_ignored(&spanned, string_literal("ba"), false));
+        CHECK(git_ignore_is_ignored(&spanned, string_literal("a"), false));
+        git_ignore_enter_directory(&spanned, string_literal("below"));
+        CHECK(git_ignore_is_ignored(&spanned, string_literal("a"), false));
+        CHECK(!git_ignore_is_ignored(&spanned, string_literal("ba"), false) && !spanned.is_truncated);
+        git_ignore_destroy(&spanned);
+    }
 }
 
 // One line that is far too long, alone in its file or followed by an ordinary one.
@@ -2396,6 +2606,8 @@ int32_t main() {
     test_many_stars_against_long_run(&fixture);
     test_double_stars_against_deep_path(&fixture);
     test_work_limit(&fixture);
+    test_call_work_limit(&fixture);
+    test_pattern_file_read_faults(&fixture);
     test_one_huge_line(&fixture);
     test_bracket_nesting(&fixture);
     test_invalid_bytes(&fixture);

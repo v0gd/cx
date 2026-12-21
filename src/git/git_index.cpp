@@ -13,6 +13,7 @@
 
 constexpr uint64_t INDEX_HEADER_SIZE = 12;
 constexpr uint64_t INDEX_ENTRY_STATUS_SIZE = 40;
+constexpr uint64_t INDEX_ENTRY_MODE_OFFSET = 24;
 constexpr uint64_t INDEX_EXTENSION_HEADER_SIZE = 8;
 constexpr uint32_t INDEX_FLAG_ASSUMED_UNCHANGED = 0x8000;
 constexpr uint32_t INDEX_FLAG_EXTENDED = 0x4000;
@@ -143,13 +144,21 @@ static bool index_entry_layout_read(String content, uint64_t offset, uint32_t ve
 }
 
 // Whether `path` can name an entry below the work tree: no component is empty, "." or "..", except
-// that the path of a sparse directory entry ends in '/'.
-static bool index_path_is_valid(String path, bool is_directory) {
+// that the path of a sparse directory entry ends in '/'. The first `kept_size` bytes are taken from
+// a path that passed this check; of them only the last three are looked at.
+static bool index_path_is_valid(String path, uint64_t kept_size, bool is_directory) {
     if (path.size == 0) return false;
     bool has_trailing_separator = path.data[path.size - 1] == '/';
     if (has_trailing_separator != is_directory) return false;
     uint64_t end_offset = has_trailing_separator ? path.size - 1 : path.size;
-    uint64_t component_offset = 0;
+    // The component that the first new byte continues is valid already when three of its bytes
+    // are kept; otherwise it is checked from its start.
+    uint64_t component_offset = kept_size;
+    for (uint32_t step = 0; step < 3 && component_offset > 0 && path.data[component_offset - 1] != '/'; step += 1) {
+        component_offset -= 1;
+    }
+    // Nothing is new but the '/' at the end, which the path before had as well.
+    if (component_offset > end_offset) return true;
     for (;;) {
         const uint8_t *separator = (const uint8_t *)memchr(path.data + component_offset, '/', end_offset - component_offset);
         uint64_t component_end_offset = separator == nullptr ? end_offset : (uint64_t)(separator - path.data);
@@ -162,38 +171,74 @@ static bool index_path_is_valid(String path, bool is_directory) {
     }
 }
 
-// The number of path bytes, each path with the zero byte behind it, that the `entry_count` entries
-// from INDEX_HEADER_SIZE on need, and the offset behind the last entry. Corrupt when an entry
-// leaves `content`.
-static GitResult index_entries_measure(String content, uint32_t version, uint32_t object_id_size, uint32_t entry_count,
-                                       uint64_t *path_bytes_size, uint64_t *entries_end_offset) {
+// What index_entries_check finds out about the entries of a file.
+struct GitIndexEntriesSummary {
+    uint64_t path_bytes_size;    // the bytes that the paths need, each with the zero byte behind it
+    uint64_t end_offset;         // behind the last entry
+    bool has_directory_entry;    // a sparse directory entry is among them
+    // A path is not valid or an entry is out of order. The extensions are looked at before this is
+    // answered with Corrupt: a split index breaks these rules and is UnsupportedFormat.
+    bool has_invalid_entry;
+};
+
+// Walks the `entry_count` entries from INDEX_HEADER_SIZE on and checks the path of each and its
+// place in the order of GitIndex.entries. False when an entry leaves `content`. Every byte of
+// `content` is looked at a bounded number of times, however long the paths of version 4 become.
+static bool index_entries_check(String content, uint32_t version, uint32_t object_id_size, uint32_t entry_count,
+                                GitIndexEntriesSummary *summary) {
+    *summary = {};
+    // Version 4: the path of the entry before, of which the next one keeps the beginning. A path
+    // holds no more bytes than the entries up to its own store, so none is longer than the file.
+    Array<uint8_t> expanded_path = {};
+    if (version == 4) expanded_path = array_create<uint8_t>(content.size);
+    bool is_inside_content = true;
     uint64_t offset = INDEX_HEADER_SIZE;
+    String previous_path = {};
     uint64_t previous_path_size = 0;
-    uint64_t total_size = 0;
+    uint8_t previous_stage = 0;
     for (uint32_t entry_index = 0; entry_index < entry_count; entry_index += 1) {
         GitIndexEntryLayout layout;
         if (!index_entry_layout_read(content, offset, version, object_id_size, previous_path_size, &layout)) {
-            return GitResult::Corrupt;
+            is_inside_content = false;
+            break;
+        }
+        String stored_path = {content.data + layout.stored_path_offset, layout.stored_path_size};
+        bool is_directory = index_read_uint32(content.data + offset + INDEX_ENTRY_MODE_OFFSET) == GIT_MODE_DIRECTORY;
+        if (is_directory) summary->has_directory_entry = true;
+        if (!summary->has_invalid_entry) {
+            uint8_t stage = (uint8_t)((layout.flags >> INDEX_FLAG_STAGE_SHIFT) & INDEX_FLAG_STAGE_MASK);
+            // Both paths begin with the kept bytes, so the bytes behind those decide the order.
+            int32_t order = string_compare(string_slice(previous_path, layout.kept_path_size, previous_path.size), stored_path);
+            bool is_in_order = entry_index == 0 || order < 0 || (order == 0 && previous_stage != 0 && previous_stage < stage);
+            String path = stored_path;
+            if (version == 4) {
+                expanded_path.count = layout.kept_path_size;
+                uint8_t *stored = array_append(&expanded_path, stored_path.size);
+                ASSERT(stored != nullptr);
+                memcpy(stored, stored_path.data, stored_path.size);
+                path = {expanded_path.items, expanded_path.count};
+            }
+            summary->has_invalid_entry = !is_in_order || !index_path_is_valid(path, layout.kept_path_size, is_directory);
+            previous_path = path;
+            previous_stage = stage;
         }
         previous_path_size = layout.kept_path_size + layout.stored_path_size;
         // A path is shorter than the file and there are at most 2^32 entries: no overflow.
-        total_size += previous_path_size + 1;
+        summary->path_bytes_size += previous_path_size + 1;
         offset = layout.end_offset;
     }
-    *path_bytes_size = total_size;
-    *entries_end_offset = offset;
-    return GitResult::Ok;
+    array_destroy(&expanded_path);
+    summary->end_offset = offset;
+    return is_inside_content;
 }
 
-// Fills `entries` and `path_bytes`, which have the sizes index_entries_measure found. Corrupt when
-// a path is not valid, the entries are not in order, or there is a sparse directory entry although
-// the index is not marked as a sparse index.
-static GitResult index_entries_fill(String content, uint32_t version, uint32_t object_id_size, uint32_t entry_count,
-                                    bool is_sparse, GitIndexEntry *entries, uint8_t *path_bytes) {
+// Fills `entries` and `path_bytes`, which have the sizes index_entries_check found, from entries
+// that passed it.
+static void index_entries_fill(String content, uint32_t version, uint32_t object_id_size, uint32_t entry_count,
+                               GitIndexEntry *entries, uint8_t *path_bytes) {
     uint64_t offset = INDEX_HEADER_SIZE;
     uint64_t path_bytes_offset = 0;
     String previous_path = {};
-    uint8_t previous_stage = 0;
     for (uint32_t entry_index = 0; entry_index < entry_count; entry_index += 1) {
         GitIndexEntryLayout layout;
         bool is_read = index_entry_layout_read(content, offset, version, object_id_size, previous_path.size, &layout);
@@ -206,13 +251,12 @@ static GitResult index_entries_fill(String content, uint32_t version, uint32_t o
         entry->modified_nanoseconds = index_read_uint32(status + 12);
         entry->device = index_read_uint32(status + 16);
         entry->inode = index_read_uint32(status + 20);
-        entry->mode = index_read_uint32(status + 24);
+        entry->mode = index_read_uint32(status + INDEX_ENTRY_MODE_OFFSET);
         entry->user_id = index_read_uint32(status + 28);
         entry->group_id = index_read_uint32(status + 32);
         entry->size = index_read_uint32(status + 36);
         memcpy(entry->id.bytes, status + INDEX_ENTRY_STATUS_SIZE, object_id_size);
         bool is_directory = entry->mode == GIT_MODE_DIRECTORY;
-        if (is_directory && !is_sparse) return GitResult::Corrupt;
         entry->stage = (uint8_t)((layout.flags >> INDEX_FLAG_STAGE_SHIFT) & INDEX_FLAG_STAGE_MASK);
         entry->is_assumed_unchanged = (layout.flags & INDEX_FLAG_ASSUMED_UNCHANGED) != 0;
         entry->is_skipped_in_work_tree = is_directory || (layout.extended_flags & INDEX_EXTENDED_FLAG_SKIPPED_IN_WORK_TREE) != 0;
@@ -223,22 +267,9 @@ static GitResult index_entries_fill(String content, uint32_t version, uint32_t o
         memcpy(path + layout.kept_path_size, content.data + layout.stored_path_offset, layout.stored_path_size);
         entry->path = {path, layout.kept_path_size + layout.stored_path_size};
         path_bytes_offset += entry->path.size + 1;
-
-        if (!index_path_is_valid(entry->path, is_directory)) return GitResult::Corrupt;
-        if (entry_index > 0) {
-            int32_t order = string_compare(previous_path, entry->path);
-            if (order > 0) return GitResult::Corrupt;
-            if (order == 0 && (previous_stage == 0 || previous_stage >= entry->stage)) return GitResult::Corrupt;
-        }
         previous_path = entry->path;
-        previous_stage = entry->stage;
         offset = layout.end_offset;
     }
-    return GitResult::Ok;
-}
-
-static bool index_extension_name_equals(const uint8_t *name, const char *expected) {
-    return memcmp(name, expected, 4) == 0;
 }
 
 // Walks the extensions between `offset` and the end of `content`. Corrupt when one leaves
@@ -248,17 +279,17 @@ static GitResult index_extensions_check(String content, uint64_t offset, uint32_
     *is_sparse = false;
     while (offset < content.size) {
         if (content.size - offset < INDEX_EXTENSION_HEADER_SIZE) return GitResult::Corrupt;
-        const uint8_t *name = content.data + offset;
-        uint64_t size = index_read_uint32(name + 4);
+        String name = {content.data + offset, 4};
+        uint64_t size = index_read_uint32(content.data + offset + 4);
         offset += INDEX_EXTENSION_HEADER_SIZE;
         if (size > content.size - offset) return GitResult::Corrupt;
-        if (index_extension_name_equals(name, "link")) {
+        if (string_equals(name, string_literal("link"))) {
             if (size < object_id_size) return GitResult::Corrupt;
             // git writes a zero id for an index that was split once and is whole again.
             if (!index_bytes_are_zero(content.data + offset, object_id_size)) return GitResult::UnsupportedFormat;
-        } else if (index_extension_name_equals(name, "sdir")) {
+        } else if (string_equals(name, string_literal("sdir"))) {
             *is_sparse = true;
-        } else if (name[0] < 'A' || name[0] > 'Z') {
+        } else if (name.data[0] < 'A' || name.data[0] > 'Z') {
             return GitResult::UnsupportedFormat;
         }
         offset += size;
@@ -266,7 +297,7 @@ static GitResult index_extensions_check(String content, uint64_t offset, uint32_
     return GitResult::Ok;
 }
 
-// Parses `file`, a whole index file, into `index`. On failure the arena of `index` may be left created.
+// Parses `file`, a whole index file, into `index`, which is zero-filled and stays so unless the result is Ok.
 static GitResult index_parse(GitIndex *index, String file, uint32_t object_id_size) {
     if (file.size < INDEX_HEADER_SIZE + object_id_size) return GitResult::Corrupt;
     if (memcmp(file.data, "DIRC", 4) != 0) return GitResult::Corrupt;
@@ -282,16 +313,15 @@ static GitResult index_parse(GitIndex *index, String file, uint32_t object_id_si
     if (entry_count > (content.size - INDEX_HEADER_SIZE) / entry_size_minimum) return GitResult::Corrupt;
     if (entry_count > GIT_INDEX_ENTRY_LIMIT) return GitResult::LimitExceeded;
 
-    uint64_t path_bytes_size = 0;
-    uint64_t entries_end_offset = 0;
-    GitResult result = index_entries_measure(content, version, object_id_size, entry_count, &path_bytes_size,
-                                             &entries_end_offset);
-    if (result != GitResult::Ok) return result;
+    GitIndexEntriesSummary summary;
+    if (!index_entries_check(content, version, object_id_size, entry_count, &summary)) return GitResult::Corrupt;
     bool is_sparse = false;
-    result = index_extensions_check(content, entries_end_offset, object_id_size, &is_sparse);
+    GitResult result = index_extensions_check(content, summary.end_offset, object_id_size, &is_sparse);
     if (result != GitResult::Ok) return result;
+    if (summary.has_invalid_entry || (summary.has_directory_entry && !is_sparse)) return GitResult::Corrupt;
 
     uint64_t entries_size = (uint64_t)entry_count * sizeof(GitIndexEntry);
+    uint64_t path_bytes_size = summary.path_bytes_size;
     if (path_bytes_size > GIT_INDEX_ARENA_SIZE - entries_size) return GitResult::TooLarge;
     index->arena = arena_create(entries_size + path_bytes_size);
     index->entries = arena_allocate_array<GitIndexEntry>(&index->arena, entry_count);
@@ -299,7 +329,8 @@ static GitResult index_parse(GitIndex *index, String file, uint32_t object_id_si
     ASSERT(index->entries != nullptr && path_bytes != nullptr);
     index->entry_count = entry_count;
     index->version = version;
-    return index_entries_fill(content, version, object_id_size, entry_count, is_sparse, index->entries, path_bytes);
+    index_entries_fill(content, version, object_id_size, entry_count, index->entries, path_bytes);
+    return GitResult::Ok;
 }
 
 uint64_t git_index_file_fingerprint(uint64_t device, uint64_t inode, uint64_t size, int64_t modified_nanoseconds) {
@@ -339,31 +370,26 @@ GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_
         close(descriptor);
         return GitResult::TooLarge;
     }
-    // The file ends where the reservation ends, so that reading past its last byte faults in every build.
-    uint64_t reserved_size = memory_round_up_to_page(maximum<uint64_t>(file_size, 1));
-    uint8_t *reserved_memory = memory_reserve(reserved_size);
-    uint8_t *file_data = reserved_memory + (reserved_size - file_size);
-    uint64_t read_size = 0;
+    // The array is not appended to, which would write every byte once more than read() does: its
+    // storage ends where the reservation ends, so reading past the last byte faults in every build.
+    Array<uint8_t> file = array_create<uint8_t>(file_size);
     bool has_failed = false;
-    while (read_size < file_size) {
-        ssize_t size = read(descriptor, file_data + read_size, minimum(file_size - read_size, INDEX_CHUNK_SIZE));
+    while (file.count < file_size) {
+        ssize_t size = read(descriptor, file.items + file.count, minimum(file_size - file.count, INDEX_CHUNK_SIZE));
         if (size < 0 && errno == EINTR) continue;
         if (size < 0) has_failed = true;
         if (size <= 0) break;
-        read_size += (uint64_t)size;
+        file.count += (uint64_t)size;
     }
     close(descriptor);
 
     GitResult result = GitResult::SystemError;
     // A file that ends before the size fstat() gave was cut while it was read.
     if (!has_failed) {
-        result = read_size == file_size ? index_parse(index, String{file_data, file_size}, object_id_size) : GitResult::Corrupt;
+        result = file.count == file_size ? index_parse(index, String{file.items, file_size}, object_id_size) : GitResult::Corrupt;
     }
-    memory_release(reserved_memory, reserved_size);
-    if (result != GitResult::Ok) {
-        git_index_destroy(index);
-        return result;
-    }
+    array_destroy(&file);
+    if (result != GitResult::Ok) return result;
     // A time outside the 292 years around 1970 that fit becomes the nearest time that fits.
     int64_t modified_nanoseconds = 0;
     if (__builtin_mul_overflow((int64_t)status.st_mtimespec.tv_sec, (int64_t)1000000000, &modified_nanoseconds) ||
@@ -377,7 +403,7 @@ GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_
 }
 
 void git_index_destroy(GitIndex *index) {
-    if (index->arena.memory != nullptr) arena_destroy(&index->arena);
+    arena_destroy(&index->arena);
     *index = {};
 }
 

@@ -1,6 +1,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <cstdio>
 #include <fcntl.h>
+#include <libproc.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -249,6 +250,13 @@ static void check_entries(const GitIndex *index, const ExpectedEntry *expected, 
         }
     }
     CHECK(difference_count == 0);
+}
+
+// The most physical memory the process has had in use at one time.
+static uint64_t process_peak_memory_size() {
+    struct rusage_info_v4 info = {};
+    CHECK(proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&info) == 0);
+    return info.ri_lifetime_max_phys_footprint;
 }
 
 static bool index_is_zero_filled(const GitIndex *index) {
@@ -1465,6 +1473,98 @@ static void test_limits(IndexFixture *fixture, uint32_t object_id_size) {
     check_read_fails(path, object_id_size, GitResult::TooLarge);
     printf("version 4 index of %llu bytes whose paths expand to 2.4 GB: refused in %.2f ms\n", (unsigned long long)file.size,
            (double)(time_now_nanoseconds() - start_nanoseconds) / 1e6);
+
+    // Paths that expand to 1.4 GB, which is allowed, in a file whose last entry is not valid: the
+    // file is refused before memory for its entries is taken.
+    file = expanding_index_file_build(&fixture->arena, 1700, 1000, object_id_size);
+    uint8_t *invalid = arena_allocate(&fixture->arena, file.size, 1);
+    memcpy(invalid, file.data, file.size);
+    uint64_t last_entry_offset = file.size - object_id_size - (40 + object_id_size + 2 + 1 + 1000 + 1);
+    CHECK(bytes_read_uint32(invalid + last_entry_offset + 24) == GIT_MODE_FILE);
+    invalid[last_entry_offset + 26] = 0x40;
+    invalid[last_entry_offset + 27] = 0;
+    index_file_repair_checksum(invalid, file.size, object_id_size);
+    git_fixture_write_file(&fixture->git, path, String{invalid, file.size});
+    uint64_t peak_memory_size_before = process_peak_memory_size();
+    check_read_fails(path, object_id_size, GitResult::Corrupt);
+    CHECK(process_peak_memory_size() - peak_memory_size_before < (256ull << 20));
+    CHECK(unlink(c_path) == 0);
+}
+
+struct ReadFaultCase {
+    uint64_t size_limit;
+    uint32_t fault_call_index;
+    uint32_t interrupt_count;
+    bool should_fail;
+    bool is_file_cut;
+    uint64_t cut_size;
+    GitResult result;
+};
+
+// A read() that is interrupted or returns less than was asked for is continued, one that fails is
+// SystemError, and a file that ends before the size fstat() gave is Corrupt.
+static void test_reads_with_faults(IndexFixture *fixture, uint32_t object_id_size) {
+    arena_rewind(&fixture->arena, 0);
+    uint64_t random_state = 0x4ead + object_id_size;
+    ExpectedEntry *entries = nullptr;
+    uint32_t entry_count = 0;
+    expected_entries_generate(&random_state, 30, &fixture->arena, &entries, &entry_count);
+    String path = path_join(fixture->git.root_path, string_literal("fault-index"), &fixture->arena);
+    const char *c_path = git_fixture_c_path(&fixture->git, path, &fixture->arena);
+    for (uint32_t version = 2; version <= 4; version += 2) {
+        IndexFileOptions options = {};
+        options.version = version;
+        options.object_id_size = object_id_size;
+        String file = index_file_build(&fixture->arena, entries, entry_count, &options);
+        CHECK(file.size > 1000);
+        const ReadFaultCase cases[] = {
+            {0, 0, 0, false, false, 0, GitResult::Ok},
+            {1, 0, 0, false, false, 0, GitResult::Ok},
+            {4096, 0, 1, false, false, 0, GitResult::Ok},
+            {100, 3, 5, false, false, 0, GitResult::Ok},
+            {0, 0, 0, true, false, 0, GitResult::SystemError},
+            {100, 2, 0, true, false, 0, GitResult::SystemError},
+            {100, 2, 3, true, false, 0, GitResult::SystemError},
+            {file.size - 1, 1, 0, true, false, 0, GitResult::SystemError},
+            {0, 0, 0, false, true, 0, GitResult::Corrupt},
+            {0, 0, 0, false, true, file.size - 1, GitResult::Corrupt},
+            {100, 2, 0, false, true, 250, GitResult::Corrupt},
+            {100, 2, 0, false, true, 200, GitResult::Corrupt},
+            {100, 2, 0, false, true, 50, GitResult::Corrupt},
+            {file.size - 1, 1, 0, false, true, file.size - 1, GitResult::Corrupt},
+        };
+        for (uint32_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index += 1) {
+            const ReadFaultCase *fault_case = &cases[case_index];
+            git_fixture_write_file(&fixture->git, path, file);
+            GitIndex index;
+            memset(&index, 0x5a, sizeof(index));
+            test_read_faults = {};
+            test_read_faults.size_limit = fault_case->size_limit;
+            test_read_faults.fault_call_index = fault_case->fault_call_index;
+            test_read_faults.interrupt_count = fault_case->interrupt_count;
+            test_read_faults.should_fail = fault_case->should_fail;
+            test_read_faults.cut_path = fault_case->is_file_cut ? c_path : nullptr;
+            test_read_faults.cut_size = fault_case->cut_size;
+            GitResult result = git_index_read(&index, path, object_id_size);
+            bool is_fault_reached = test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
+            test_read_faults = {};
+            if (result != fault_case->result) fprintf(stderr, "read fault case %u: result %u\n", case_index, (uint32_t)result);
+            CHECK(result == fault_case->result && is_fault_reached);
+            if (result == GitResult::Ok) {
+                check_entries(&index, entries, entry_count, object_id_size);
+            } else {
+                CHECK(index_is_zero_filled(&index));
+            }
+            git_index_destroy(&index);
+        }
+        // An open() that a signal interrupts is repeated.
+        git_fixture_write_file(&fixture->git, path, file);
+        GitIndex index = {};
+        test_open_interrupt_count = 3;
+        CHECK(git_index_read(&index, path, object_id_size) == GitResult::Ok && test_open_interrupt_count == 0);
+        check_entries(&index, entries, entry_count, object_id_size);
+        git_index_destroy(&index);
+    }
     CHECK(unlink(c_path) == 0);
 }
 
@@ -1835,6 +1935,104 @@ static void measure_largest_index(IndexFixture *fixture) {
     arena_destroy(&file_arena);
 }
 
+// A file of exactly GIT_INDEX_FILE_SIZE_LIMIT bytes is read: one entry, then an extension that
+// takes the rest, which the file system keeps as a hole, and a checksum of zero bytes. Not run under
+// Guard Malloc.
+static void test_file_size_limit(IndexFixture *fixture) {
+    arena_rewind(&fixture->arena, 0);
+    if (memory_is_guarded()) return;
+    String path = path_join(fixture->git.root_path, string_literal("size-limit-index"), &fixture->arena);
+    const char *c_path = git_fixture_c_path(&fixture->git, path, &fixture->arena);
+    ExpectedEntry entry = expected_entry_create("only", 0, GIT_MODE_FILE);
+    IndexFileOptions options = {};
+    options.version = 2;
+    options.object_id_size = GIT_SHA1_SIZE;
+    String entries_file = index_file_build(&fixture->arena, &entry, 1, &options);
+    uint64_t entries_end_offset = entries_file.size - GIT_SHA1_SIZE;
+    for (uint32_t extra_size = 0; extra_size < 2; extra_size += 1) {
+        uint64_t file_size = GIT_INDEX_FILE_SIZE_LIMIT + extra_size;
+        StringBuilder head = string_builder_create(entries_end_offset + 8, &fixture->arena);
+        string_builder_append(&head, string_slice(entries_file, 0, entries_end_offset));
+        string_builder_append(&head, string_literal("ZZZZ"));
+        bytes_append_uint32(&head, (uint32_t)(file_size - entries_end_offset - 8 - GIT_SHA1_SIZE));
+        git_fixture_write_file(&fixture->git, path, string_builder_string(&head));
+        CHECK(truncate(c_path, (off_t)file_size) == 0);
+        if (extra_size == 1) {
+            check_read_fails(path, GIT_SHA1_SIZE, GitResult::TooLarge);
+            continue;
+        }
+        GitIndex index = {};
+        uint64_t start_nanoseconds = time_now_nanoseconds();
+        CHECK(git_index_read(&index, path, GIT_SHA1_SIZE) == GitResult::Ok);
+        printf("git_index_read, a file of %llu bytes with one entry: %.0f ms\n", (unsigned long long)file_size,
+               (double)(time_now_nanoseconds() - start_nanoseconds) / 1e6);
+        check_entries(&index, &entry, 1, GIT_SHA1_SIZE);
+        git_index_destroy(&index);
+    }
+    CHECK(unlink(c_path) == 0);
+}
+
+// Entries and paths of exactly GIT_INDEX_ARENA_SIZE bytes are read, and one byte more is refused:
+// paths of version 4 that each keep the whole path before them and add one byte, the last one as
+// many as are still missing. Not run under Guard Malloc.
+static void test_arena_size_limit(IndexFixture *fixture) {
+    arena_rewind(&fixture->arena, 0);
+    if (memory_is_guarded()) return;
+    String path = path_join(fixture->git.root_path, string_literal("arena-limit-index"), &fixture->arena);
+    const char *c_path = git_fixture_c_path(&fixture->git, path, &fixture->arena);
+    constexpr uint64_t ENTRY_COUNT = 2048;
+    constexpr uint64_t FIXED_SIZE =
+        ENTRY_COUNT * (sizeof(GitIndexEntry) + 1) + (ENTRY_COUNT - 2) * (ENTRY_COUNT - 1) / 2 + ENTRY_COUNT - 2;
+    constexpr uint64_t FIRST_PATH_SIZE = (GIT_INDEX_ARENA_SIZE - FIXED_SIZE - 1) / ENTRY_COUNT;
+    constexpr uint64_t LAST_ADDED_SIZE = GIT_INDEX_ARENA_SIZE - FIXED_SIZE - ENTRY_COUNT * FIRST_PATH_SIZE;
+    for (uint32_t extra_size = 0; extra_size < 2; extra_size += 1) {
+        uint64_t last_path_size = FIRST_PATH_SIZE + ENTRY_COUNT - 2 + LAST_ADDED_SIZE + extra_size;
+        StringBuilder file = string_builder_create(64 + ENTRY_COUNT * 64 + last_path_size, &fixture->arena);
+        string_builder_append(&file, string_literal("DIRC"));
+        bytes_append_uint32(&file, 4);
+        bytes_append_uint32(&file, (uint32_t)ENTRY_COUNT);
+        for (uint64_t entry_index = 0; entry_index < ENTRY_COUNT; entry_index += 1) {
+            for (uint32_t field_index = 0; field_index < 10; field_index += 1) {
+                bytes_append_uint32(&file, field_index == 6 ? GIT_MODE_FILE : 0);
+            }
+            for (uint32_t byte_index = 0; byte_index < GIT_SHA1_SIZE; byte_index += 1) {
+                string_builder_append_byte(&file, 0x11);
+            }
+            string_builder_append_byte(&file, 0x0f);
+            string_builder_append_byte(&file, 0xff);
+            string_builder_append_byte(&file, 0);
+            bool is_last = entry_index == ENTRY_COUNT - 1;
+            uint64_t added_size = entry_index == 0 ? FIRST_PATH_SIZE : is_last ? LAST_ADDED_SIZE + extra_size : 1;
+            for (uint64_t offset = 0; offset < added_size; offset += 1) {
+                string_builder_append_byte(&file, is_last ? 'b' : 'a');
+            }
+            string_builder_append_byte(&file, 0);
+        }
+        uint8_t checksum[GIT_SHA256_SIZE] = {};
+        index_file_checksum(file.data, file.size, GIT_SHA1_SIZE, checksum);
+        string_builder_append(&file, String{checksum, GIT_SHA1_SIZE});
+        ASSERT(!file.is_truncated);
+        git_fixture_write_file(&fixture->git, path, string_builder_string(&file));
+        if (extra_size == 1) {
+            check_read_fails(path, GIT_SHA1_SIZE, GitResult::TooLarge);
+            continue;
+        }
+        GitIndex index = {};
+        CHECK(git_index_read(&index, path, GIT_SHA1_SIZE) == GitResult::Ok);
+        CHECK(index.entry_count == ENTRY_COUNT && index.arena.used_size == GIT_INDEX_ARENA_SIZE);
+        if (index.entry_count == ENTRY_COUNT) {
+            String last_path = index.entries[ENTRY_COUNT - 1].path;
+            CHECK(index.entries[0].path.size == FIRST_PATH_SIZE && last_path.size == last_path_size);
+            CHECK(last_path.data[0] == 'a' && last_path.data[last_path_size - LAST_ADDED_SIZE - 1] == 'a');
+            CHECK(last_path.data[last_path_size - LAST_ADDED_SIZE] == 'b' && last_path.data[last_path_size - 1] == 'b');
+            CHECK(last_path.data[last_path_size] == 0);
+            CHECK(git_index_find(&index, last_path, 0) == ENTRY_COUNT - 1);
+        }
+        git_index_destroy(&index);
+    }
+    CHECK(unlink(c_path) == 0);
+}
+
 struct ObjectFormat {
     String init_options;
     uint32_t object_id_size;
@@ -1858,10 +2056,13 @@ int32_t main() {
         test_entry_rules(&fixture, format->object_id_size);
         test_file_faults(&fixture, format->object_id_size);
         test_limits(&fixture, format->object_id_size);
+        test_reads_with_faults(&fixture, format->object_id_size);
         test_damaged_files(&fixture, format->init_options, format->object_id_size);
         test_many_entries(&fixture, format->init_options, format->object_id_size);
     }
     measure_largest_index(&fixture);
+    test_file_size_limit(&fixture);
+    test_arena_size_limit(&fixture);
     index_fixture_destroy(&fixture);
     return test_finish("git_index");
 }

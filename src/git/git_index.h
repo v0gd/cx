@@ -65,19 +65,27 @@ struct GitIndex {
 // offset that leaves the file; a path that GitIndexEntry.path excludes, holds a zero byte or
 // disagrees with the size stored for it; entries that are not in the order of GitIndex.entries;
 // a path that ends in "/" without the mode GIT_MODE_DIRECTORY, or that mode without such a path
-// or without the "sdir" extension that marks a sparse index.
+// or without the "sdir" extension that marks a sparse index; a file that ends before the size
+// fstat() gave for it.
 // LimitExceeded beyond GIT_INDEX_ENTRY_LIMIT entries. TooLarge when the file is larger than
 // GIT_INDEX_FILE_SIZE_LIMIT, or its entries and paths need more than GIT_INDEX_ARENA_SIZE (paths of
 // version 4 can expand to far more than the file holds). NotFound when the file does not exist,
-// which is the state of a repository before its first `git add`. SystemError when it cannot be
-// read or is not a regular file.
+// which is the state of a repository before its first `git add`, and for a path that cannot name a
+// file: empty, of PATH_MAX bytes or more, with a zero byte, or through something that is not a
+// directory. SystemError when it cannot be read or is not a regular file.
 //
-// Cost: O(file size), for a job. The bytes are read, hashed and parsed twice (once to size the arena,
-// once to fill it), and each path is compared with its predecessor. Measured on an M3 Max: 12 ms for
-// 100 thousand entries (a file of 12 MB; 10 ms in version 4, 7 MB) and 0.5 s for 4 million entries
-// (540 MB; 290 MB in version 4), a third of it for the checksum. Memory: the file while the function
-// runs, and afterwards sizeof(GitIndexEntry) plus the path and one byte per entry: 15 MB for 100
-// thousand entries with paths of 56 bytes, 660 MB for 4 million.
+// All of this is decided before memory for the entries is taken: a file that is refused costs time
+// in proportion to its size and the temporary memory for its bytes and, in version 4, for the longest
+// of its paths, whatever counts and sizes it states.
+//
+// Cost: O(file size), in version 4 plus the size of the expanded paths; for a job. The bytes are read
+// and hashed once and parsed twice (once to check them and to size the arena, once to fill it), and
+// each path is compared with its predecessor. Measured on an M3 Max: 11 ms for 100 thousand entries
+// (a file of 12 MB; 9 ms in version 4, 7 MB) and 0.5 s for 4 million entries (540 MB; 290 MB in
+// version 4), nearly half of it for the checksum (a third in version 4); 50 ms to refuse a file of
+// 270 MB that states 4 million entries without paths. Memory: the file while the function runs, and
+// afterwards sizeof(GitIndexEntry) plus the path and one byte per entry: 15 MB for 100 thousand
+// entries with paths of 56 bytes, 660 MB for 4 million.
 GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_size);
 void git_index_destroy(GitIndex *index);
 

@@ -9,13 +9,19 @@
 // directories, a "/" elsewhere anchors it to the directory of its file, and "**" spans directories.
 // Nothing below an ignored directory can be re-included.
 //
-// Cost: matching one name against one pattern takes at most GIT_IGNORE_MATCH_WORK_LIMIT steps, with
-// or without "**"; a match that would need more counts as no match. A step looks at one byte of the
-// pattern or of the path, and a match goes back only to the last "*" of a path component and to the
+// Cost: a step looks at one byte of a pattern or of the path. Matching one name against one pattern
+// takes at most GIT_IGNORE_MATCH_WORK_LIMIT steps, with or without "**"; a match that would need
+// more counts as no match. A match goes back only to the last "*" of a path component and to the
 // last "**": "a*a*a*b" against a run of "a" and "**/a/**/a/**/b" against a deep path cost one pass.
-// git_ignore_is_ignored tries every pattern in scope, last to first: O(patterns.count) matches per
-// call. git_ignore_is_path_ignored also reads the .gitignore of every parent directory. Both are for
-// jobs, not for the main loop thread.
+// git_ignore_is_ignored looks at every pattern in scope, last to first, and rules most of them out
+// by their size or by their first or last byte, in constant time each. On the others one call spends
+// at most GIT_IGNORE_CALL_WORK_LIMIT steps, whatever the pattern files hold: the steps of each match,
+// and the size of each pattern without wildcards that is as long as the text it is compared with. A
+// name that is not decided by then counts as not ignored. Either limit sets is_truncated. Measured
+// on an M3 Max: 180 to 5700 ns for a name against 200 patterns; for hostile pattern files 4 to 14 ms
+// until a call has spent its steps, and 1 to 6 ms to look at a million patterns that take one step
+// or none. git_ignore_is_path_ignored asks once per component of the path and reads the .gitignore
+// of every parent directory. Both are for jobs, not for the main loop thread.
 //
 // Where git itself departs from gitignore(5), git is followed, because the list of untracked files
 // must be the one `git status` shows: with `is_case_insensitive` an uppercase letter that is escaped
@@ -28,6 +34,7 @@ constexpr uint32_t GIT_IGNORE_PATTERN_LIMIT = 1u << 20;
 constexpr uint64_t GIT_IGNORE_FILE_SIZE_LIMIT = 4ull << 20;
 constexpr uint32_t GIT_IGNORE_PATTERN_SIZE_LIMIT = 4096;
 constexpr uint32_t GIT_IGNORE_MATCH_WORK_LIMIT = 100000;
+constexpr uint32_t GIT_IGNORE_CALL_WORK_LIMIT = 4u << 20;
 constexpr uint64_t GIT_IGNORE_ARENA_SIZE = 256ull << 20;
 
 struct GitIgnorePattern {
@@ -46,8 +53,8 @@ struct GitIgnore {
     String work_tree_path;
     bool is_case_insensitive;
     // A pattern file was larger than GIT_IGNORE_FILE_SIZE_LIMIT, a pattern line longer than
-    // GIT_IGNORE_PATTERN_SIZE_LIMIT, or another limit of this header was reached: some patterns are
-    // not applied. Once set it stays set.
+    // GIT_IGNORE_PATTERN_SIZE_LIMIT, or another limit of this header was reached: some patterns were
+    // not applied, to every name or to the one that was asked about. Once set it stays set.
     bool is_truncated;
     // In order of increasing precedence. A pattern that can match nothing (empty, ending in a lone
     // "\", with a bracket expression that has no end or names an unknown class) is not kept.
@@ -65,9 +72,10 @@ struct GitIgnore {
 
 // Loads the global excludes file and the repository's info/exclude; either path may be empty or
 // name a file that does not exist. With `is_case_insensitive` (GitRepository.is_case_insensitive)
-// patterns and names are compared ignoring ASCII case. A pattern file that cannot be opened or is
-// not a regular file holds no patterns. No .gitignore is read when `work_tree_path` is empty, nor
-// when open() cannot take it (PATH_MAX bytes or more, or a zero byte), which sets is_truncated.
+// patterns and names are compared ignoring ASCII case. A pattern file that cannot be opened, cannot
+// be read to the end it had when it was opened, or is not a regular file holds no patterns. No
+// .gitignore is read when `work_tree_path` is empty, nor when open() cannot take it (PATH_MAX bytes
+// or more, or a zero byte), which sets is_truncated.
 void git_ignore_create(GitIgnore *ignore, String work_tree_path, String info_exclude_path, String global_excludes_path,
                        bool is_case_insensitive);
 void git_ignore_destroy(GitIgnore *ignore);
@@ -96,7 +104,7 @@ void git_ignore_leave_directory(GitIgnore *ignore);
 // symbolic link, whatever it points to. The caller does not enter ignored directories, which is
 // what makes everything below them ignored. Before the work tree is entered, `name` is taken as an
 // entry of the work tree and only the patterns git_ignore_create loaded apply. False for an empty name.
-bool git_ignore_is_ignored(const GitIgnore *ignore, String name, bool is_directory);
+bool git_ignore_is_ignored(GitIgnore *ignore, String name, bool is_directory);
 
 // For a single question outside a walk (depth 0): enters every parent directory of `path` from the
 // work tree down, asks, and leaves them again. True as well when a parent is ignored; the

@@ -1,7 +1,11 @@
 #pragma once
 
+#include <cerrno>
+#include <cstdarg>
 #include <cstdio>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "base/string.h"
@@ -116,6 +120,60 @@ inline int32_t git_fixture_run(GitFixture *fixture, String directory_path, Strin
     int32_t status = test_command_run(string_builder_string(&command), arena, output_capacity, output);
     arena_rewind(&fixture->arena, used_size_before);
     return status;
+}
+
+// What no file does on request: a read() that is interrupted, fails, returns less than was asked
+// for, or finds the file shorter than fstat() said. The read() below takes the place of the system's
+// for everything linked into the test executable, because a definition in the executable is found
+// before the one in a system library; it is not inline, or it would be left out of an executable
+// that does not call it itself. While test_read_faults is zero-filled it changes nothing.
+struct TestReadFaults {
+    uint64_t size_limit;          // every call reads at most this many bytes; 0 for no limit
+    uint32_t call_count;          // calls since the struct was set
+    uint32_t fault_call_index;    // the call that the faults below hit, in this order
+    uint32_t interrupt_count;     // it fails this many times with EINTR
+    bool should_fail;             // then it fails with EIO
+    const char *cut_path;   // or this file is cut to cut_size before it reads; null for none
+    uint64_t cut_size;
+};
+
+inline TestReadFaults test_read_faults;
+
+extern "C" ssize_t read(int descriptor, void *buffer, size_t size) {
+    TestReadFaults *faults = &test_read_faults;
+    if (faults->call_count == faults->fault_call_index) {
+        if (faults->interrupt_count > 0) {
+            faults->interrupt_count -= 1;
+            errno = EINTR;
+            return -1;
+        }
+        if (faults->should_fail) {
+            errno = EIO;
+            return -1;
+        }
+        if (faults->cut_path != nullptr) CHECK(truncate(faults->cut_path, (off_t)faults->cut_size) == 0);
+    }
+    faults->call_count += 1;
+    if (faults->size_limit != 0 && size > faults->size_limit) size = (size_t)faults->size_limit;
+    struct iovec part = {buffer, size};
+    return readv(descriptor, &part, 1);
+}
+
+// The next calls of open() from the test executable fail this many times with EINTR; the open()
+// below takes the place of the system's in the same way.
+inline uint32_t test_open_interrupt_count;
+
+extern "C" int open(const char *path, int flags, ...) {
+    if (test_open_interrupt_count > 0) {
+        test_open_interrupt_count -= 1;
+        errno = EINTR;
+        return -1;
+    }
+    va_list arguments;
+    va_start(arguments, flags);
+    int mode = (flags & O_CREAT) != 0 ? va_arg(arguments, int) : 0;
+    va_end(arguments);
+    return openat(AT_FDCWD, path, flags, mode);
 }
 
 // Prints bytes so that a failure report shows every one of them: anything outside printable ASCII as \xNN.
