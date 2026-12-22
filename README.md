@@ -1,0 +1,156 @@
+# cx
+
+A native macOS text editor for source code: C++20 core, a thin Objective-C++ platform layer, Metal
+rendering, and nothing but what the macOS SDK provides. It is built for huge files, a live diff
+against a git base while you edit, and for never damaging a file.
+
+- **Huge files.** Only the rows of the viewport are laid out and drawn. A large file is mapped, not
+  read; nothing proportional to file size, line length or repository size runs on the main loop.
+- **Diff while editing.** Lines that differ from a git base have a colored background, the changed
+  bytes of a modified line are emphasized, and lines that only the base has are shown between the
+  document's rows as read-only ghost rows. The base is `HEAD`, the tip of a branch or tag, or the
+  merge base with one.
+- **Projects.** Several directories open in one window, each with its own tabs, a Files tree and a
+  Changes tree (the files that differ from the base).
+- **Highlighting** for C and C++, Python, Bash, Go, JavaScript and TypeScript: hand-written lexers,
+  one line at a time, with bounded work for any input.
+- **Text.** Documents are bytes shown as UTF-8; whatever cannot be drawn is shown as an escape and
+  saved unchanged. Grapheme clusters, wide characters, input methods, several carets, soft line wrap.
+- **One monospace font** for the editor and the whole UI; themes set colors, token styles and size.
+
+## Build and run
+
+Requires a Mac with Apple silicon, macOS 14 or newer, the Command Line Tools, CMake and Ninja
+(`brew install cmake ninja`).
+
+```sh
+cmake -S . -B build -G Ninja && cmake --build build
+build/cx.app/Contents/MacOS/cx <directory or file>...
+```
+
+A directory opens as a project, a file as a tab. Started without arguments, cx restores the
+projects and tabs of the last run. `build/cx.app` is an ordinary application bundle.
+
+Tests (every test runs twice: plain, and under Guard Malloc with each arena allocation as its own
+block):
+
+```sh
+cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=undefined
+cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failure
+```
+
+`CLAUDE.md` describes the source layout, the rules the code follows and its vocabulary.
+
+## Keys
+
+| | |
+|---|---|
+| **Files and tabs** | |
+| Command+O, Shift+Command+O | open a file; add a project (a directory) |
+| Command+N, Command+S, Shift+Command+S, Command+W | new document, save, save as, close tab |
+| Command+P | quick open: a file of the project by a part of its path; `name:12` or `name:12:5` goes to a place, `:12` to a line of the active tab |
+| Control+Tab, Control+Shift+Tab (or Shift+Command+] and [) | next and previous tab |
+| Command+1 … Command+9 | select a project |
+| Command+B, Shift+Command+E, Shift+Command+K | toggle the side panel; show the Files tree; show the Changes tree |
+| **Diff** | |
+| Shift+Command+B | choose the base: `HEAD`, a branch or a tag; Tab switches between its tip and the merge base |
+| F7, Shift+F7 | next and previous hunk |
+| Option+Command+G | toggle ghost rows |
+| **Find** | |
+| Command+F, Option+Command+F | find; find and replace |
+| Command+G, Shift+Command+G | next and previous match |
+| Control+G | go to line (`line` or `line:column`) |
+| **Moving** (with Shift: extending the selection) | |
+| arrows, Option+Left/Right | by cluster and row; by word |
+| Command+Left/Right, Home, End | to the start and end of the row |
+| Control+A, Control+E | to the start and end of the line |
+| Command+Up/Down, Command+Home/End | to the start and end of the document |
+| PageUp, PageDown | by page |
+| **Selecting** | |
+| Command+A, Command+L, Command+D | all, lines, word |
+| Option+Command+Up/Down | add a caret above or below |
+| Escape | keep only the main selection |
+| **Editing** | |
+| Backspace, Delete, Option+Backspace, Option+Delete | delete a cluster or a word |
+| Command+Backspace, Command+Delete or Control+K | delete to the start of the row; to the end of the line |
+| Tab, Shift+Tab (or Command+] and [) | indent, outdent |
+| Command+/ | toggle line comment |
+| Option+Up/Down, Shift+Command+D | move lines; duplicate lines |
+| Command+Z, Shift+Command+Z | undo, redo |
+| Command+X, Command+C, Command+V | cut, copy, paste |
+| **View** | |
+| Option+Z | toggle soft line wrap |
+| Command+=, Command+-, Command+0 | font size up, down, back to the theme's |
+| Command+, | open the settings file |
+
+The key bindings are fixed.
+
+## Settings
+
+`~/.config/cx/settings`, one `key = value` per line. Command+, opens it, and creates it with every
+key, its default and a comment when it does not exist. The file is read again whenever it changes.
+
+| Key | Meaning |
+|---|---|
+| `theme` | `dark`, `light`, or `<name>` for `~/.config/cx/themes/<name>.theme` |
+| `font_family` | empty for the system's monospaced font |
+| `font_size` | points; `0` for the size of the theme |
+| `row_height` | multiple of the font's natural line height |
+| `tab_width` | cells between tab stops |
+| `indent_width`, `indent_with_spaces` | what Tab inserts |
+| `detect_indentation` | a document that is already indented keeps its own style |
+| `wrap_lines` | soft line wrap at the edge of the viewport |
+| `show_line_numbers`, `show_ghost_rows`, `blink_caret` | |
+| `restore_session` | started without arguments, reopen the projects and tabs of the last run |
+
+## Themes
+
+A theme file has the same `key = value` format. A color is `#RRGGBB` or `#RRGGBBAA`; a token key
+takes a color and any of `bold` and `italic`; `inherits` names the built-in theme (`dark` or
+`light`) that supplies every key the file leaves out.
+
+```
+inherits = dark
+font_size = 13
+editor_background = #1E1F22
+diff_added_background = #1F3A2A
+token_keyword = #CF8E6D bold
+```
+
+The keys are the colors of `ThemeColor` in `src/app/theme.h` in lower case with underscores, and
+`token_<kind>` for each kind of token. A line that cannot be used is reported and skipped, so a
+theme with mistakes is still a complete theme.
+
+## The diff
+
+cx reads `.git` itself, read-only: it never runs git, never writes into a repository and takes no
+lock. It follows the repository through directory watches and a periodic check, so a commit, a
+checkout or a fetch made elsewhere shows up by itself.
+
+- The status line shows the branch, the base and the counts of the active tab:
+  `main | base: HEAD | +5 ~4 -4`.
+- The gutter and the scrollbar mark hunks: added, modified, removed.
+- A project inside a repository compares against `HEAD` until a base is chosen; the choice is kept
+  per project across runs.
+- Repositories it cannot read (the reftable format, for example) are refused with a message in the
+  status line instead of a wrong diff. Renames are shown as a removed and an added file.
+
+## Your files
+
+- A save writes a temporary file beside the target, checks what was written and then replaces the
+  target in one step; mode, owner and extended attributes are kept. A file that cannot be replaced
+  that way is rewritten in place with a recovery file that the next start offers if the rewrite did
+  not finish.
+- A file that changes on disk is loaded again when its document has no unsaved changes. A document
+  with unsaved changes is kept, and saving it then asks: overwrite, reload or cancel.
+- Closing a tab or quitting with unsaved documents asks first.
+- A large file is edited through a private copy in `~/Library/Caches/cx`, so another program that
+  rewrites the file cannot change the text under the editor.
+- Session state is in `~/Library/Application Support/cx`.
+
+## Limits
+
+- No right-to-left reordering and no ligatures.
+- Up to 16 projects and 256 open documents.
+- A paste or copy of more than 8 MB is refused with a message.
+- The press-and-hold accent menu of macOS is off (a held key repeats).
