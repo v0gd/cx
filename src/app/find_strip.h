@@ -318,5 +318,12 @@ bool find_strip_is_main_selection_match(const App *app, uint32_t tab_index);
 void find_strip_close(App *app);
 void find_strip_replace(App *app);
 void find_strip_replace_all(App *app);
+// The document whose replace all is under way (it searches, holds the input, puts its edits in or
+// takes them back); INVALID_INDEX while none is. A closing waits for it (app/closing.h).
+uint32_t find_strip_replace_all_document(const App *app);
+// Writes the message of the replace all that is under way to the status line anew, behind what
+// the closing that waits for it does then (closing_append_waiting_text): for a closing that
+// begins or ends to wait. Does nothing while no replace all is under way.
+void find_strip_report_replace_all(App *app);
 // The text between ">" and "x", in `buffer`.
 String find_strip_count_text(const App *app, uint8_t *buffer, uint64_t buffer_capacity);

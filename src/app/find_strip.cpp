@@ -934,8 +934,12 @@ void find_strip_replace_all(App *app) {
     strip->replace_document_generation = target.entry->generation;
     strip->has_replace_document_job = true;
     job_start(app, job_index, JOB_LANE_NONE);
-    find_strip_report(app, MessageKind::Information,
-                      string_literal("replace all is searching; Escape in the find strip cancels it"));
+    find_strip_report_replace_all(app);
+}
+
+uint32_t find_strip_replace_all_document(const App *app) {
+    const FindStrip *strip = &app->find_strip;
+    return strip->replace_state != FindStripReplaceState::Idle ? strip->replace_document_index : INVALID_INDEX;
 }
 
 void find_strip_execute_job(Job *job) {
@@ -993,6 +997,8 @@ static void find_strip_end_replace_all(App *app) {
     strip->replace_applied_edit_count = 0;
     strip->replace_held_frame_count = 0;
     app->is_draw_needed = true;
+    // A closing that waited for this goes on in the next frame.
+    if (app->closing.kind != ClosingKind::None) app_request_frame(app);
     const StatusLine *line = &app->status_line;
     if (app->waiting_events.count > 0 && line->message_size > 0 && line->message_kind != MessageKind::Information &&
         !app->is_closing) {
@@ -1113,19 +1119,32 @@ void find_strip_handle_job(App *app, uint32_t job_index) {
     strip->progress_drawn_nanoseconds = app_time_nanoseconds(app);
 }
 
-static void find_strip_report_replace_progress(App *app, String verb) {
+void find_strip_report_replace_all(App *app) {
+    const FindStrip *strip = &app->find_strip;
+    if (strip->replace_state == FindStripReplaceState::Idle) return;
+    StringBuilder message = status_line_begin_message(app, MessageKind::Information);
+    closing_append_waiting_text(app, &message);
+    if (strip->replace_state == FindStripReplaceState::Searching) {
+        string_builder_append(&message, string_literal("replace all is searching; Escape in the find strip cancels it"));
+    } else {
+        string_builder_append(&message, strip->replace_state == FindStripReplaceState::Applying
+                                            ? string_literal("replacing ")
+                                            : string_literal("taking back the edits of "));
+        find_strip_append_match_count(&message, strip->replace_match_count);
+        string_builder_append(&message, string_literal(": "));
+        string_builder_append_uint64(&message, find_strip_replace_percent(app));
+        string_builder_append(&message, string_literal("%"));
+    }
+    status_line_end_message(app, &message);
+    app->is_draw_needed = true;
+}
+
+static void find_strip_report_replace_progress(App *app) {
     FindStrip *strip = &app->find_strip;
     uint64_t now = app_time_nanoseconds(app);
     if (now < strip->progress_drawn_nanoseconds + FIND_STRIP_PROGRESS_INTERVAL_NANOSECONDS) return;
     strip->progress_drawn_nanoseconds = now;
-    StringBuilder message = status_line_begin_message(app, MessageKind::Information);
-    string_builder_append(&message, verb);
-    find_strip_append_match_count(&message, strip->replace_match_count);
-    string_builder_append(&message, string_literal(": "));
-    string_builder_append_uint64(&message, find_strip_replace_percent(app));
-    string_builder_append(&message, string_literal("%"));
-    status_line_end_message(app, &message);
-    app->is_draw_needed = true;
+    find_strip_report_replace_all(app);
 }
 
 // One step of a replace all: looks after its job, or puts the next edits into the document, or
@@ -1218,9 +1237,7 @@ static void find_strip_update_replace_all(App *app) {
     }
     app->is_input_held = true;
     app_request_frame(app);
-    find_strip_report_replace_progress(app, strip->replace_state == FindStripReplaceState::Applying
-                                                ? string_literal("replacing ")
-                                                : string_literal("taking back the edits of "));
+    find_strip_report_replace_progress(app);
 }
 
 void find_strip_update(App *app) {

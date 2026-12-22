@@ -18,6 +18,11 @@ bool session_content_gather(App *app, Arena *arena, SessionContent *content);
 void session_restore(App *app);
 // Opens tabs that are still waiting and gives the tabs whose documents have loaded their positions.
 void session_update_restore(App *app);
+// The order in which the tabs of Session.restore_content are opened (session.h, "Restoring"): the
+// tab in restore_content.tabs that is opened as number `order_position`, and the number of the tab
+// `tab_position`. A tab waits to be opened while its number is at least Session.restore_next_tab.
+uint32_t session_restore_tab_position(const Session *session, uint32_t order_position);
+uint32_t session_restore_order_position(const Session *session, uint32_t tab_position);
 
 // The job of a start: starts it, runs it, takes its result.
 void session_begin_start(App *app);

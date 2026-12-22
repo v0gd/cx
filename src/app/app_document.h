@@ -47,7 +47,13 @@ constexpr uint64_t APP_DOCUMENT_SAMPLE_SIZE = 64 * 1024;
 enum struct DocumentQuestion : uint8_t {
     None,
     ChangedOnDisk,       // a save found another file than it expected: overwrite, reload, cancel
-    ReadOnlyFile,        // a save found a file the process may not write to: replace, cancel
+    // A save found a file the process may not write to: replace, cancel. Of a file it may not read
+    // either, the question says that it would lose its extended attributes and its access control
+    // list (file/file.h, file_save), and a file it may read keeps both. The one loss that no
+    // question tells of, asked or not: extended attributes that an entry of the list keeps from
+    // being read apart from the content (readextattr) are not kept
+    // (tests/test_app_question_read_only.cpp).
+    ReadOnlyFile,
     InPlaceRewrite,      // a save can only rewrite the file in place: rewrite in place, cancel
     RewriteIncomplete,   // a notice with one button that names the recovery file
     CloseUnsaved,        // the document is about to lose its last tab: save, discard, cancel (app/closing.h)
@@ -144,6 +150,8 @@ struct AppDocument {
     // What a save of this document needs to know from the user; asked as soon as no other
     // question is open.
     DocumentQuestion pending_question;
+    // With ReadOnlyFile: DocumentSaveResult.is_file_unreadable of the save that asks.
+    bool is_pending_file_unreadable;
     // The user chose "discard" for this document in the closing that runs (app/closing.h).
     bool is_discard_allowed;
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "base/base.h"
+#include "base/string.h"
 
 struct App;
 
@@ -25,6 +26,15 @@ struct App;
 // place of a tab or project that is being closed, and a tab or project that is closed while
 // another closing runs takes its place unless that is a quit, which goes on. The closing of a tab
 // ends, with nothing closed, when its tab is closed by other means while it waits.
+//
+// A closing waits for a replace all that is under way in a document it would close
+// (find_strip_replace_all_document): nothing is asked and nothing is closed before the replace
+// all has ended by itself, with its matches replaced, refused, or cancelled by Escape in the find
+// strip. Until then the message of the replace all in the status line begins with what happens
+// then (closing_append_waiting_text). After it the closing goes on as above, and so asks about the
+// document that is unsaved now. A quit request, a close of the tab and a close of its project
+// behave alike in this: tab_close and project_close begin a closing also for a document that is
+// not unsaved while its replace all is under way.
 
 enum struct ClosingKind : uint8_t {
     None,
@@ -38,6 +48,7 @@ struct Closing {
     uint32_t tab_index;       // of ClosingKind::Tab
     uint32_t project_index;   // of ClosingKind::Project
     uint32_t project_generation;
+    bool is_waiting_for_replace_all;
     // "Save" was the answer for this document, which has no file yet: its save panel is asked at
     // the end of the frame (closing_save_untitled_document), and nothing else is asked before.
     bool should_save_untitled_document;
@@ -57,6 +68,11 @@ void closing_cancel(App *app);
 void closing_handle_answer(App *app, uint32_t document_index, uint32_t button_index);
 // Once per frame. O(APP_TAB_LIMIT) while a closing runs.
 void closing_update(App *app);
+// Appends what the closing that waits for a replace all does when that has ended ("before cx
+// quits: "), for the message of the replace all to follow; nothing when no closing waits for
+// one. It comes first because the status line cuts a message at its end, and a window of 1000
+// points has no room for both (status_line.h): what the user asked for stays in sight.
+void closing_append_waiting_text(const App *app, StringBuilder *message);
 // Once per frame, when it has been drawn: starts the save that the answer "save" asked for when
 // the document has no file yet. That save begins with the save panel, which blocks until the user
 // answers, so the frame that takes the question off the screen is drawn first.

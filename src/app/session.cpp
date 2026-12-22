@@ -82,8 +82,8 @@ static String session_part_text(StringBuilder *builder, Arena *arena, uint64_t u
 }
 
 // Adds the tabs of the session being restored that still wait to be opened in the project of
-// `kept`, behind the tabs it has and active as session_restore_tab would leave them. False when
-// `arena` is full.
+// `kept`, where session_restore_tab would place them and active as it would leave them. False
+// when `arena` is full.
 static bool session_content_add_waiting_tabs(const App *app, uint32_t project_index, Arena *arena, SessionContent *content,
                                              SessionProject *kept) {
     const Session *session = &app->session;
@@ -101,23 +101,56 @@ static bool session_content_add_waiting_tabs(const App *app, uint32_t project_in
         if (session->restore_project_indices[slot] != project_index) continue;
         if (session->restore_project_generations[slot] != project->generation) continue;
         bool is_chosen_by_restore = !is_active_tab_waiting && active_tab_index == session->restore_active_tab_indices[slot];
-        uint32_t end_tab = waiting->first_tab + waiting->tab_count;
-        for (uint32_t index = maximum(waiting->first_tab, session->restore_next_tab); index < end_tab; index += 1) {
-            if (content->tab_count == SESSION_TAB_LIMIT) return true;
-            SessionTab *tab = &content->tabs[content->tab_count];
-            *tab = restored->tabs[index];
+        bool is_first_slot = slot == session->restore_first_slot;
+        uint32_t first_order_position = is_first_slot ? 0 : session_restore_order_position(session, waiting->first_tab);
+        uint32_t end_order_position = first_order_position + waiting->tab_count;
+        uint32_t next_order_position = maximum(first_order_position, session->restore_next_tab);
+        // The tabs that go in front of the first tab get their room there: [front_tab, front_end_tab).
+        uint32_t front_tab = content->tab_count;
+        uint32_t front_count = 0;
+        bool is_first_tab_waiting = is_first_slot && session->restore_next_tab == 0;
+        if (is_first_slot && (is_first_tab_waiting || session->restore_first_tab_index != INVALID_INDEX)) {
+            if (!is_first_tab_waiting) front_tab = kept->first_tab;
+            for (uint32_t position = 0; !is_first_tab_waiting; position += 1) {
+                uint32_t tab_index = project->tab_indices[position];
+                if (tab_index == session->restore_first_tab_index) break;
+                if (app_document_path(app, app->tabs[tab_index].document_index).size > 0) front_tab += 1;
+            }
+            uint32_t front_end_order_position = session->restore_first_tab - waiting->first_tab + 1;
+            uint32_t front_order_position = maximum(next_order_position, 1u);
+            front_count = front_end_order_position - minimum(front_order_position, front_end_order_position);
+            front_count = minimum(front_count, SESSION_TAB_LIMIT - content->tab_count);
+            memmove((void *)&content->tabs[front_tab + front_count], (void *)&content->tabs[front_tab],
+                    (content->tab_count - front_tab) * sizeof(SessionTab));
+            if (active_kept_tab != INVALID_INDEX && active_kept_tab >= front_tab) active_kept_tab += front_count;
+            content->tab_count += front_count;
+            kept->tab_count += front_count;
+        }
+        uint32_t front_end_tab = front_tab + front_count;
+        for (uint32_t order_position = next_order_position; order_position < end_order_position; order_position += 1) {
+            uint32_t tab_position = session_restore_tab_position(session, order_position);
+            uint32_t place = content->tab_count;
+            if (is_first_slot && tab_position < session->restore_first_tab && front_tab < front_end_tab) {
+                place = front_tab;
+                front_tab += 1;
+            } else if (content->tab_count == SESSION_TAB_LIMIT) {
+                continue;
+            } else {
+                content->tab_count += 1;
+                kept->tab_count += 1;
+            }
+            SessionTab *tab = &content->tabs[place];
+            *tab = restored->tabs[tab_position];
             tab->path = string_copy(tab->path, arena);
             if (tab->path.data == nullptr) return false;
             tab->is_active = !has_tab || (tab->is_active && is_chosen_by_restore);
             if (tab->is_active) {
                 if (active_kept_tab != INVALID_INDEX) content->tabs[active_kept_tab].is_active = false;
-                active_kept_tab = content->tab_count;
+                active_kept_tab = place;
                 is_chosen_by_restore = true;
                 is_active_tab_waiting = true;
             }
             has_tab = true;
-            content->tab_count += 1;
-            kept->tab_count += 1;
         }
     }
     return true;
@@ -205,6 +238,20 @@ void session_drop_pending_positions(App *app, uint32_t tab_index) {
     session->restore_pending_position_count -= 1;
 }
 
+bool session_take_load_failure(App *app, uint32_t document_index) {
+    Session *session = &app->session;
+    if (!session->is_created || (!session->is_restore_running && !session->is_restore_message_due)) return false;
+    bool has_tab = false;
+    for (uint32_t tab_index = 0; tab_index < APP_TAB_LIMIT; tab_index += 1) {
+        const Tab *tab = &app->tabs[tab_index];
+        if (!tab->is_used || tab->document_index != document_index) continue;
+        if (!session->tab_states.items[tab_index].is_restored) return false;
+        has_tab = true;
+    }
+    if (has_tab) session->restore_unloadable_file_count += 1;
+    return has_tab;
+}
+
 void session_forget_tab(App *app, uint32_t tab_index) {
     Session *session = &app->session;
     if (!session->is_created) return;
@@ -212,6 +259,7 @@ void session_forget_tab(App *app, uint32_t tab_index) {
     if (state->is_restore_pending) session->restore_pending_position_count -= 1;
     *state = {};
     if (session->followed_tab_index == tab_index) session->followed_tab_index = INVALID_INDEX;
+    if (session->restore_first_tab_index == tab_index) session->restore_first_tab_index = INVALID_INDEX;
     // Another tab may get this index: it is not the one the restoring left active.
     for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT; slot += 1) {
         if (session->restore_active_tab_indices[slot] == tab_index) {
@@ -398,6 +446,8 @@ void session_create(App *app) {
     ASSERT(states != nullptr);
     session->write_job_index = INVALID_INDEX;
     session->followed_tab_index = INVALID_INDEX;
+    session->restore_first_slot = INVALID_INDEX;
+    session->restore_first_tab_index = INVALID_INDEX;
     session->restore_step_nanoseconds = app->is_headless ? UINT64_MAX : SESSION_RESTORE_FRAME_NANOSECONDS;
     session->is_created = true;
     session_begin_start(app);

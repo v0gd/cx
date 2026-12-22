@@ -69,8 +69,9 @@ uint32_t project_find_containing(const App *app, String resolved_path);
 // not open yet; it becomes the active project. INVALID_INDEX with a message at APP_PROJECT_LIMIT.
 uint32_t project_add(App *app, String resolved_directory);
 // Closes the tabs of the project and removes it. False when it is not closed yet: one of its tabs
-// shows an unsaved document that no other project shows, so the user is asked first (save,
-// discard, cancel; app/closing.h) and the project is closed when the answers allow it.
+// shows a document that no other project shows and that is unsaved or has a replace all under
+// way, so the closing waits or the user is asked first (save, discard, cancel; app/closing.h) and
+// the project is closed when the answers allow it.
 bool project_close(App *app, uint32_t project_index);
 // Closes the tabs of the project and removes it at once, unsaved or not.
 void project_destroy(App *app, uint32_t project_index);
@@ -88,8 +89,9 @@ uint32_t tab_open_document(App *app, uint32_t project_index, uint32_t document_i
 // A new tab with a new document that has no file yet (app_document_create_untitled).
 // INVALID_INDEX with a message at a limit.
 uint32_t tab_open_untitled(App *app, uint32_t project_index);
-// False when the tab is not closed yet: it is the last tab of an unsaved document, so the user is
-// asked first (save, discard, cancel; app/closing.h) and the tab is closed when the answer allows it.
+// False when the tab is not closed yet: it is the last tab of a document that is unsaved or has a
+// replace all under way, so the closing waits or the user is asked first (save, discard, cancel;
+// app/closing.h) and the tab is closed when the answer allows it.
 bool tab_close(App *app, uint32_t tab_index);
 // Closes the tab at once, unsaved or not.
 void tab_destroy(App *app, uint32_t tab_index);

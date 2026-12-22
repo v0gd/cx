@@ -7,7 +7,10 @@
 // What a job shares with the thread that started it: how far the job is, and the wish that it stops.
 // A function that takes a JobControl looks at is_cancel_requested at least every few milliseconds
 // of work and then returns its "cancelled" result, leaving everything it was asked to change as
-// that result describes. The parameter may always be null.
+// that result describes. That bounds the work it still does, not the time until it has returned:
+// before it returns it gives back what it holds, and memory by the gigabyte costs the system
+// milliseconds per gigabyte (the load of a document states its bound in app/job.h). The parameter
+// may always be null.
 //
 // A JobControl is zero-filled before the job starts and is not copied or moved while the job runs.
 struct JobControl {

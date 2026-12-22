@@ -37,6 +37,9 @@ static void document_save_execute(Job *job) {
         bool is_file = file_identity_read(request->path, &identity) == FileResult::Ok && identity.is_present;
         result->is_file_read_only =
             is_file && faccessat(AT_FDCWD, (const char *)request->path.data, W_OK, AT_EACCESS) != 0 && errno == EACCES;
+        result->is_file_unreadable = result->is_file_read_only &&
+                                     faccessat(AT_FDCWD, (const char *)request->path.data, R_OK, AT_EACCESS) != 0 &&
+                                     errno == EACCES;
     } else if (result->result == FileResult::ChangedOnDisk) {
         if (file_identity_read(request->path, &result->found_identity) != FileResult::Ok) result->found_identity = {};
     } else if (result->result == FileResult::InPlaceRewriteIncomplete) {

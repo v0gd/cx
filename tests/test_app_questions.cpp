@@ -1,5 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
+#include <sys/acl.h>
+#include <sys/xattr.h>
 
 #include "app/app.h"
 #include "app/script.h"
@@ -176,6 +178,61 @@ static void test_save_read_only() {
     CHECK(run("key Command+S\nwait") && asks(DocumentQuestion::ChangedOnDisk) && run("key Escape\nwait"));
     CHECK(chmod(test_c_string(path), 0644) == 0);
     app_end();
+}
+
+static bool question_is(const char *expected) {
+    String text = {app.question.text, app.question.text_size};
+    bool is_expected = app.question.is_open && string_equals(text, string_from_c_string(expected));
+    if (!is_expected) fprintf(stderr, "the question says: %.*s\n", (int)text.size, (const char *)text.data);
+    return is_expected;
+}
+
+static bool has_attribute(String path) {
+    return getxattr(test_c_string(path), "cx.test", nullptr, 0, 0, 0) == 3;
+}
+
+static bool has_access_control_list(String path) {
+    acl_t list = acl_get_file(test_c_string(path), ACL_TYPE_EXTENDED);
+    acl_entry_t entry = nullptr;
+    bool has_entry = list != nullptr && acl_get_entry(list, ACL_FIRST_ENTRY, &entry) == 0;
+    if (list != nullptr) acl_free(list);
+    return has_entry;
+}
+
+// What the question about a read-only file says goes by what the process may do with the file,
+// and what it says the file loses is what the file loses (file/file.h): a file that may be
+// neither read nor written loses its extended attributes and its access control list, a file
+// that may be read keeps both, and a file that may be written is not asked about.
+static void test_read_only_question_text() {
+    const uint32_t modes[4] = {0000, 0200, 0400, 0444};
+    for (uint32_t index = 0; index < 4; index += 1) {
+        String path = join(tree, "kept.txt");
+        CHECK(test_file_write(path, string_literal("kept\n")));
+        CHECK(setxattr(test_c_string(path), "cx.test", "one", 3, 0, 0) == 0);
+        test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny execute'", path);
+        CHECK(has_attribute(path) && has_access_control_list(path));
+        String paths[] = {path};
+        app_begin(1200, 600, 2.0f, paths, 1);
+        CHECK(run("text a\nwait") && chmod(test_c_string(path), (mode_t)modes[index]) == 0);
+        CHECK(run("key Command+S\nwait"));
+        if (modes[index] == 0200) {
+            CHECK(!app.question.is_open);
+        } else if (modes[index] == 0000) {
+            CHECK(question_is("kept.txt is a read-only file that cannot be read either, so it would lose its extended "
+                              "attributes and its access control list. Replace it with this document all the same?"));
+            save_frame("question_read_only_unreadable_2x");
+            CHECK(run("answer Replace\nwait"));
+        } else {
+            CHECK(question_is("kept.txt is a read-only file. Replace it with this document all the same?"));
+            CHECK(run("answer Replace\nwait"));
+        }
+        CHECK(message_is("saved kept.txt") && mode_is(path, modes[index]));
+        app_end();
+        CHECK(chmod(test_c_string(path), 0644) == 0 && test_file_equals(path, string_literal("akept\n")));
+        bool is_kept = modes[index] != 0000;
+        CHECK(has_attribute(path) == is_kept && has_access_control_list(path) == is_kept);
+        CHECK(unlink(test_c_string(path)) == 0);
+    }
 }
 
 // A file with a second name can only be rewritten in place, which is asked; a rewrite that does
@@ -361,6 +418,7 @@ int main() {
     test_question_pictures();
     test_save_changed_on_disk();
     test_save_read_only();
+    test_read_only_question_text();
     test_save_in_place();
     test_close_tab();
     test_close_project_and_quit();

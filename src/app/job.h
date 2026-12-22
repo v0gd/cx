@@ -76,6 +76,14 @@ struct DocumentLoadParameters {
 // after every other result both are zero-filled. The control counts two passes over the file, the
 // load and the scan for newlines, each from 0 to total_size. `indentation` is what the first
 // APP_DOCUMENT_SAMPLE_SIZE bytes of the text use.
+//
+// A load that is asked to stop reads at most one megabyte more and scans at most four, whichever
+// way the file is loaded (into memory, through a clone or a full copy) and in whichever attempt
+// at a file that changes meanwhile; one that is asked before it begins reads nothing
+// (tests/test_file_load_cancel_ways.cpp). Then it gives back what it has read of a private copy
+// (file/file.h), which is work of the system in proportion to that: up to 9 ms per GB where it
+// was measured (tests/test_file_load_cancel.cpp), 54 ms for a file of 8 GB that was read whole.
+// Whoever waits for the job, as a quit does, waits that long.
 struct DocumentLoadResult {
     FileResult result;
     FileContent content;
@@ -96,6 +104,9 @@ struct DocumentSaveResult {
     // After AccessDenied: the file exists and the process may not write to it, which is what
     // FileSaveRequest.should_replace_read_only_file overcomes.
     bool is_file_read_only;
+    // With is_file_read_only: the process may not read the file either, so the file that replaces
+    // it gets neither its extended attributes nor its access control list (file/file.h).
+    bool is_file_unreadable;
     // After ChangedOnDisk: what the path holds now (file_identity_read).
     FileIdentity found_identity;
     // After InPlaceRewriteIncomplete: the recovery file that holds the complete content, in the
@@ -178,7 +189,10 @@ void jobs_create(App *app);
 // worker threads and hands every finished job to its handler with App.is_closing set, so that
 // results that own memory are freed. A save is never cancelled: the process must not end while
 // file_save runs, and a save that was asked for is written. The wait is as long as the longest
-// save, or the longest stretch a job runs without looking at its job control.
+// save, or as the longest a cancelled job takes to end: the stretch it runs without looking at
+// its job control and what it then gives back (DocumentLoadResult states that of a load). Jobs
+// that run end side by side: ten loads of 1 GB that were asked together had ended after 3 ms
+// where one had after 1 ms (tests/test_app_load_cancel.cpp).
 void jobs_destroy(App *app);
 
 // A Preparing job of `kind` with zero-filled control, parameters and results, an empty arena and

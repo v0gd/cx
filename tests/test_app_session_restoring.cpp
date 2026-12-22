@@ -1,3 +1,4 @@
+#include "app/session_internal.h"
 #include "test_app_session_fixture.h"
 
 // What happens while a session is being restored and when the application ends: tabs that wait to
@@ -6,10 +7,13 @@
 
 constexpr uint32_t FILE_COUNT = 230;
 constexpr uint32_t SHARED_COUNT = 120;
+constexpr uint32_t THIRD_COUNT = 20;
 static String first_directory;
 static String second_directory;
+static String third_directory;
 static String file_paths[FILE_COUNT];
 static String second_path;
+static String third_paths[THIRD_COUNT];
 
 static void make_files() {
     first_directory = make_directory("first");
@@ -20,6 +24,12 @@ static void make_files() {
         file_paths[index] = make_file(first_directory, name, make_lines(name, 40));
     }
     second_path = make_file(second_directory, "second.txt", make_lines("second", 40));
+    third_directory = make_directory("third");
+    for (uint32_t index = 0; index < THIRD_COUNT; index += 1) {
+        char name[32];
+        snprintf(name, sizeof(name), "third %02u.txt", index);
+        third_paths[index] = make_file(third_directory, name, make_lines(name, 40));
+    }
 }
 
 // More tabs than a start has jobs for: the first project shows every file, with `active_tab`
@@ -91,10 +101,12 @@ static void test_end_while_tabs_wait() {
     FileIdentity later_identity = test_identity(session_file());
     CHECK(test_identity_is_exactly(&identity, &later_identity));
 
+    // The tab the user opens comes behind the active tab of the session, which was opened first;
+    // the tabs that wait go in front of that one and behind the user's, as the file has them.
     String added_path = make_file(first_directory, "added.txt", make_lines("added", 10));
     begin_again_before_first_frame();
-    uint32_t opened_count = app.session.restore_next_tab;
-    CHECK(app.session.is_restore_running && opened_count < FILE_COUNT);
+    CHECK(app.session.is_restore_running && app.session.restore_next_tab < FILE_COUNT);
+    uint32_t opened_count = FILE_COUNT - 2;
     CHECK(app_open_path(&app, added_path));
     project_select(&app, app.project_order[1]);
     app_end();
@@ -174,16 +186,20 @@ static void test_steps_of_restoring() {
 }
 
 // The user closes the tab that the restoring left active and chooses another one, whose tab takes
-// the place of the closed one: the tab that the session calls active no longer takes over, and
-// the positions that waited for the closed tab are not given to the new one.
+// the place of the closed one: no tab of the session takes over, the positions that waited for
+// the closed tab are not given to the new one, and the tabs that the file has in front of the
+// closed one come behind the others.
 static void test_user_chooses_while_tabs_wait() {
     String chosen_path = make_file(first_directory, "chosen.txt", make_lines("chosen", 60));
     want_waiting_session(FILE_COUNT - 3, 0);
     begin_again_before_first_frame();
     uint32_t project_index = app.project_order[0];
-    CHECK(app.session.is_restore_running && app.session.restore_next_tab < FILE_COUNT - 3);
-    CHECK(app.active_project_index == project_index && app.projects[project_index].active_tab_position == 0);
+    uint32_t opened_count = app.session.restore_next_tab;
+    CHECK(app.session.is_restore_running && opened_count < FILE_COUNT - 3);
+    CHECK(app.active_project_index == project_index);
+    CHECK(app.projects[project_index].active_tab_position == opened_count - 1);
     uint32_t closed_tab_index = app_active_tab(&app);
+    CHECK(string_equals(app_document_path(&app, app.tabs[closed_tab_index].document_index), file_paths[FILE_COUNT - 3]));
     uint32_t pending_count = app.session.restore_pending_position_count;
     CHECK(pending_count > 0 && app.session.tab_states.items[closed_tab_index].is_restore_pending);
     tab_destroy(&app, closed_tab_index);
@@ -195,6 +211,13 @@ static void test_user_chooses_while_tabs_wait() {
     app_run_until_idle(&app);
     CHECK(!app.session.is_restore_running && app.session.restore_pending_position_count == 0);
     CHECK(project_tab_count(0) == FILE_COUNT && app_active_tab(&app) == chosen_tab_index);
+    bool is_in_order = string_equals(tab_path(0, opened_count - 1), chosen_path);
+    for (uint32_t position = 0; position < FILE_COUNT && is_in_order; position += 1) {
+        if (position == opened_count - 1) continue;
+        uint32_t file = position < opened_count - 1 ? position : (position < FILE_COUNT - 2 ? position - 1 : position);
+        is_in_order = string_equals(tab_path(0, position), file_paths[file]);
+    }
+    CHECK(is_in_order);
     const View *view = &app.tabs[chosen_tab_index].view;
     CHECK(view->selections.count == 1 && view->selections.items[0].caret_offset == 0);
     // Every other tab is where the session says.
@@ -212,6 +235,105 @@ static void test_user_chooses_while_tabs_wait() {
     }
     CHECK(is_placed);
     app_end();
+}
+
+// What a write of the session would hold right now is what `wanted` says: every project, every
+// tab in its order, the active ones and the carets.
+static bool gathered_is_wanted() {
+    uint64_t used_size = files.arena.used_size;
+    SessionContent content = {};
+    bool is_wanted = session_content_gather(&app, &files.arena, &content) && content.project_count == wanted.project_count &&
+                     content.tab_count == wanted.tab_count;
+    for (uint32_t index = 0; index < wanted.project_count && is_wanted; index += 1) {
+        const SessionProject *project = &wanted.projects[index];
+        const SessionProject *kept = &content.projects[index];
+        is_wanted = string_equals(project->path, kept->path) && project->is_active == kept->is_active &&
+                    project->first_tab == kept->first_tab && project->tab_count == kept->tab_count;
+    }
+    for (uint32_t index = 0; index < wanted.tab_count && is_wanted; index += 1) {
+        const SessionTab *tab = &wanted.tabs[index];
+        const SessionTab *kept = &content.tabs[index];
+        is_wanted = string_equals(tab->path, kept->path) && tab->is_active == kept->is_active &&
+                    positions_equal(&tab->positions, &kept->positions);
+        if (!is_wanted) {
+            fprintf(stderr, "tab %u: %.*s active %d, wanted %.*s active %d\n", index, (int)kept->path.size,
+                    (const char *)kept->path.data, kept->is_active, (int)tab->path.size, (const char *)tab->path.data,
+                    tab->is_active);
+        }
+    }
+    arena_rewind(&files.arena, used_size);
+    return is_wanted;
+}
+
+static bool active_tab_is_there(uint32_t project_position, String path) {
+    uint32_t project_index = app.project_order[project_position];
+    uint32_t tab_index = app_active_tab(&app);
+    if (app.active_project_index != project_index || tab_index == INVALID_INDEX) return false;
+    const AppDocument *entry = &app.documents[app.tabs[tab_index].document_index];
+    return app.tabs[tab_index].project_index == project_index && string_equals({entry->path, entry->path_size}, path) &&
+           (entry->is_loaded || entry->load_job_index != INVALID_INDEX);
+}
+
+// Runs the frames of a restore to its end; in each of them the session that would be written is
+// the one that is being restored.
+static void restore_frame_by_frame() {
+    uint32_t wrong_frame_count = gathered_is_wanted() ? 0 : 1;
+    uint64_t restore_start = time_now_nanoseconds();
+    while (app.session.is_restore_running && test_seconds_since(restore_start) < TEST_PATIENCE_SECONDS) {
+        uint32_t next_tab = app.session.restore_next_tab;
+        run_frame();
+        wrong_frame_count += gathered_is_wanted() ? 0 : 1;
+        if (app.session.restore_next_tab == next_tab) usleep(200);
+    }
+    CHECK(wrong_frame_count == 0 && !app.session.is_restore_running);
+    app_run_until_idle(&app);
+    CHECK(wanted_is_restored() && gathered_is_wanted() && message_is(""));
+}
+
+// The tab the user looks at first is opened first: before the first frame the active project has
+// its active tab, active and loading, however many tabs of the session still wait, and its other
+// tabs come before those of the other projects. Every project gets its tabs in the order of the
+// file all the same, and a session written in any frame of the restore is the one restored.
+static void test_active_tab_is_opened_first() {
+    // The active project has more tabs than a start has jobs for, and its active tab is near the end.
+    want_waiting_session(FILE_COUNT - 3, 0);
+    begin_again_before_first_frame();
+    CHECK(app.session.is_restore_running && app.session.restore_next_tab < FILE_COUNT - 3);
+    CHECK(active_tab_is_there(0, file_paths[FILE_COUNT - 3]));
+    CHECK(project_tab_count(0) == app.session.restore_next_tab && project_tab_count(1) == 0);
+    run_frame();
+    CHECK(app.drawn_frame_count == 1 && active_tab_is_there(0, file_paths[FILE_COUNT - 3]));
+    restore_frame_by_frame();
+    app_end();
+
+    // The active project is the last of three, and the tabs of the first one alone take every job.
+    wanted_begin();
+    wanted_add_project(first_directory);
+    for (uint32_t index = 0; index < FILE_COUNT; index += 1) {
+        SessionTab *tab = wanted_add_tab(file_paths[index]);
+        tab->is_active = index == 7;
+        wanted_set_caret(tab, index % 40, index % 7);
+    }
+    wanted_add_project(second_directory);
+    wanted_add_tab(second_path)->is_active = true;
+    wanted_add_project(third_directory)->is_active = true;
+    for (uint32_t index = 0; index < THIRD_COUNT; index += 1) {
+        SessionTab *tab = wanted_add_tab(third_paths[index]);
+        tab->is_active = index == 12;
+        tab->use_sequence = index == 12 ? 9 : 0;
+        wanted_set_caret(tab, index % 40, index % 5);
+    }
+    wanted_write();
+    begin_again_before_first_frame();
+    CHECK(app.session.is_restore_running && active_tab_is_there(2, third_paths[12]));
+    CHECK(project_tab_count(2) == THIRD_COUNT && app.projects[app.project_order[2]].active_tab_position == 12);
+    CHECK(project_tab_count(0) == app.session.restore_next_tab - THIRD_COUNT && project_tab_count(1) == 0);
+    restore_frame_by_frame();
+    app_end();
+    // And the session that the end wrote, if it wrote one, is the same again.
+    SessionContent content = {};
+    CHECK(session_read(&content) && content.tab_count == wanted.tab_count);
+    CHECK(content.projects[2].is_active && content.tabs[content.projects[2].first_tab + 12].is_active);
 }
 
 static String unused_file() {
@@ -366,8 +488,8 @@ static void test_changes_without_an_event() {
     app_end();
     CHECK(test_file_equals(saved_path, string_literal("untitled text")));
 
-    // A session with a file that cannot be loaded: its tab is closed with a message, and the
-    // session that is written next no longer has it.
+    // A session with a file that cannot be loaded: its tab is closed, the message of the restore
+    // counts it, and the session that is written next no longer has it.
     String unreadable_path = make_file(directory, "unreadable.txt", make_lines("unreadable", 10));
     wanted_begin();
     wanted_add_project(directory)->is_active = true;
@@ -376,8 +498,7 @@ static void test_changes_without_an_event() {
     wanted_write();
     CHECK(chmod(test_c_string(unreadable_path), 0) == 0);
     app_begin_again(900, 400, 2.0f, nullptr, 0);
-    CHECK(message_starts_with("cannot load ") && project_tab_count(0) == 1);
-    CHECK(string_find(status_line_message(&app), string_literal("unreadable.txt: "), 0) != INVALID_OFFSET);
+    CHECK(message_is("restored without: 1 file that cannot be loaded") && project_tab_count(0) == 1);
     CHECK(app.session.is_write_requested);
     session_pass_delay();
     CHECK(session_read(&content) && content.tab_count == 1 && string_equals(content.tabs[0].path, path));
@@ -442,6 +563,7 @@ int main() {
     test_end_while_tabs_wait();
     test_steps_of_restoring();
     test_user_chooses_while_tabs_wait();
+    test_active_tab_is_opened_first();
     test_unused_file_is_set_aside();
     test_end_does_not_wait_long();
     test_changes_without_an_event();

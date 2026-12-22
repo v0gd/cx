@@ -149,7 +149,9 @@ static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
         git->repository_index != INVALID_INDEX
             ? &app->git_tables.repositories[git->repository_index].values[(uint32_t)ProjectGitCalls::Short]
             : nullptr;
-    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+    StringBuilder message = tab->project_index == app->active_project_index
+                                ? status_line_begin_message(app, MessageKind::Warning)
+                                : project_git_begin_message(app, tab->project_index, MessageKind::Warning);
     string_builder_append(&message, path_file_name(app_document_path(app, tab->document_index)));
     string_builder_append(&message, string_literal(": no diff, "));
     project_git_append_problem(&message, tab->git.problem, tab->git.problem_result, repository);

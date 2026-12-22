@@ -27,8 +27,8 @@ struct Job;
 // files. It is written SESSION_WRITE_DELAY_NANOSECONDS after the last
 // session_request_write and once more when the application ends; never when its text would be
 // what the file holds already, so an idle editor writes nothing. While a session is still being
-// restored, the tabs of it that wait to be opened are part of what is written, behind the tabs
-// their project has: a write then, the one at the end included, loses none of them. For a write
+// restored, the tabs of it that wait to be opened are part of what is written, at the places they
+// are opened at: a write then, the one at the end included, loses none of them. For a write
 // the main loop thread copies what is kept and what the file holds into the arena of a job
 // (paths, texts and the positions of SessionTabState: no document is read), and the job makes
 // the text, compares it and writes it. A write that fails is an error in the status line,
@@ -89,10 +89,17 @@ struct Job;
 // parsed, and every project and tab is opened as a command of the user would open it
 // (file_path_resolve, file_identity_read, project_add, tab_open: a few system calls each, whatever
 // the size of the file), so documents load in jobs. The paths of the command line are opened
-// after it, on top. Projects whose directory and tabs whose file no longer exist are left out,
-// with one message for all that also counts the blocks that could not be read and the tabs that
-// a limit of the application refused; what project_add and tab_open said about each of those is
-// taken back, so that the one message is what the status line shows. A file that cannot be
+// after it, on top. Projects whose directory and tabs whose file no longer exist are left out.
+// What a restore has to say it says in one message, "restored without: …", which counts them, the
+// blocks that could not be read, the tabs that a limit of the application refused, the files of
+// its tabs that could not be loaded (session_take_load_failure) and the projects that have no
+// diff because their repository or their base cannot be read. What project_add and tab_open said
+// about each of those is taken back, and the message is written when the tabs are opened and no
+// job runs any more: behind what the jobs of the restored projects said meanwhile, each about its
+// own project, so that the one message is what the status line shows when the restore is over,
+// whichever project is shown. Only an error that is shown then stays (status_line.h), and the
+// message waits behind it: it is written in the first frame that finds no error shown, which is
+// the one of the next thing the user does. A file that cannot be
 // read, is larger than the limit, is from another version or has no version is not used, with a
 // message, and stays as it is until the session is written again. That write first
 // renames what was not used, or not as a whole because blocks of it could not be read, to
@@ -105,7 +112,13 @@ struct Job;
 // SESSION_JOB_RESERVE_COUNT jobs are free; the remaining tabs wait: session_update opens them in
 // later frames, in each at most SESSION_RESTORE_TABS_PER_FRAME and for
 // SESSION_RESTORE_FRAME_NANOSECONDS, behind whatever was opened meanwhile and without taking the
-// active tab away. A time limit is looked at between two tabs and lets the first one through; a
+// active tab away. The tabs are opened in the order in which the user looks at them: the active
+// tab of the active project (the one the file calls active or, when that is not restored, the
+// last one), the other tabs of that project, then the tabs of the other projects, each group in
+// the order of the file. A tab that the file has in front of the active tab of the
+// active project is placed directly in front of that tab, so that the project gets its tabs in
+// the order of the file; once the user closed that tab, such a tab comes behind the others. A
+// time limit is looked at between two tabs and lets the first one through; a
 // headless run has none, so that it does the same on every machine. Selections and scroll
 // position are applied when the document of a tab has loaded, clamped to the lines and bytes the
 // file has now and moved to where a caret can be; a tab whose file cannot be loaded is closed by
@@ -124,8 +137,9 @@ struct Job;
 //
 // State: Session, one for the application (App.session). Only this part writes it. Of the core's
 // state it opens projects and tabs through the functions of app/project.h, sets the selections
-// and the scroll position of tabs it restored, and, when it restores, App.is_side_panel_visible,
-// App.side_panel_cell_count and App.chosen_font_size, for which the core has no function.
+// and the scroll position of tabs it restored, and, when it restores, the place of a tab it
+// opened in Project.tab_indices, App.is_side_panel_visible, App.side_panel_cell_count and
+// App.chosen_font_size, for which the core has no function.
 //
 // Texts of other parts. project_git and side_panel each keep one text per project in the session,
 // which the session neither reads nor changes: any bytes, at most SESSION_PART_TEXT_SIZE_LIMIT.
@@ -263,6 +277,7 @@ struct SessionTabState {
     uint64_t use_sequence;
     // The positions the session file gave the tab wait for its document to load.
     bool is_restore_pending;
+    bool is_restored;        // the restore opened the tab
     // Where the view was when the tab was the active tab last, or what the session file said.
     SessionPositions positions;
 };
@@ -302,7 +317,15 @@ struct Session {
     bool is_restore_step_running;        // tabs are being opened right now: nothing is followed
     // How long a frame goes on opening tabs after its first one; UINT64_MAX is no limit.
     uint64_t restore_step_nanoseconds;
-    uint32_t restore_next_tab;                               // in restore_content.tabs
+    // The tabs of the active project are opened before the others, its active tab first:
+    // restore_first_slot is that project in restore_content.projects and restore_first_tab that tab
+    // in restore_content.tabs; INVALID_INDEX when the session has no active project with tabs.
+    uint32_t restore_first_slot;
+    uint32_t restore_first_tab;
+    // The tab that was opened for restore_first_tab, in App.tabs: the tabs that the file has in
+    // front of it are placed in front of it; INVALID_INDEX before it is opened and after it was closed.
+    uint32_t restore_first_tab_index;
+    uint32_t restore_next_tab;                               // how many tabs of restore_content were looked at
     uint32_t restore_project_indices[SESSION_PROJECT_LIMIT]; // in App.projects; INVALID_INDEX when it was not restored
     uint32_t restore_project_generations[SESSION_PROJECT_LIMIT];
     // The tab the restoring left active in each project, to see whether somebody else chose one
@@ -313,6 +336,10 @@ struct Session {
     uint32_t restore_missing_file_count;
     uint32_t restore_refused_tab_count;      // tabs that a limit of the application refused
     uint32_t restore_left_out_block_count;
+    uint32_t restore_unloadable_file_count;  // session_take_load_failure
+    // The tabs are opened: the one message of the restore is written when no job runs any more
+    // and no error is shown.
+    bool is_restore_message_due;
 
     // The unfinished rewrites the user is asked about, one after the other.
     Arena recovery_arena;
@@ -343,6 +370,10 @@ void session_request_write(App *app);
 // The tab is being closed: what the session knows about it is void. The core calls this from
 // tab_destroy.
 void session_forget_tab(App *app, uint32_t tab_index);
+// The file of the document could not be loaded. True when the restore says so in its one message:
+// every tab of the document is one that the restore opened, and that message is not written yet.
+// Then the caller says nothing. O(APP_TAB_LIMIT).
+bool session_take_load_failure(App *app, uint32_t document_index);
 // Gives up the selections and the scroll position that the tab `tab_index` would still get from
 // the restored session once its document is loaded: another part places its caret.
 void session_drop_pending_positions(App *app, uint32_t tab_index);

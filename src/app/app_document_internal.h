@@ -5,6 +5,10 @@
 // What the files of the document table share: app_document.cpp (the table, loading, syntax),
 // app_document_save.cpp (saving and what it asks) and app_document_reload.cpp (changes on disk).
 
+// Begins a message about a document (status_line_begin_message). A document without a tab in the
+// active project is not what the user looks at: its message starts with the name of the project
+// of one of its tabs, "<project>: ".
+StringBuilder app_document_begin_message(App *app, MessageKind kind, uint32_t document_index);
 // A message that names the document: `prefix`, its name, `suffix`.
 void app_document_report(App *app, MessageKind kind, String prefix, uint32_t document_index, String suffix);
 // Frees the entry when it is closing and no job reads it any more.

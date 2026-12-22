@@ -161,9 +161,9 @@ static void test_paths_that_are_no_files() {
     CHECK(project_tab_count(0) == 2 && string_equals(tab_path(0, 0), file) && string_equals(tab_path(0, 1), empty));
     CHECK(app.projects[app.project_order[0]].active_tab_position == 1);
     // The two devices, the pipe and the file that may not be read were opened as tabs and closed
-    // again when they could not be loaded: the message is about the one that failed last.
-    CHECK(message_starts_with("cannot load "));
-    CHECK(app.status_line.message_kind == MessageKind::Error);
+    // again when they could not be loaded: the one message of the restore counts them.
+    CHECK(message_is("restored without: 4 projects gone, 8 files gone, 4 files that cannot be loaded"));
+    CHECK(app.status_line.message_kind == MessageKind::Warning);
     CHECK(used_document_count() == 2 && app.jobs.started_count == 0);
     app_end();
     CHECK(test_directory_entry_count(directory) == entry_count && test_directory_entry_count(other_directory) == 0);

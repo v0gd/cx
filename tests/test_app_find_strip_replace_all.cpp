@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "test_app_find_strip_fixture.h"
@@ -63,22 +64,30 @@ static void run_frame_with(const PlatformEvent *events, uint32_t event_count) {
     app_run_frame(&app, events, event_count);
 }
 
-// The user is asked whether a document is saved before its tab closes, and presses "Save" in the
-// frame that takes the job of a replace all: the save writes the text as it was, not the text
-// with the matches of the first frame replaced. Returns false when the job ended too early for
-// that frame to be the one.
-static bool save_pressed_in_the_frame_of_the_job(uint64_t padding_line_count) {
+// A save asks whether a read-only file is replaced while a replace all searches, and the user
+// presses "Replace" in the frame that takes the job of the replace all: the save writes the text
+// as it was, not the text with the matches of the first frame replaced. Returns false when the
+// job ended too early for that frame to be the one.
+static bool save_allowed_in_the_frame_of_the_job(uint64_t padding_line_count) {
     constexpr uint32_t MATCH_COUNT = 3 * FIND_STRIP_APPLIED_EDIT_LIMIT;
     uint64_t used_size = files.arena.used_size;
     String untouched = numbered_lines(MATCH_COUNT, "ab");
     String replaced = numbered_lines(MATCH_COUNT, "wxyz");
     String path = test_path(&files, "pressed.txt");
+    unlink(test_c_string(path));
     write_padded_file(path, untouched, padding_line_count);
+    CHECK(chmod(test_c_string(path), 0444) == 0);
     app_begin(900, 400, 1.0f, &path, 1);
     CHECK(run("key Command+Down\ntext x\nkey Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait"));
     CHECK(app_document_is_unsaved(&app, active_document()));
     press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
-    press_key(Key::W, MODIFIER_COMMAND);
+    press_key(Key::S, MODIFIER_COMMAND);
+    uint64_t save_start = time_now_nanoseconds();
+    while (!app.question.is_open && strip()->replace_state == FindStripReplaceState::Searching &&
+           !is_replace_job_finished() && test_seconds_since(save_start) < TEST_PATIENCE_SECONDS) {
+        usleep(200);
+        app_run_frame(&app, nullptr, 0);
+    }
     app.is_draw_needed = true;
     app_run_frame(&app, nullptr, 0);
     float x = 0.0f;
@@ -103,22 +112,21 @@ static bool save_pressed_in_the_frame_of_the_job(uint64_t padding_line_count) {
         wait_until_idle();
         CHECK(strip()->replace_state == FindStripReplaceState::Idle &&
               active_entry()->document.size == replaced.size + padding_line_count * strlen(PADDING_LINE) + 1);
-
-        CHECK(padded_file_is(path, untouched, padding_line_count, string_literal("x")) ||
-              padded_file_is(path, replaced, padding_line_count, string_literal("x")));
-        // The document changed after the save began: the user is asked again.
-        CHECK(app.question.is_open && app_document_is_unsaved(&app, active_document()));
-        CHECK(run("answer Discard\nwait") && app_active_tab(&app) == INVALID_INDEX);
+        // The save wrote one of the two texts, and the document knows which.
+        bool is_file_replaced = padded_file_is(path, replaced, padding_line_count, string_literal("x"));
+        CHECK(is_file_replaced || padded_file_is(path, untouched, padding_line_count, string_literal("x")));
+        CHECK(app_document_is_unsaved(&app, active_document()) == !is_file_replaced && !app.question.is_open);
     }
     app_end();
+    unlink(test_c_string(path));
     arena_rewind(&files.arena, used_size);
     return is_reached;
 }
 
-static void test_save_pressed_in_the_frame_of_the_job() {
+static void test_save_allowed_in_the_frame_of_the_job() {
     bool is_reached = false;
     for (uint64_t padding_line_count = 1 << 18; !is_reached && padding_line_count <= 1 << 24; padding_line_count *= 4) {
-        is_reached = save_pressed_in_the_frame_of_the_job(padding_line_count);
+        is_reached = save_allowed_in_the_frame_of_the_job(padding_line_count);
     }
     CHECK(is_reached);
 }
@@ -138,7 +146,11 @@ enum struct Interruption : uint8_t {
     FileChangeWithNothingUnsaved,
     Reload,
     PathOpen,
-    TabClose,
+    TabClose,             // at once, as when its file cannot be loaded
+    TabCloseRequest,      // as the key and the button of the tab ask for it
+    TabCloseRequestWithNothingUnsaved,
+    ProjectCloseRequest,
+    ProjectCloseRequestWithNothingUnsaved,
     Count,
 };
 
@@ -157,6 +169,10 @@ static const char *const INTERRUPTION_NAMES[] = {
     "reload",
     "another path opened",
     "tab closed",
+    "a request to close the tab",
+    "a request to close the tab with nothing unsaved",
+    "a request to close the project",
+    "a request to close the project with nothing unsaved",
 };
 
 struct Outcomes {
@@ -186,19 +202,30 @@ static void run_frame_with_event(PlatformEventKind kind, Key key, uint8_t modifi
 // search, 1 the frame that takes the job, 2 the second frame that only holds the input, 3 to 6
 // the frames that put edits in, 7 the frame behind the last. Whatever comes, the document holds
 // the text with every match replaced or the text as it was, or it is gone as a whole, and so does
-// the file.
+// the file. A quit request and a request to close the tab or its project wait for the replace
+// all, say so in the status line, and then ask about the document, which is unsaved now.
 constexpr uint32_t INTERRUPTED_MATCH_COUNT = 3 * FIND_STRIP_APPLIED_EDIT_LIMIT + 5;
 constexpr uint32_t INTERRUPTED_POINT_COUNT = 8;
 
 static void replace_all_interrupted(Interruption interruption, uint32_t point, Outcomes *outcomes) {
     uint64_t used_size = files.arena.used_size;
     uint64_t failure_count = test_failure_count;
-    bool is_unsaved_at_start =
-        interruption != Interruption::QuitWithNothingUnsaved && interruption != Interruption::FileChangeWithNothingUnsaved;
+    bool is_unsaved_at_start = interruption != Interruption::QuitWithNothingUnsaved &&
+                               interruption != Interruption::FileChangeWithNothingUnsaved &&
+                               interruption != Interruption::TabCloseRequestWithNothingUnsaved &&
+                               interruption != Interruption::ProjectCloseRequestWithNothingUnsaved;
     bool is_typed_into_document = interruption == Interruption::DocumentText ||
                                   interruption == Interruption::DocumentTextInEveryFrame ||
                                   interruption == Interruption::Undo;
     bool is_quit = interruption == Interruption::Quit || interruption == Interruption::QuitWithNothingUnsaved;
+    bool is_tab_close_request =
+        interruption == Interruption::TabCloseRequest || interruption == Interruption::TabCloseRequestWithNothingUnsaved;
+    bool is_project_close_request = interruption == Interruption::ProjectCloseRequest ||
+                                    interruption == Interruption::ProjectCloseRequestWithNothingUnsaved;
+    bool is_closing = is_quit || is_tab_close_request || is_project_close_request;
+    const char *waiting_message_start =
+        is_quit ? "before cx quits: "
+                : (is_tab_close_request ? "before its tab is closed: " : "before its project is closed: ");
     bool is_file_change =
         interruption == Interruption::FileChange || interruption == Interruption::FileChangeWithNothingUnsaved;
     const char *typed_at_start = is_unsaved_at_start ? "x" : "";
@@ -225,6 +252,8 @@ static void replace_all_interrupted(Interruption interruption, uint32_t point, O
     uint8_t typed[64] = {};
     uint32_t typed_size = 0;
     bool has_quit = false;
+    uint32_t waiting_frame_count = 0;
+    uint32_t wrong_waiting_frame_count = 0;
     bool is_delivered = interruption == Interruption::None;
     uint32_t held_frame_count = 0;
     uint32_t applying_frame_count = 0;
@@ -269,6 +298,12 @@ static void replace_all_interrupted(Interruption interruption, uint32_t point, O
         } else if (is_quit) {
             run_frame_with_event(PlatformEventKind::QuitRequest, Key::None, 0, {});
             has_quit = app.should_quit;
+        } else if (is_tab_close_request) {
+            CHECK(!tab_close(&app, tab_index));
+            app_run_frame(&app, nullptr, 0);
+        } else if (is_project_close_request) {
+            CHECK(!project_close(&app, app.tabs[tab_index].project_index));
+            app_run_frame(&app, nullptr, 0);
         } else if (is_file_change) {
             CHECK(test_file_write(path, other_text));
             platform_test_add_watch_change(app.projects[app.active_project_index].watch_id, {}, false);
@@ -284,6 +319,17 @@ static void replace_all_interrupted(Interruption interruption, uint32_t point, O
         } else if (interruption == Interruption::TabClose) {
             tab_destroy(&app, tab_index);
             app_run_frame(&app, nullptr, 0);
+        }
+        has_quit = has_quit || app.should_quit;
+        if (is_closing && is_delivered && strip()->replace_state != FindStripReplaceState::Idle) {
+            // The closing waits: nothing is asked or closed, and the message of the replace all says so.
+            String message = status_line_message(&app);
+            String start = string_from_c_string(waiting_message_start);
+            bool is_said = message.size > start.size && string_equals({message.data, start.size}, start) &&
+                           app.status_line.message_kind == MessageKind::Information;
+            bool is_kept = !app.question.is_open && !app.should_quit && entry->is_used && app.tabs[tab_index].is_used;
+            waiting_frame_count += 1;
+            wrong_waiting_frame_count += is_said && is_kept ? 0 : 1;
         }
         bool is_applying = strip()->replace_state == FindStripReplaceState::Applying;
         held_frame_count += is_applying && strip()->replace_applied_edit_count == 0 ? 1 : 0;
@@ -301,10 +347,15 @@ static void replace_all_interrupted(Interruption interruption, uint32_t point, O
     }
     bool is_gone = !entry->is_used || entry->generation != generation;
     String file_now = is_file_change ? other_text : file_text;
+    if (is_closing) {
+        // The request met the replace all and waited for it, unless it came in the frame that put
+        // the last edits in or behind it.
+        CHECK(wrong_waiting_frame_count == 0 && (waiting_frame_count > 0 || point >= INTERRUPTED_POINT_COUNT - 2));
+        CHECK(waiting_frame_count == 0 || point < INTERRUPTED_POINT_COUNT - 1);
+    }
     if (has_quit) {
-        // Nothing was unsaved when the request came, in front of the first edit: the application
-        // ends with the file as it was.
-        CHECK(!is_unsaved_at_start && point <= 3 && test_file_equals(path, file_text));
+        // No request to quit is answered while a replace all is under way, unsaved or not.
+        CHECK(!has_quit);
         outcomes->gone_count += 1;
     } else if (interruption == Interruption::TabClose) {
         CHECK(is_gone && !entry->is_used && test_file_equals(path, file_text));
@@ -353,15 +404,19 @@ static void replace_all_interrupted(Interruption interruption, uint32_t point, O
             bool is_file_replaced = test_file_equals(path, replaced);
             CHECK(is_file_replaced || test_file_equals(path, untouched));
             CHECK(app_document_is_unsaved(&app, document_index) == !is_file_replaced);
-        } else if (is_quit) {
-            // The edits went in behind the question; its answer saves all of them.
+        } else if (is_closing) {
+            // The question came behind the last edit; its answer saves all of them.
             CHECK(is_replaced && app.question.is_open && test_file_equals(path, file_text));
-            CHECK(run("answer Save\nwait") && app.should_quit && test_file_equals(path, replaced));
+            CHECK(string_find({app.question.text, app.question.text_size},
+                              string_literal("interrupted.txt is unsaved. Save it before "), 0) == 0);
+            CHECK(run("answer Save\nwait") && test_file_equals(path, replaced));
+            CHECK(is_quit ? app.should_quit : !entry->is_used && !app.should_quit);
+            CHECK(app.project_count == (is_project_close_request ? 0u : 1u));
         } else {
             CHECK(test_file_equals(path, file_now));
             CHECK(app_document_is_unsaved(&app, document_index) == !string_equals(text, file_text));
         }
-        if (is_replaced && !is_quit && interruption != Interruption::PathOpen && interruption != Interruption::Save) {
+        if (is_replaced && !is_closing && interruption != Interruption::PathOpen && interruption != Interruption::Save) {
             // One undo brings every byte back, one redo replaces again.
             uint32_t typed_run_count = expected_replaced.size > replaced.size ? 1 : 0;
             app.focus = Focus::EditorArea;
@@ -502,11 +557,66 @@ static void test_escape_pressed_in_the_frame_of_the_job() {
     CHECK(is_reached);
 }
 
+// A quit request or the key that closes the tab arrives while a replace all searches in a document
+// with nothing unsaved: the closing waits and the status line says so. Escape in the strip cancels
+// the replace all as it always does, and the closing goes on: nothing is unsaved, so the
+// application quits, or the tab is closed, without a question and with the file as it was.
+// Returns false when the job ended before the Escape.
+static bool closing_waits_for_cancelled_search(uint64_t padding_line_count, bool is_quit) {
+    uint64_t used_size = files.arena.used_size;
+    String path = test_path(&files, "waited for.txt");
+    String head = numbered_lines(1000, "ab");
+    write_padded_file(path, head, padding_line_count);
+    app_begin(900, 400, 1.0f, &path, 1);
+    CHECK(run("wait\nkey Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait"));
+    press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+    if (is_quit) {
+        run_frame_with_event(PlatformEventKind::QuitRequest, Key::None, 0, {});
+    } else {
+        press_key(Key::W, MODIFIER_COMMAND);
+    }
+    bool is_reached = strip()->replace_state == FindStripReplaceState::Searching && !is_replace_job_finished();
+    if (is_reached) {
+        CHECK(message_is(is_quit
+                             ? "before cx quits: replace all is searching; Escape in the find strip cancels it"
+                             : "before its tab is closed: replace all is searching; Escape in the find strip cancels it"));
+        CHECK(!app.should_quit && !app.question.is_open && app_active_tab(&app) != INVALID_INDEX);
+        CHECK(app.closing.kind == (is_quit ? ClosingKind::Quit : ClosingKind::Tab));
+        // Frames that pass while it waits change nothing.
+        app_run_frame(&app, nullptr, 0);
+        CHECK(!app.should_quit && !app.question.is_open && app_active_tab(&app) != INVALID_INDEX);
+        press_key(Key::Escape, 0);
+        uint64_t start = time_now_nanoseconds();
+        while (app.closing.kind != ClosingKind::None && !app.should_quit &&
+               test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
+            usleep(200);
+            app_run_frame(&app, nullptr, 0);
+        }
+        CHECK(strip()->replace_state == FindStripReplaceState::Idle && !app.question.is_open);
+        CHECK(app.should_quit == is_quit && (app_active_tab(&app) == INVALID_INDEX) == !is_quit);
+        CHECK(padded_file_is(path, head, padding_line_count, {}));
+    }
+    app_end();
+    arena_rewind(&files.arena, used_size);
+    return is_reached;
+}
+
+static void test_closing_waits_for_cancelled_search() {
+    for (uint32_t kind = 0; kind < 2; kind += 1) {
+        bool is_reached = false;
+        for (uint64_t padding_line_count = 1 << 16; !is_reached && padding_line_count <= 1 << 24; padding_line_count *= 4) {
+            is_reached = closing_waits_for_cancelled_search(padding_line_count, kind == 0);
+        }
+        CHECK(is_reached);
+    }
+}
+
 int main() {
     app_tests_begin();
     if (!find_tests_begin()) return 1;
-    test_save_pressed_in_the_frame_of_the_job();
+    test_save_allowed_in_the_frame_of_the_job();
     test_escape_pressed_in_the_frame_of_the_job();
+    test_closing_waits_for_cancelled_search();
     // The change of a file is reported by the test itself.
     platform_test_silence_watches(true);
     test_interrupted_in_every_frame();

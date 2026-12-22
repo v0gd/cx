@@ -61,14 +61,59 @@ static void session_append_count(StringBuilder *message, uint32_t *part_count, u
     string_builder_append(message, count == 1 ? singular : plural);
 }
 
+uint32_t session_restore_tab_position(const Session *session, uint32_t order_position) {
+    if (session->restore_first_slot == INVALID_INDEX) return order_position;
+    const SessionProject *first = &session->restore_content.projects[session->restore_first_slot];
+    if (order_position == 0) return session->restore_first_tab;
+    if (order_position < first->tab_count) {
+        uint32_t tab_position = first->first_tab + order_position - 1;
+        return tab_position < session->restore_first_tab ? tab_position : tab_position + 1;
+    }
+    uint32_t tab_position = order_position - first->tab_count;
+    return tab_position < first->first_tab ? tab_position : tab_position + first->tab_count;
+}
+
+uint32_t session_restore_order_position(const Session *session, uint32_t tab_position) {
+    if (session->restore_first_slot == INVALID_INDEX) return tab_position;
+    const SessionProject *first = &session->restore_content.projects[session->restore_first_slot];
+    if (tab_position < first->first_tab) return tab_position + first->tab_count;
+    if (tab_position >= first->first_tab + first->tab_count) return tab_position;
+    if (tab_position == session->restore_first_tab) return 0;
+    return tab_position - first->first_tab + (tab_position < session->restore_first_tab ? 1 : 0);
+}
+
 static void session_finish_restore(App *app) {
     Session *session = &app->session;
     session->is_restore_running = false;
+    session->is_restore_message_due = true;
+    session->restore_first_slot = INVALID_INDEX;
+    session->restore_first_tab_index = INVALID_INDEX;
     session->restore_content = {};
     arena_rewind(&session->restore_arena, 0);
     arena_release_unused(&session->restore_arena);
+}
+
+static void session_report_restore(App *app) {
+    Session *session = &app->session;
+    uint32_t diff_count = 0;
+    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT; slot += 1) {
+        uint32_t project_index = session->restore_project_indices[slot];
+        // A slot that was never used names no project: a project in use has a generation above 0.
+        if (session->restore_project_generations[slot] == 0 || project_index == INVALID_INDEX) continue;
+        const Project *project = &app->projects[project_index];
+        if (!project->is_used || project->generation != session->restore_project_generations[slot]) continue;
+        const ProjectGit *git = &project->git;
+        bool is_open = git->repository_state == ProjectGitRepositoryState::Open;
+        bool is_unreadable = git->repository_state == ProjectGitRepositoryState::Unreadable;
+        if (is_unreadable || (is_open && git->base_state == ProjectGitBaseState::Failed)) diff_count += 1;
+    }
     uint32_t problem_count = session->restore_missing_project_count + session->restore_missing_file_count +
-                             session->restore_refused_tab_count + session->restore_left_out_block_count;
+                             session->restore_refused_tab_count + session->restore_left_out_block_count +
+                             session->restore_unloadable_file_count + diff_count;
+    // An error that is shown keeps its place (status_line.h): the message waits behind it.
+    const StatusLine *line = &app->status_line;
+    if (problem_count > 0 && line->message_size > 0 && line->message_kind == MessageKind::Error) return;
+    session->is_restore_message_due = false;
     if (problem_count == 0) return;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     string_builder_append(&message, string_literal("restored without: "));
@@ -82,6 +127,14 @@ static void session_finish_restore(App *app) {
     session_append_count(&message, &part_count, session->restore_left_out_block_count,
                          string_literal(" damaged part of the session file"),
                          string_literal(" damaged parts of the session file"));
+    session_append_count(&message, &part_count, session->restore_unloadable_file_count,
+                         string_literal(" file that cannot be loaded"), string_literal(" files that cannot be loaded"));
+    if (diff_count > 0) {
+        if (part_count > 0) string_builder_append(&message, string_literal(", "));
+        string_builder_append(&message, diff_count == 1 ? string_literal("the diff of ") : string_literal("the diffs of "));
+        string_builder_append_uint64(&message, diff_count);
+        string_builder_append(&message, diff_count == 1 ? string_literal(" project") : string_literal(" projects"));
+    }
     status_line_end_message(app, &message);
     app->is_draw_needed = true;
 }
@@ -98,10 +151,11 @@ static bool session_resolve_file(String path, Arena *arena, String *resolved_pat
     return (identity.mode & S_IFMT) != S_IFDIR;
 }
 
-// Opens the tab `tab` of the session in its project and leaves active what was active, unless
-// the session says that this tab is and nobody chose another one since.
-static void session_restore_tab(App *app, uint32_t slot, const SessionTab *tab, String resolved_path) {
+// Opens the tab `tab_position` of the session in its project and leaves active what was active,
+// unless the session says that this tab is and nobody chose another one since.
+static void session_restore_tab(App *app, uint32_t slot, uint32_t tab_position, String resolved_path) {
     Session *session = &app->session;
+    const SessionTab *tab = &session->restore_content.tabs[tab_position];
     uint32_t project_index = session->restore_project_indices[slot];
     Project *project = &app->projects[project_index];
     uint32_t previous_project_index = app->active_project_index;
@@ -117,6 +171,7 @@ static void session_restore_tab(App *app, uint32_t slot, const SessionTab *tab, 
     }
     if (project->tab_count > previous_tab_count) {
         SessionTabState *state = &session->tab_states.items[tab_index];
+        state->is_restored = true;
         state->use_sequence = tab->use_sequence;
         state->positions = tab->positions;
         session->use_sequence = maximum(session->use_sequence, tab->use_sequence);
@@ -126,13 +181,23 @@ static void session_restore_tab(App *app, uint32_t slot, const SessionTab *tab, 
             state->is_restore_pending = true;
             session->restore_pending_position_count += 1;
         }
+        bool is_of_first_project = slot == session->restore_first_slot;
+        uint32_t first_tab_index = session->restore_first_tab_index;
+        if (is_of_first_project && tab_position == session->restore_first_tab) {
+            session->restore_first_tab_index = tab_index;
+        } else if (is_of_first_project && tab_position < session->restore_first_tab && first_tab_index != INVALID_INDEX) {
+            uint32_t position = 0;
+            while (project->tab_indices[position] != first_tab_index) position += 1;
+            memmove(&project->tab_indices[position + 1], &project->tab_indices[position],
+                    (project->tab_count - 1 - position) * sizeof(uint32_t));
+            project->tab_indices[position] = tab_index;
+        }
     }
     bool is_chosen_by_restore = previous_tab_index == session->restore_active_tab_indices[slot];
-    if (previous_tab_index == INVALID_INDEX || (tab->is_active && is_chosen_by_restore)) {
-        session->restore_active_tab_indices[slot] = tab_index;
-    } else {
-        tab_select(app, previous_tab_index);
-    }
+    bool is_left_active = previous_tab_index == INVALID_INDEX || (tab->is_active && is_chosen_by_restore);
+    if (is_left_active) session->restore_active_tab_indices[slot] = tab_index;
+    // Also for the tab that is active already: its position may be another one now.
+    tab_select(app, is_left_active ? tab_index : previous_tab_index);
     if (previous_project_index != INVALID_INDEX) project_select(app, previous_project_index);
 }
 
@@ -145,7 +210,6 @@ static void session_restore_tabs(App *app, uint32_t tab_limit, uint64_t time_lim
     session->is_restore_step_running = true;
     uint64_t start_nanoseconds = time_now_nanoseconds();
     uint32_t first_tab = session->restore_next_tab;
-    uint32_t slot = 0;
     uint32_t opened_count = 0;
     bool is_waiting_for_jobs = false;
     while (session->restore_next_tab < content->tab_count && opened_count < tab_limit) {
@@ -154,7 +218,8 @@ static void session_restore_tabs(App *app, uint32_t tab_limit, uint64_t time_lim
         bool has_time =
             time_limit_nanoseconds == UINT64_MAX || time_now_nanoseconds() - start_nanoseconds < time_limit_nanoseconds;
         if (session->restore_next_tab > first_tab && !has_time) break;
-        uint32_t tab_position = session->restore_next_tab;
+        uint32_t tab_position = session_restore_tab_position(session, session->restore_next_tab);
+        uint32_t slot = 0;
         while (tab_position >= content->projects[slot].first_tab + content->projects[slot].tab_count) slot += 1;
         session->restore_next_tab += 1;
         uint32_t project_index = session->restore_project_indices[slot];
@@ -164,7 +229,7 @@ static void session_restore_tabs(App *app, uint32_t tab_limit, uint64_t time_lim
         uint64_t used_size = session->scratch.used_size;
         String resolved_path = {};
         if (session_resolve_file(content->tabs[tab_position].path, &session->scratch, &resolved_path)) {
-            session_restore_tab(app, slot, &content->tabs[tab_position], resolved_path);
+            session_restore_tab(app, slot, tab_position, resolved_path);
             opened_count += 1;
         } else {
             session->restore_missing_file_count += 1;
@@ -235,8 +300,9 @@ static void session_restore_header(App *app, const SessionContent *content) {
 
 static void session_restore_projects(App *app) {
     Session *session = &app->session;
-    const SessionContent *content = &session->restore_content;
+    SessionContent *content = &session->restore_content;
     uint32_t active_project_index = INVALID_INDEX;
+    uint32_t active_slot = INVALID_INDEX;
     for (uint32_t slot = 0; slot < content->project_count; slot += 1) {
         const SessionProject *kept = &content->projects[slot];
         session->restore_project_indices[slot] = INVALID_INDEX;
@@ -265,6 +331,23 @@ static void session_restore_projects(App *app) {
         if (kept->side_panel_text.size > 0) side_panel_restore_session_text(app, project_index, kept->side_panel_text);
     }
     if (active_project_index != INVALID_INDEX) project_select(app, active_project_index);
+    // The project that is shown: the last one when the file calls none active that is still there.
+    // Where the file names it twice, what it says first holds.
+    for (uint32_t slot = 0; slot < content->project_count && app->active_project_index != INVALID_INDEX; slot += 1) {
+        bool is_shown = session->restore_project_indices[slot] == app->active_project_index;
+        if (is_shown && active_slot == INVALID_INDEX) active_slot = slot;
+    }
+    if (active_slot == INVALID_INDEX || content->projects[active_slot].tab_count == 0) return;
+    // A file may call several tabs of a project active, of which the last one ends up active: only
+    // that one is called so from here on, as it is opened first and nothing would take over from it.
+    const SessionProject *first = &content->projects[active_slot];
+    session->restore_first_slot = active_slot;
+    session->restore_first_tab = first->first_tab;
+    for (uint32_t index = 0; index < first->tab_count; index += 1) {
+        if (content->tabs[first->first_tab + index].is_active) session->restore_first_tab = first->first_tab + index;
+        content->tabs[first->first_tab + index].is_active = false;
+    }
+    content->tabs[session->restore_first_tab].is_active = true;
 }
 
 void session_restore(App *app) {
@@ -318,6 +401,8 @@ void session_update_restore(App *app) {
     if (session->is_restore_running) {
         session_restore_tabs(app, SESSION_RESTORE_TABS_PER_FRAME, session->restore_step_nanoseconds);
     }
+    // The frame that takes the last job comes here.
+    if (session->is_restore_message_due && app->jobs.started_count == 0) session_report_restore(app);
     if (session->restore_pending_position_count == 0) return;
     for (uint32_t tab_index = 0; tab_index < APP_TAB_LIMIT; tab_index += 1) {
         SessionTabState *state = &session->tab_states.items[tab_index];

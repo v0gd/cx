@@ -380,14 +380,12 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
     const struct stat *old_status = &target->old_status;
     int32_t old_descriptor = target->old_descriptor;
     uint32_t old_mode = old_status->st_mode & PERMISSION_BITS;
-    bool has_changed_old_mode = false;
-    if (old_descriptor < 0 && target->old_write_descriptor >= 0) {
-        old_descriptor = target->old_write_descriptor;
-        // Only the owner gets through here, and the old bits come back as soon as the extended
-        // attributes are read.
-        has_changed_old_mode =
-            (old_mode & S_IRUSR) == 0 && file_operation_set_mode(operations, old_descriptor, old_mode | S_IRUSR) == 0;
-    }
+    if (old_descriptor < 0) old_descriptor = target->old_write_descriptor;
+    // The read bit is what lets extended attributes be read, also through a descriptor that an
+    // access control list let the process open for reading. Only the owner gets through here, and
+    // the old bits come back as soon as the extended attributes are read.
+    bool has_changed_old_mode = old_descriptor >= 0 && (old_mode & S_IRUSR) == 0 &&
+                                file_operation_set_mode(operations, old_descriptor, old_mode | S_IRUSR) == 0;
     // The permission bits and the access control list of the old file may forbid writing extended
     // attributes, so those come first.
     if (old_descriptor >= 0) attributes_keep(operations, old_descriptor, temporary_descriptor);

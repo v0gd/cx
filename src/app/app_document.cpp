@@ -44,6 +44,16 @@ uint32_t app_document_find(const App *app, String resolved_path) {
 
 // A limit of the application is in the way, not the path: the name is enough to say which file
 // or directory is meant, and leaves room for the reason.
+StringBuilder app_document_begin_message(App *app, MessageKind kind, uint32_t document_index) {
+    StringBuilder message = status_line_begin_message(app, kind);
+    uint32_t tab_index = tab_find_for_document(app, document_index);
+    if (tab_index != INVALID_INDEX && app->tabs[tab_index].project_index != app->active_project_index) {
+        string_builder_append(&message, path_file_name(project_path(app, app->tabs[tab_index].project_index)));
+        string_builder_append(&message, string_literal(": "));
+    }
+    return message;
+}
+
 static void app_document_report_path(App *app, String problem, String path, String reason) {
     StringBuilder message = status_line_begin_message(app, MessageKind::Error);
     string_builder_append(&message, problem);
@@ -296,15 +306,18 @@ void app_document_handle_load_job(App *app, uint32_t job_index) {
         return;
     }
     if (result->result != FileResult::Ok) {
-        StringBuilder message = status_line_begin_message(app, MessageKind::Error);
-        string_builder_append(&message, string_literal("cannot load "));
-        // As in app_document_report_path: a file that is too large is refused by a limit, not for its path.
-        bool is_limit = result->result == FileResult::TooLarge;
-        String path = app_document_path(app, document_index);
-        status_line_append_path(&message, is_limit ? app_document_name(app, document_index) : path);
-        string_builder_append(&message, string_literal(": "));
-        file_result_append_message(&message, result->result);
-        status_line_end_message(app, &message);
+        if (!session_take_load_failure(app, document_index)) {
+            // As in app_document_report_path: a file that is too large is refused by a limit, not for its path.
+            bool is_limit = result->result == FileResult::TooLarge;
+            StringBuilder message = is_limit ? app_document_begin_message(app, MessageKind::Error, document_index)
+                                             : status_line_begin_message(app, MessageKind::Error);
+            string_builder_append(&message, string_literal("cannot load "));
+            String path = app_document_path(app, document_index);
+            status_line_append_path(&message, is_limit ? app_document_name(app, document_index) : path);
+            string_builder_append(&message, string_literal(": "));
+            file_result_append_message(&message, result->result);
+            status_line_end_message(app, &message);
+        }
         tabs_close_for_document(app, document_index);
         if (entry->is_used && entry->tab_count == 0) {
             entry->is_closing = true;

@@ -4,8 +4,10 @@
 
 static void closing_end(App *app) {
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) app->documents[index].is_discard_allowed = false;
+    bool was_waiting_for_replace_all = app->closing.is_waiting_for_replace_all;
     app->closing = {};
     app->is_draw_needed = true;
+    if (was_waiting_for_replace_all) find_strip_report_replace_all(app);
 }
 
 void closing_cancel(App *app) {
@@ -78,6 +80,15 @@ void closing_update(App *app) {
         closing_end(app);
         return;
     }
+    uint32_t replaced_document_index = find_strip_replace_all_document(app);
+    bool is_waiting_for_replace_all = replaced_document_index != INVALID_INDEX && is_affected[replaced_document_index];
+    if (is_waiting_for_replace_all != closing->is_waiting_for_replace_all) {
+        closing->is_waiting_for_replace_all = is_waiting_for_replace_all;
+        // The user asked for the closing: what it waits for is shown in place of an older problem.
+        if (is_waiting_for_replace_all) status_line_dismiss_problem(app);
+        find_strip_report_replace_all(app);
+    }
+    if (is_waiting_for_replace_all) return;
     bool is_waiting = false;
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         const AppDocument *entry = &app->documents[index];
@@ -109,7 +120,9 @@ static bool closing_begin(App *app, ClosingKind kind) {
     if (app->closing.kind == ClosingKind::Quit) {
         if (kind != ClosingKind::Quit) {
             status_line_set_message(app, MessageKind::Warning,
-                                    string_literal("cx is about to quit and waits for a document to be saved"));
+                                    app->closing.is_waiting_for_replace_all
+                                        ? string_literal("cx is about to quit and waits for replace all to end")
+                                        : string_literal("cx is about to quit and waits for a document to be saved"));
         }
         return false;
     }
@@ -123,6 +136,16 @@ static bool closing_begin(App *app, ClosingKind kind) {
     app->closing.kind = kind;
     app->is_draw_needed = true;
     return true;
+}
+
+void closing_append_waiting_text(const App *app, StringBuilder *message) {
+    const Closing *closing = &app->closing;
+    if (!closing->is_waiting_for_replace_all) return;
+    string_builder_append(message,
+                          closing->kind == ClosingKind::Quit
+                              ? string_literal("before cx quits: ")
+                              : (closing->kind == ClosingKind::Project ? string_literal("before its project is closed: ")
+                                                                       : string_literal("before its tab is closed: ")));
 }
 
 void closing_begin_tab(App *app, uint32_t tab_index) {

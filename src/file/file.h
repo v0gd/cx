@@ -211,11 +211,15 @@ struct FileSaveOutcome {
 //      skipped, and so is an extended attribute larger than FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT:
 //      only content can fail a save. The modification time is never copied.
 //      Extended attributes and the access control list are read through a descriptor of the old
-//      file. An old file that the process may open for writing but not for reading has its
-//      owner's read permission added (fchmod on that descriptor, which only its owner may do) while
-//      its extended attributes are read, and gets its own bits back before the save goes on. Its
-//      extended attributes are not kept when that permission cannot be added or does not let them
-//      be read. An old file that the process may open neither for reading nor for writing hands on
+//      file. Reading extended attributes is a right of its own, which the permission bits give
+//      with the read permission and a descriptor that is open for reading does not carry. An old
+//      file whose owner lacks that permission, which the process opens only for writing or reads
+//      by the grace of its access control list, has it added (fchmod on that descriptor, which
+//      only its owner may do) while its extended attributes are read, and gets its own bits back
+//      before the save goes on. Its extended attributes are not kept when that permission cannot
+//      be added or does not let them be read, as when an entry of the list denies just that
+//      (readextattr). An old file that the process may open neither for reading nor for writing
+//      hands on
 //      neither extended attributes nor its access control list, and the new file keeps the entries
 //      its directory lets it inherit: permission bits are never changed through a name, which
 //      could lead to another file by then.

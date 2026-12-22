@@ -280,10 +280,11 @@ static void test_restore_changed_files() {
     CHECK(session_file_is(&restored));
     app_end();
 
-    // A file that cannot be loaded closes its tab with a message; the others stay.
+    // A file that cannot be loaded closes its tab, which the message of the restore counts; the
+    // others stay.
     CHECK(chmod(test_c_string(shorter), 0) == 0);
     app_begin_again(1000, 600, 2.0f, nullptr, 0);
-    CHECK(message_starts_with("cannot load "));
+    CHECK(message_is("restored without: 1 file that cannot be loaded"));
     model_take(&restored);
     CHECK(restored.project_count == 2 && restored.tab_count == 2 && string_equals(restored.tabs[0].path, shrinking));
     CHECK(app.session.restore_pending_position_count == 0);

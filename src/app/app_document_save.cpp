@@ -3,7 +3,7 @@
 #include "app/closing.h"
 
 void app_document_report(App *app, MessageKind kind, String prefix, uint32_t document_index, String suffix) {
-    StringBuilder message = status_line_begin_message(app, kind);
+    StringBuilder message = app_document_begin_message(app, kind, document_index);
     string_builder_append(&message, prefix);
     string_builder_append(&message, app_document_name(app, document_index));
     string_builder_append(&message, suffix);
@@ -261,6 +261,7 @@ void app_document_handle_save_job(App *app, uint32_t job_index) {
     }
     if (file_result == FileResult::AccessDenied && result->is_file_read_only && !entry->should_replace_read_only_file) {
         entry->pending_question = DocumentQuestion::ReadOnlyFile;
+        entry->is_pending_file_unreadable = result->is_file_unreadable;
         return;
     }
     if (file_result == FileResult::NeedsInPlaceRewrite && !entry->should_rewrite_in_place) {
@@ -291,7 +292,12 @@ static void app_document_ask(App *app, uint32_t document_index) {
         options.button_count = 3;
         options.default_button_index = 2;
     } else if (entry->pending_question == DocumentQuestion::ReadOnlyFile) {
-        string_builder_append(&text, string_literal(" is a read-only file. Replace it with this document all the same?"));
+        string_builder_append(&text, string_literal(" is a read-only file"));
+        if (entry->is_pending_file_unreadable) {
+            string_builder_append(&text, string_literal(" that cannot be read either, so it would lose its extended "
+                                                        "attributes and its access control list"));
+        }
+        string_builder_append(&text, string_literal(". Replace it with this document all the same?"));
         options.button_labels[0] = string_literal("Replace");
     } else {
         string_builder_append(&text, string_literal(" cannot be replaced by a new file: its directory does not allow new "

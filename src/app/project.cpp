@@ -233,7 +233,9 @@ void tab_destroy(App *app, uint32_t tab_index) {
 
 bool tab_close(App *app, uint32_t tab_index) {
     uint32_t document_index = app->tabs[tab_index].document_index;
-    if (app_document_is_unsaved(app, document_index) && app->documents[document_index].tab_count == 1) {
+    bool is_closing_needed =
+        app_document_is_unsaved(app, document_index) || find_strip_replace_all_document(app) == document_index;
+    if (is_closing_needed && app->documents[document_index].tab_count == 1) {
         closing_begin_tab(app, tab_index);
         return false;
     }
@@ -256,7 +258,7 @@ bool project_close(App *app, uint32_t project_index) {
     }
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         if (tab_counts[index] == 0 || tab_counts[index] < app->documents[index].tab_count) continue;
-        if (!app_document_is_unsaved(app, index)) continue;
+        if (!app_document_is_unsaved(app, index) && find_strip_replace_all_document(app) != index) continue;
         closing_begin_project(app, project_index);
         return false;
     }
