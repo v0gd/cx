@@ -181,7 +181,7 @@ static void project_git_execute_tab_base_load(Job *job) {
 static void project_git_execute_diff_compute(Job *job) {
     const ProjectGitJobParameters *parameters = &job->project_git_parameters;
     ProjectGitJobResult *result = &job->project_git_result;
-    result->hunks = array_create<DiffHunk>(DOCUMENT_DIFF_HUNK_LIMIT);
+    result->hunks = array_create<DiffHunk>(maximum<uint64_t>(parameters->diff_hunk_limit, 1));
     result->compute_result = document_diff_compute(&parameters->snapshot, &parameters->diff_base->base,
                                                    PROJECT_GIT_COMPUTE_WORK_LIMIT, &result->hunks, &job->control);
 }

@@ -8,11 +8,15 @@
 #include "text/line_hash.h"
 
 // The oracle is recomputation. The model holds the two texts as plain bytes, cuts them into lines
-// itself and knows nothing of pieces, change logs or hunks that are carried along.
+// itself and knows nothing of pieces, change logs or hunks that are carried along. Its lines are
+// those a diff counts (diff/diff.h): what a newline ends, and what follows the last newline when
+// that is not empty.
 struct ModelText {
     Array<uint8_t> bytes;
     Array<String> lines;       // contents without line terminators
-    Array<uint64_t> hashes;
+    Array<uint64_t> hashes;    // of a last line without a newline: not the hash of its content
+    bool has_unterminated_line;
+    uint64_t document_line_count;   // as a document counts: one more than its newlines
 };
 
 constexpr uint64_t MODEL_TEXT_CAPACITY = 4ull << 20;
@@ -34,18 +38,32 @@ static void model_text_split_lines(ModelText *text) {
     array_clear(&text->lines);
     array_clear(&text->hashes);
     uint64_t line_start = 0;
-    for (uint64_t offset = 0; offset <= text->bytes.count; offset++) {
-        if (offset < text->bytes.count && text->bytes.items[offset] != '\n') continue;
+    text->document_line_count = 1;
+    for (uint64_t offset = 0; offset < text->bytes.count; offset++) {
+        if (text->bytes.items[offset] != '\n') continue;
         uint64_t content_end = offset;
-        if (offset < text->bytes.count && content_end > line_start && text->bytes.items[content_end - 1] == '\r')
-            content_end -= 1;
+        if (content_end > line_start && text->bytes.items[content_end - 1] == '\r') content_end -= 1;
         String *line = array_append(&text->lines);
         uint64_t *hash = array_append(&text->hashes);
         ASSERT(line != nullptr && hash != nullptr);
         *line = {text->bytes.items + line_start, content_end - line_start};
         *hash = line_hash(*line);
         line_start = offset + 1;
+        text->document_line_count += 1;
     }
+    text->has_unterminated_line = line_start < text->bytes.count;
+    if (text->has_unterminated_line) {
+        String *line = array_append(&text->lines);
+        uint64_t *hash = array_append(&text->hashes);
+        ASSERT(line != nullptr && hash != nullptr);
+        *line = {text->bytes.items + line_start, text->bytes.count - line_start};
+        *hash = ~line_hash(*line);
+    }
+}
+
+// True for the last line of a text that does not end with a newline.
+static bool model_line_is_unterminated(const ModelText *text, uint64_t line) {
+    return text->has_unterminated_line && line + 1 == text->lines.count;
 }
 
 static void model_text_set(ModelText *text, String content) {
@@ -69,7 +87,7 @@ static String model_text_string(const ModelText *text) {
 }
 
 // The invariant, literally: the hunks ascend, do not touch, lie inside both texts, and every line
-// outside them is the same text on both sides.
+// outside them is the same text on both sides, with a newline on both or on neither.
 static bool hunks_describe_difference(const DiffHunk *hunks, uint64_t hunk_count, const ModelText *base,
                                       const ModelText *document) {
     uint64_t base_line = 0;
@@ -92,6 +110,9 @@ static bool hunks_describe_difference(const DiffHunk *hunks, uint64_t hunk_count
         }
         for (uint64_t line = 0; line < equal_line_count; line++) {
             if (!string_equals(base->lines.items[base_line + line], document->lines.items[document_line + line]))
+                return false;
+            if (model_line_is_unterminated(base, base_line + line) !=
+                model_line_is_unterminated(document, document_line + line))
                 return false;
         }
         base_line = hunk.base_first_line + hunk.base_line_count;
@@ -223,7 +244,8 @@ static void test_base_create() {
         CHECK(diff_base_create(&base, model_text_string(&model), &control) == DiffBaseResult::Ok);
         CHECK(control.done_size.load() == control.total_size.load());
         CHECK(base.document.size == model.bytes.count);
-        CHECK(base.hashes.count == model.lines.count && document_line_count(&base.document) == model.lines.count);
+        CHECK(base.hashes.count == model.lines.count && document_line_count(&base.document) == model.document_line_count);
+        CHECK(document_diffed_line_count(&base.document) == model.lines.count);
         bool is_equal = base.hashes.count == model.hashes.count;
         for (uint64_t line = 0; is_equal && line < model.hashes.count; line++) {
             is_equal = base.hashes.items[line] == model.hashes.items[line];
@@ -237,7 +259,7 @@ static void test_base_create() {
 
     DiffBase empty_base;
     CHECK(diff_base_create(&empty_base, String{}, nullptr) == DiffBaseResult::Ok);
-    CHECK(empty_base.hashes.count == 1 && empty_base.hashes.items[0] == line_hash(String{}));
+    CHECK(empty_base.hashes.count == 0 && document_diffed_line_count(&empty_base.document) == 0);
     diff_base_destroy(&empty_base);
     model_text_destroy(&model);
 }
@@ -270,20 +292,20 @@ static void test_set_base() {
     document_diff_create(&diff);
 
     uint64_t generation = diff.hunks_generation;
-    document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Present, UINT64_MAX);
     CHECK(diff.base_kind == DiffBaseKind::Present && !diff.has_hunks && diff.needs_compute && diff.hunks.count == 0);
     CHECK(diff.followed_change_sequence == 100 && diff.touched_range_count == 0);
     CHECK(diff.hunks_generation > generation);
 
     generation = diff.hunks_generation;
-    document_diff_set_base(&diff, &document, DiffBaseKind::Absent);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Absent, 0);
     CHECK(diff.base_kind == DiffBaseKind::Absent && diff.has_hunks && !diff.needs_compute && diff.hunks.count == 1);
     CHECK(diff.hunks.items[0].base_first_line == 0 && diff.hunks.items[0].base_line_count == 0);
-    CHECK(diff.hunks.items[0].document_first_line == 0 && diff.hunks.items[0].document_line_count == 21);
+    CHECK(diff.hunks.items[0].document_first_line == 0 && diff.hunks.items[0].document_line_count == 20);
     CHECK(diff.hunks_generation > generation);
 
     generation = diff.hunks_generation;
-    document_diff_set_base(&diff, &document, DiffBaseKind::None);
+    document_diff_set_base(&diff, &document, DiffBaseKind::None, 0);
     CHECK(diff.base_kind == DiffBaseKind::None && !diff.has_hunks && !diff.needs_compute && diff.hunks.count == 0);
     CHECK(diff.hunks_generation > generation);
 
@@ -339,7 +361,7 @@ static void test_compute_and_set_hunks() {
         Document document;
         CHECK(diff_base_create(&base, model_text_string(&base_text), nullptr) == DiffBaseResult::Ok);
         CHECK(document_create(&document, model_text_string(&document_text), seed, nullptr));
-        document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+        document_diff_set_base(&diff, &document, DiffBaseKind::Present, base.hashes.count);
 
         DocumentSnapshot snapshot;
         CHECK(document_snapshot_create(&snapshot, &document, &arena));
@@ -384,6 +406,7 @@ struct DiffTestCoverage {
     uint64_t refine_into_full_hunks_count;
     uint64_t refine_beyond_limits_count;
     uint64_t coarse_compute_count;
+    uint64_t too_many_hunks_compute_count;
     uint64_t installed_count;
     uint64_t installed_with_changes_count;
     uint64_t refused_install_count;
@@ -487,7 +510,7 @@ static void diff_test_open(DiffTest *test, uint64_t seed, uint64_t line_limit, u
     ASSERT(diff_base_create(&test->base, model_text_string(&test->base_text), nullptr) == DiffBaseResult::Ok);
     ASSERT(document_create(&test->document, model_text_string(&test->original_text), seed * 1000, nullptr));
     document_diff_create_with_hunk_capacity(&test->diff, hunk_capacity);
-    document_diff_set_base(&test->diff, &test->document, base_kind);
+    document_diff_set_base(&test->diff, &test->document, base_kind, test->base.hashes.count);
     test->expected_needs_compute = base_kind == DiffBaseKind::Present;
     model_text_read_document(&test->followed_text, &test->document);
     array_clear(&test->touched_flags);
@@ -573,14 +596,17 @@ static void diff_test_check(DiffTest *test, uint64_t generation_before) {
         diff_test_expect(test, !diff->has_hunks && diff->hunks.count == 0 && diff->touched_range_count == 0, "no base");
     } else if (diff->base_kind == DiffBaseKind::Absent) {
         DiffHunk whole = {0, 0, 0, test->followed_text.lines.count};
-        diff_test_expect(test, diff->has_hunks && hunks_are_equal(diff->hunks.items, diff->hunks.count, &whole, 1),
+        diff_test_expect(test,
+                         diff->has_hunks && hunks_are_equal(diff->hunks.items, diff->hunks.count, &whole,
+                                                            whole.document_line_count > 0 ? 1 : 0),
                          "absent base");
         diff_test_expect(test, diff->touched_range_count == 0, "absent base touched ranges");
     } else if (diff->has_hunks) {
         diff_test_expect(
             test, hunks_describe_difference(diff->hunks.items, diff->hunks.count, &test->base_text, &test->followed_text),
             "hunks describe the difference");
-        diff_test_expect(test, touched_ranges_are_valid(diff, test->followed_text.lines.count), "touched ranges are valid");
+        diff_test_expect(test, touched_ranges_are_valid(diff, test->followed_text.document_line_count),
+                         "touched ranges are valid");
         diff_test_expect(test, touched_flags_equal_ranges(&test->touched_flags, diff),
                          "touched ranges are those of the model");
     } else {
@@ -599,10 +625,26 @@ static void diff_test_check(DiffTest *test, uint64_t generation_before) {
     if (diff->hunks.count > 0) memcpy(copy, diff->hunks.items, diff->hunks.count * sizeof(DiffHunk));
 }
 
-// Carries `hunks` and the touched flags across changes one at a time. Returns false when the
-// hunks do not fit into `hunk_capacity`.
+// What is left of the last hunk when the empty last lines of the two texts, which
+// diff_hunks_apply_change knows nothing of, are no lines: `base_line_count` and
+// `document_line_count` are the lines a diff counts.
+static void model_keep_diffed_lines(Array<DiffHunk> *hunks, uint64_t base_line_count, uint64_t document_line_count) {
+    if (hunks->count == 0) return;
+    DiffHunk *hunk = &hunks->items[hunks->count - 1];
+    uint64_t base_end_line = minimum(hunk->base_first_line + hunk->base_line_count, base_line_count);
+    uint64_t document_end_line = minimum(hunk->document_first_line + hunk->document_line_count, document_line_count);
+    hunk->base_first_line = minimum(hunk->base_first_line, base_end_line);
+    hunk->document_first_line = minimum(hunk->document_first_line, document_end_line);
+    hunk->base_line_count = base_end_line - hunk->base_first_line;
+    hunk->document_line_count = document_end_line - hunk->document_first_line;
+    if (hunk->base_line_count == 0 && hunk->document_line_count == 0) hunks->count -= 1;
+}
+
+// Carries `hunks` and the touched flags across changes one at a time, to `document` as it is after
+// them. Returns false when the hunks do not fit into `hunk_capacity`.
 static bool model_follow_changes(Array<DiffHunk> *hunks, uint64_t hunk_capacity, Array<uint8_t> *touched_flags,
-                                 const DocumentChange *changes, uint64_t change_count) {
+                                 const DocumentChange *changes, uint64_t change_count, uint64_t base_line_count,
+                                 const Document *document) {
     uint64_t capacity = hunks->capacity;
     hunks->capacity = hunk_capacity;
     bool is_applied = true;
@@ -612,6 +654,15 @@ static bool model_follow_changes(Array<DiffHunk> *hunks, uint64_t hunk_capacity,
         if (is_applied) touched_flags_apply_change(touched_flags, &changes[index]);
     }
     hunks->capacity = capacity;
+    if (is_applied && change_count > 0) {
+        uint64_t diffed_line_count = document_diffed_line_count(document);
+        model_keep_diffed_lines(hunks, base_line_count, diffed_line_count);
+        // A touched empty last line is in no hunk: the line in front of it is touched instead.
+        if (diffed_line_count < touched_flags->count && touched_flags->items[diffed_line_count] != 0) {
+            touched_flags->items[diffed_line_count] = 0;
+            if (diffed_line_count > 0) touched_flags->items[diffed_line_count - 1] = 1;
+        }
+    }
     return is_applied;
 }
 
@@ -633,7 +684,7 @@ static void diff_test_follow(DiffTest *test) {
     if (had_hunks) {
         expected_hunks_set(test, diff->hunks.items, diff->hunks.count);
         is_applied = is_in_log && model_follow_changes(&test->expected_hunks, test->hunk_capacity, &test->touched_flags,
-                                                       changes, change_count);
+                                                       changes, change_count, test->base.hashes.count, &test->document);
     }
 
     document_diff_follow(diff, &test->document);
@@ -751,7 +802,7 @@ static void diff_test_refine(DiffTest *test, uint64_t line_limit) {
     }
     diff_test_expect(test, is_right && new_index == diff->hunks.count,
                      "refine replaces hunks by what diff_lines finds in them");
-    touched_flags_set_from_ranges(&test->touched_flags, diff, test->followed_text.lines.count);
+    touched_flags_set_from_ranges(&test->touched_flags, diff, test->followed_text.document_line_count);
     arena_rewind(&test->scratch, scratch_used_size);
 }
 
@@ -776,7 +827,14 @@ static void diff_test_compute(DiffTest *test, uint64_t work_limit) {
     DocumentDiffResult result =
         document_diff_compute(&test->snapshot, &test->base, work_limit, &test->computed_hunks, &control);
     test->computed_hunks.capacity = TEST_HUNK_CAPACITY;
-    diff_test_expect(test, result == DocumentDiffResult::Ok || result == DocumentDiffResult::Coarse, "compute result");
+    bool is_coarse = result == DocumentDiffResult::Coarse || result == DocumentDiffResult::TooManyHunks;
+    diff_test_expect(test, result == DocumentDiffResult::Ok || is_coarse, "compute result");
+    uint64_t computed_hunk_capacity = minimum(test->hunk_capacity, TEST_HUNK_CAPACITY);
+    // Hunks that are coarser because the array is full are told apart from those the work limit cut short.
+    diff_test_expect(test,
+                     (result == DocumentDiffResult::TooManyHunks) ==
+                         (is_coarse && test->computed_hunks.count == computed_hunk_capacity),
+                     "TooManyHunks exactly when the coarse hunks fill the array");
     diff_test_expect(test,
                      hunks_describe_difference(test->computed_hunks.items, test->computed_hunks.count, &test->base_text,
                                                &test->snapshot_text),
@@ -788,7 +846,11 @@ static void diff_test_compute(DiffTest *test, uint64_t work_limit) {
     if (work_limit == UINT64_MAX && test->expected_hunks.count <= test->hunk_capacity) {
         diff_test_expect(test, result == DocumentDiffResult::Ok, "compute is exact when nothing limits it");
     }
-    if (result == DocumentDiffResult::Coarse) test->coverage.coarse_compute_count += 1;
+    if (work_limit == UINT64_MAX && test->expected_hunks.count > computed_hunk_capacity) {
+        diff_test_expect(test, result == DocumentDiffResult::TooManyHunks, "more hunks than fit are TooManyHunks");
+    }
+    if (is_coarse) test->coverage.coarse_compute_count += 1;
+    if (result == DocumentDiffResult::TooManyHunks) test->coverage.too_many_hunks_compute_count += 1;
     test->has_snapshot = false;
     test->has_computed_hunks = true;
     test->is_computed_exact = result == DocumentDiffResult::Ok;
@@ -814,9 +876,9 @@ static bool diff_test_install(DiffTest *test) {
     array_clear(&test->touched_flags);
     uint8_t *flags = array_append(&test->touched_flags, test->snapshot.newline_count + 1);
     ASSERT(flags != nullptr);
-    bool is_expected =
-        is_in_log && test->computed_hunks.count <= test->hunk_capacity &&
-        model_follow_changes(&test->expected_hunks, test->hunk_capacity, &test->touched_flags, changes, change_count);
+    bool is_expected = is_in_log && test->computed_hunks.count <= test->hunk_capacity &&
+                       model_follow_changes(&test->expected_hunks, test->hunk_capacity, &test->touched_flags, changes,
+                                            change_count, test->base.hashes.count, &test->document);
 
     DocumentDiff before = *diff;
     bool is_installed = document_diff_set_hunks(diff, &test->document, test->computed_hunks.items,
@@ -865,7 +927,9 @@ static String diff_test_edit_text(DiffTest *test, uint64_t kind) {
     if (kind == 5) text_append_random_lines(&test->edit_bytes, 1 + random_next(random_state) % 3, 12, random_state);
     if (kind >= 6) {
         // Base text, with or without what ends its line, brings equal lines back.
-        String line = test->base_text.lines.items[random_next(random_state) % test->base_text.lines.count];
+        uint64_t base_line_count = test->base_text.lines.count;
+        String line =
+            base_line_count > 0 ? test->base_text.lines.items[random_next(random_state) % base_line_count] : String{};
         uint8_t *copy = array_append(&test->edit_bytes, line.size);
         ASSERT(copy != nullptr);
         if (line.size > 0) memcpy(copy, line.data, line.size);
@@ -1040,14 +1104,18 @@ static void test_random_operations() {
            (unsigned long long)coverage->refine_into_full_hunks_count,
            (unsigned long long)coverage->refine_beyond_limits_count,
            (unsigned long long)coverage->full_touched_ranges_count);
-    printf("  compute: %llu coarse; set_hunks: %llu installed, %llu of them with changes since, %llu refused; exact states "
+    printf("  compute: %llu coarse, %llu of them with too many hunks; set_hunks: %llu installed, %llu of them with changes "
+           "since, %llu refused; exact states "
            "%llu; "
            "at most %llu hunks\n",
-           (unsigned long long)coverage->coarse_compute_count, (unsigned long long)coverage->installed_count,
-           (unsigned long long)coverage->installed_with_changes_count, (unsigned long long)coverage->refused_install_count,
-           (unsigned long long)coverage->exact_state_count, (unsigned long long)coverage->hunk_count_maximum);
+           (unsigned long long)coverage->coarse_compute_count, (unsigned long long)coverage->too_many_hunks_compute_count,
+           (unsigned long long)coverage->installed_count, (unsigned long long)coverage->installed_with_changes_count,
+           (unsigned long long)coverage->refused_install_count, (unsigned long long)coverage->exact_state_count,
+           (unsigned long long)coverage->hunk_count_maximum);
     CHECK(coverage->follow_without_log_count > 0 && coverage->follow_into_full_hunks_count > 0);
     CHECK(coverage->refine_changing_call_count > 0 && coverage->refine_into_full_hunks_count > 0);
+    CHECK(coverage->too_many_hunks_compute_count > 0 &&
+          coverage->too_many_hunks_compute_count < coverage->coarse_compute_count);
     CHECK(coverage->installed_with_changes_count > 0 && coverage->refused_install_count > 0 &&
           coverage->exact_state_count > 0);
     CHECK(coverage->full_touched_ranges_count > 0);
@@ -1124,9 +1192,10 @@ static void test_follow_against_one_by_one() {
         uint64_t random_state = seed;
         uint64_t line_count = 1 + random_next(&random_state) % 4000;
         array_clear(&text);
-        for (uint64_t line = 0; line + 1 < line_count; line++) {
+        // The last line has no newline: every line is one that hunks can hold.
+        for (uint64_t line = 0; line < line_count; line++) {
             *array_append(&text) = 'x';
-            *array_append(&text) = '\n';
+            if (line + 1 < line_count) *array_append(&text) = '\n';
         }
         Document document;
         ASSERT(document_create(&document, String{text.items, text.count}, 0, nullptr));
@@ -1137,7 +1206,7 @@ static void test_follow_against_one_by_one() {
             seed % 4 == 0 ? maximum<uint64_t>(hunks.count + random_next(&random_state) % 8, 1) : HUNK_CAPACITY;
         DocumentDiff diff;
         document_diff_create_with_hunk_capacity(&diff, hunk_capacity);
-        document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+        document_diff_set_base(&diff, &document, DiffBaseKind::Present, UINT64_MAX);
         bool is_followed = seed % 2 == 0;
         if (is_followed)
             CHECK(document_diff_set_hunks(&diff, &document, hunks.items, hunks.count, document.change_sequence));
@@ -1164,7 +1233,8 @@ static void test_follow_against_one_by_one() {
         ASSERT(document_changes_since(&document, start_change_sequence, &changes, &change_count));
         array_clear(&expected_hunks);
         memcpy(array_append(&expected_hunks, hunks.count), hunks.items, hunks.count * sizeof(DiffHunk));
-        bool is_expected = model_follow_changes(&expected_hunks, hunk_capacity, &touched_flags, changes, change_count);
+        bool is_expected = model_follow_changes(&expected_hunks, hunk_capacity, &touched_flags, changes, change_count,
+                                                UINT64_MAX, &document);
         bool is_applied;
         if (is_followed) {
             document_diff_follow(&diff, &document);
@@ -1248,7 +1318,7 @@ static void fixture_open(Fixture *fixture, String base_content, String document_
     ASSERT(diff_base_create(&fixture->base, model_text_string(&fixture->base_text), nullptr) == DiffBaseResult::Ok);
     ASSERT(document_create(&fixture->document, model_text_string(&fixture->original_text), 1, nullptr));
     document_diff_create(&fixture->diff);
-    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present);
+    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present, fixture->base.hashes.count);
     CHECK(fixture_compute(fixture));
 }
 
@@ -1274,7 +1344,7 @@ static bool fixture_hunks_are_valid(Fixture *fixture) {
     return fixture->diff.has_hunks && fixture->diff.followed_change_sequence == fixture->document.change_sequence &&
            hunks_describe_difference(fixture->diff.hunks.items, fixture->diff.hunks.count, &fixture->base_text,
                                      &fixture->document_text) &&
-           touched_ranges_are_valid(&fixture->diff, fixture->document_text.lines.count);
+           touched_ranges_are_valid(&fixture->diff, fixture->document_text.document_line_count);
 }
 
 static bool fixture_has_hunks(const Fixture *fixture, const DiffHunk *hunks, uint64_t hunk_count) {
@@ -1327,12 +1397,12 @@ static void test_return_at_line_end() {
     DiffHunk added = {2, 0, 2, 1};
     CHECK(fixture_hunks_are_valid(&fixture) && fixture_has_hunks(&fixture, &added, 1));
 
-    // At the end of the last line, which has no line terminator.
+    // At the end of the last line, which has no line terminator: with one it is another line.
     fixture_edit(&fixture, fixture.document.size, 0, string_literal("\r\n"));
     document_diff_follow(&fixture.diff, &fixture.document);
     CHECK(fixture_hunks_are_valid(&fixture) && fixture.diff.hunks.count == 2);
     CHECK(!document_diff_refine(&fixture.diff, &fixture.document, &fixture.base, 100, &fixture.scratch));
-    DiffHunk both[2] = {{2, 0, 2, 1}, {4, 0, 5, 1}};
+    DiffHunk both[2] = {{2, 0, 2, 1}, {3, 1, 4, 1}};
     CHECK(fixture_hunks_are_valid(&fixture) && fixture_has_hunks(&fixture, both, 2));
 
     // Joining the lines again restores the base text.
@@ -1383,7 +1453,7 @@ static void test_absent_and_no_base() {
     DiffHunk computed = fixture.diff.hunks.items[0];
     CHECK(fixture.diff.hunks.count == 1);
     for (uint32_t kind = 0; kind < 2; kind++) {
-        document_diff_set_base(&fixture.diff, &fixture.document, kind == 0 ? DiffBaseKind::Absent : DiffBaseKind::None);
+        document_diff_set_base(&fixture.diff, &fixture.document, kind == 0 ? DiffBaseKind::Absent : DiffBaseKind::None, 0);
         fixture_edit(&fixture, 0, 0, string_literal("x\ny\n"));
         // A result of a job that was started for the base before is not installed, and nothing
         // is refined or asks for a job.
@@ -1395,7 +1465,7 @@ static void test_absent_and_no_base() {
         CHECK(!fixture.diff.needs_compute && fixture.diff.touched_range_count == 0);
         CHECK(fixture.diff.followed_change_sequence == fixture.document.change_sequence);
         if (kind == 0) {
-            DiffHunk whole = {0, 0, 0, document_line_count(&fixture.document)};
+            DiffHunk whole = {0, 0, 0, document_diffed_line_count(&fixture.document)};
             CHECK(fixture.diff.has_hunks && fixture_has_hunks(&fixture, &whole, 1));
             CHECK(fixture.diff.hunks_generation > before.hunks_generation);
         } else {
@@ -1680,7 +1750,7 @@ static void test_big_document(uint64_t line_count, uint64_t changed_line_interva
     CHECK(document_create(&document, String{document_bytes.items, document_bytes.count}, 0, nullptr));
     DocumentDiff diff;
     document_diff_create(&diff);
-    document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Present, base.hashes.count);
 
     Array<DiffHunk> computed_hunks = array_create<DiffHunk>(DOCUMENT_DIFF_HUNK_LIMIT);
     DocumentSnapshot snapshot;
@@ -2050,7 +2120,7 @@ static void test_refine_hunk_at_every_limit() {
     CHECK(diff_base_create(&base, model_text_string(&base_text), nullptr) == DiffBaseResult::Ok);
     CHECK(document_create(&document, model_text_string(&original_text), 0, nullptr));
     document_diff_create(&diff);
-    document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Present, base.hashes.count);
     DiffHunk whole = {1, LINE_COUNT, 1, LINE_COUNT};
     CHECK(document_diff_set_hunks(&diff, &document, &whole, 1, document.change_sequence));
     Arena arena = arena_create(4ull << 20);
@@ -2104,7 +2174,7 @@ static void test_huge_line() {
     CHECK(diff_base_create(&base, content, nullptr) == DiffBaseResult::Ok);
     CHECK(document_create(&document, content, 0, nullptr));
     document_diff_create(&diff);
-    document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Present, base.hashes.count);
     Array<DiffHunk> computed_hunks = array_create<DiffHunk>(16);
     Arena arena = arena_create(1 << 20);
     CHECK(document_diff_set_hunks(&diff, &document, nullptr, 0, document.change_sequence));
@@ -2168,7 +2238,8 @@ static void test_line_limit() {
     CHECK(diff_base_create(&base, long_content, &control) == DiffBaseResult::TooManyLines);
     CHECK(is_all_zero(&base, sizeof(base)));
     CHECK(diff_base_create(&base, limit_content, nullptr) == DiffBaseResult::Ok);
-    CHECK(base.hashes.count == DOCUMENT_DIFF_LINE_LIMIT);
+    CHECK(document_line_count(&base.document) == DOCUMENT_DIFF_LINE_LIMIT &&
+          base.hashes.count == DOCUMENT_DIFF_LINE_LIMIT - 1);
 
     Arena arena = arena_create(1 << 20);
     Array<DiffHunk> hunks = array_create<DiffHunk>(16);
@@ -2189,21 +2260,21 @@ static void test_line_limit() {
     CHECK(document_apply_edits(&document, &removal, 1, 0));
     CHECK(document_snapshot_create(&snapshot, &document, &arena));
     CHECK(document_diff_compute(&snapshot, &base, UINT64_MAX, &hunks, nullptr) == DocumentDiffResult::Ok);
-    DiffHunk removed = {DOCUMENT_DIFF_LINE_LIMIT - 1, 1, DOCUMENT_DIFF_LINE_LIMIT - 1, 0};
+    DiffHunk removed = {DOCUMENT_DIFF_LINE_LIMIT - 2, 1, DOCUMENT_DIFF_LINE_LIMIT - 2, 0};
     CHECK(hunks.count == 2 && memcmp(&hunks.items[1], &removed, sizeof(removed)) == 0);
 
     // The diff of a document above the limit keeps following; only the job refuses.
     DocumentDiff diff;
     document_diff_create(&diff);
-    document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Present, base.hashes.count);
     CHECK(document_diff_set_hunks(&diff, &document, &removed, 1, document.change_sequence));
     DocumentEdit insertion = {0, 0, string_literal("\n\n\n")};
     CHECK(document_apply_edits(&document, &insertion, 1, 1));
     document_diff_follow(&diff, &document);
-    DiffHunk followed[2] = {{0, 1, 0, 4}, {DOCUMENT_DIFF_LINE_LIMIT - 1, 1, DOCUMENT_DIFF_LINE_LIMIT + 2, 0}};
+    DiffHunk followed[2] = {{0, 1, 0, 4}, {DOCUMENT_DIFF_LINE_LIMIT - 2, 1, DOCUMENT_DIFF_LINE_LIMIT + 1, 0}};
     CHECK(diff.has_hunks && hunks_are_equal(diff.hunks.items, diff.hunks.count, followed, 2));
     CHECK(!document_diff_refine(&diff, &document, &base, UINT64_MAX, &arena));
-    DiffHunk refined[2] = {{1, 0, 1, 3}, {DOCUMENT_DIFF_LINE_LIMIT - 1, 1, DOCUMENT_DIFF_LINE_LIMIT + 2, 0}};
+    DiffHunk refined[2] = {{1, 0, 1, 3}, {DOCUMENT_DIFF_LINE_LIMIT - 2, 1, DOCUMENT_DIFF_LINE_LIMIT + 1, 0}};
     CHECK(diff.has_hunks && hunks_are_equal(diff.hunks.items, diff.hunks.count, refined, 2));
     CHECK(document_snapshot_create(&snapshot, &document, &arena));
     hunks.count = 1;
@@ -2236,7 +2307,7 @@ static void test_follow_work_limit() {
         uint64_t change_count = kind % 2 == 0 ? 12 : 16;
         Document document;
         CHECK(document_create(&document, String{bytes.items, bytes.count}, 0, nullptr));
-        document_diff_set_base(&diff, &document, DiffBaseKind::Present);
+        document_diff_set_base(&diff, &document, DiffBaseKind::Present, UINT64_MAX);
         if (kind < 2) CHECK(document_diff_set_hunks(&diff, &document, hunks.items, hunks.count, 0));
         for (uint64_t change = 0; change < change_count; change++) {
             DocumentEdit edit = {change % 2 == 0 ? 0 : document.size, 0, string_literal("\n")};
@@ -2251,6 +2322,7 @@ static void test_follow_work_limit() {
             CHECK(diff_hunks_apply_change(&expected_hunks, changes[change].first_line, changes[change].removed_newline_count,
                                           changes[change].inserted_newline_count));
         }
+        model_keep_diffed_lines(&expected_hunks, UINT64_MAX, document_diffed_line_count(&document));
 
         uint64_t generation = diff.hunks_generation;
         diff.needs_compute = false;

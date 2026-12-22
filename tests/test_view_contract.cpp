@@ -55,24 +55,9 @@ static RowPosition random_row(Harness *harness, uint64_t *state) {
     return position;
 }
 
-static const char *const TYPED[] = {"a",
-                                    "b ",
-                                    "\t",
-                                    "\n",
-                                    "\r",
-                                    "\r\n",
-                                    "\xCC\x81",
-                                    "\xE6\xBC",
-                                    "\xA2",
-                                    "\xE6\xBC\xA2",
-                                    "{",
-                                    "x\ny",
-                                    "\xE2\x80\x8D",
-                                    "",
-                                    "\xF0\x9F\x92\xBB",
-                                    "\xF0\x9F\x87\xA8",
-                                    "  ",
-                                    "//"};
+static const char *const TYPED[] = {
+    "a", "b ", "\t", "\n",   "\r",           "\r\n", "\xCC\x81",         "\xE6\xBC",         "\xA2", "\xE6\xBC\xA2",
+    "{", "}",  ")",  "x\ny", "\xE2\x80\x8D", "",     "\xF0\x9F\x92\xBB", "\xF0\x9F\x87\xA8", "  ",   "//"};
 
 static String random_typed(uint64_t *state) {
     return string_from_c_string(TYPED[random_below(state, sizeof(TYPED) / sizeof(TYPED[0]))]);
@@ -677,7 +662,7 @@ static bool model_step(Harness *harness, uint64_t *state) {
     } else if (kind < 78) {
         String text = random_typed(state);
         snprintf(action_name, sizeof(action_name), "insert of %llu bytes", (unsigned long long)text.size);
-        expected = model_insert_text(&model, text);
+        expected = model_insert_text(&model, options, text);
         edit_kind = text.size > 0 ? ViewEditKind::Typing : ViewEditKind::Other;
         should_snap_carets_behind = true;
         result = view_insert_text(view, document, options, text);

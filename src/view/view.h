@@ -282,7 +282,17 @@ enum struct ViewCommand : uint8_t {
     DeleteToLineEnd,       // the selection, or up to the line terminator; at the end of a line, the line terminator
     // Replaces every selection with options->line_terminator and the indentation in front of the
     // caret in its line, of which at most VIEW_INDENTATION_SIZE_LIMIT bytes are copied, and one
-    // level more behind one of options->indent_increasing_characters.
+    // level more behind one of options->indent_increasing_characters. A level is a tab character
+    // or options->indent_width spaces, as the options say.
+    //
+    // Directly between "{" and "}", "(" and ")" or "[" and "]", where the opening bracket is one
+    // of options->indent_increasing_characters, the closing bracket gets a line of its own behind
+    // the caret's new line, with the indentation of the line of the opening bracket: "f() {|}"
+    // becomes "f() {", a line with one level more that holds the caret, and "}". The selection
+    // counts as the caret: the brackets are the bytes in front of and behind what is replaced.
+    //
+    // Only the bytes next to the caret decide, in a string or a comment as anywhere else: the
+    // command knows nothing of tokens.
     InsertLineTerminator,
     // When every selection is empty: inserts a tab character at each caret, or spaces up to the
     // next indentation level. Otherwise adds one level in front of every touched line that is not
@@ -338,6 +348,14 @@ ViewResult view_execute_command(View *view, Document *document, const Layout *la
 // had to follow) or the group holds DOCUMENT_EDITS_PER_CALL_LIMIT edits. NothingToDo when `text`
 // and every selection are empty. A caret ends behind what it inserted, on a cluster boundary:
 // behind a combining mark that follows it there.
+//
+// One exception to "as they are": when `text` is "}", ")" or "]" and its opening bracket is one of
+// options->indent_increasing_characters, a selection that has only indentation between the start
+// of its line and its start (at most VIEW_INDENTATION_SIZE_LIMIT bytes of it) loses one level of
+// that indentation with the same edit: the tab character directly in front of it, or else the
+// spaces directly in front of it, at most options->indent_width. What stands behind the selection
+// in its line does not matter, and neither does a string or a comment around it: the function
+// knows nothing of tokens. Of two carets in one indentation each takes what the one in front left.
 ViewResult view_insert_text(View *view, Document *document, const ViewOptions *options, String text);
 
 // Replaces every selection with clipboard text. Each "\r\n", "\r" and "\n" in it becomes
@@ -409,6 +427,10 @@ void view_scroll_by(View *view, const Layout *layout, float row_delta, float cel
                     uint32_t viewport_cell_count);
 // Puts the row layout_row_at_scroll_fraction gives at the top, wholly visible. For a scrollbar.
 void view_scroll_to_fraction(View *view, const Layout *layout, double scroll_fraction, uint32_t viewport_row_count);
+// Scrolls as far down as the view goes: the last row stands in the row viewport_row_count / 2 of
+// the viewport, however many rows share its place (ghost rows above the last line). Walks that many
+// rows up from the last row. For the end of a scrollbar.
+void view_scroll_to_end(View *view, const Layout *layout, uint32_t viewport_row_count);
 // Scrolls as little as needed to bring the main caret into the viewport with
 // VIEW_CARET_MARGIN_ROW_COUNT rows above and below it and VIEW_CARET_MARGIN_CELL_COUNT cells left
 // and right of it, or as many as half the viewport has; when the caret's row is further away than

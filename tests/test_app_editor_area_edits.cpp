@@ -283,7 +283,8 @@ static void test_edits_between_frames(uint64_t seed, uint32_t round_count) {
                 String base_text = random_base_text(document_text, &seed, &arena);
                 diff_base_destroy(&fixture.diff_base);
                 CHECK(diff_base_create(&fixture.diff_base, base_text, nullptr) == DiffBaseResult::Ok);
-                document_diff_set_base(&fixture.diff, &fixture.document, DiffBaseKind::Present);
+                document_diff_set_base(&fixture.diff, &fixture.document, DiffBaseKind::Present,
+                                       fixture.diff_base.hashes.count);
                 fixture_frame(&fixture);
                 CHECK(!frame_shows_hunks(&fixture));
                 compute_hunks(&fixture);

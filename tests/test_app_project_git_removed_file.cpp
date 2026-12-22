@@ -30,7 +30,7 @@ static bool tab_is_untouched(const char *step) {
     } else if (tab->diff.base_kind != DiffBaseKind::Present || !tab->diff.has_hunks || tab->diff.hunks.count != 1) {
         problem = "the tab does not have its one hunk";
     } else if (tab->diff.hunks.items[0].document_line_count != 0 ||
-               tab->diff.hunks.items[0].base_line_count != base_lines.count - 1) {
+               tab->diff.hunks.items[0].base_line_count != base_lines.count) {
         problem = "the hunk is not all lines of the base";
     } else if (!tab_matches_base(removed_tab_index, removed_directory, "HEAD", REMOVED_NAME)) {
         problem = "the base is not that of git";
@@ -43,6 +43,7 @@ static bool tab_is_untouched(const char *step) {
 static bool command_leaves_the_tab(Command command) {
     switch (command) {
     case Command::CloseTab:
+    case Command::CloseProject:
     case Command::Open:
     case Command::AddProject:
     case Command::NewDocument:

@@ -293,11 +293,8 @@ struct ProjectGitHead {
     uint32_t branch_name_size;
 };
 
-// Lines of a document as its hunks tell them: a hunk with b base lines and d document lines has
-// min(b, d) modified lines, and its other lines are added (d > b) or removed (b > d). The ends of
-// the two texts are counted as git counts them: the empty line behind the last line terminator of
-// a text is no line, and a last line that has a line terminator in one of the texts only is a line
-// that differs.
+// Lines of a document as its hunks tell them (diff/diff.h): a hunk with b base lines and d document
+// lines has min(b, d) modified lines, and its other lines are added (d > b) or removed (b > d).
 struct ProjectGitLineCounts {
     uint64_t added_count;
     uint64_t modified_count;
@@ -368,6 +365,8 @@ struct ProjectGitJobParameters {
     const ProjectGitChangedList *previous_list;
     uint64_t hashed_file_size_limit;
     uint64_t hashed_size_limit;
+    // DiffCompute: ProjectGit.diff_hunk_limit.
+    uint64_t diff_hunk_limit;
     // RefsList: the arena of the base picker, which the job empties and fills.
     Arena *refs_arena;
 };
@@ -391,8 +390,8 @@ struct ProjectGitJobResult {
     ProjectGitProblem problem;
     GitResult problem_result;
     bool is_blob_known;
-    // DiffCompute. The job reserves `hunks`, for DOCUMENT_DIFF_HUNK_LIMIT hunks, and whoever takes
-    // the job destroys it.
+    // DiffCompute. The job reserves `hunks`, for ProjectGit.diff_hunk_limit hunks, and whoever
+    // takes the job destroys it.
     DocumentDiffResult compute_result;
     Array<DiffHunk> hunks;
     // BaseCheck and ChangedFilesList: git_index_fingerprint when the job ended.
@@ -509,6 +508,9 @@ struct ProjectGit {
     // PROJECT_GIT_HASHED_FILE_SIZE_LIMIT and PROJECT_GIT_HASHED_SIZE_LIMIT unless a test changes them.
     uint64_t hashed_file_size_limit;
     uint64_t hashed_size_limit;
+    // The hunks a comparison of a tab may have, at least one: DOCUMENT_DIFF_HUNK_LIMIT unless a
+    // test changes it, which is how a test of a few lines gets a comparison beyond the limit.
+    uint64_t diff_hunk_limit;
     // Runs that finished, and those of them whose list was not current: for tests and measurements.
     uint64_t list_run_count;
     uint64_t list_stale_run_count;
@@ -547,6 +549,12 @@ struct ProjectGitTab {
     // nothing is computed until it changes.
     bool has_refusal;
     uint64_t refused_change_sequence;
+    // The comparison whose hunks Tab.diff holds found more hunks than fit (DocumentDiffResult::
+    // TooManyHunks): the last hunk holds every line below the others. The status line says so
+    // beside the counts while it is true, "coarse diff: too many hunks", and a message says it
+    // once, when a comparison first finds it; the comparisons that find it again while the
+    // document is edited say nothing more.
+    bool is_hunk_limit_reached;
     // AppDocument.saved_state_id as the tab saw it last: when it moves on, the document was saved
     // or loaded again and the changed files are listed again.
     bool has_seen_saved_state;
@@ -766,7 +774,8 @@ ProjectGitRepositoryState project_git_shown_repository_state(const ProjectGit *g
 //   - for the active tab, when its document has a file in the work tree: "+12 ~3 -5", the lines
 //     its hunks add, modify and remove (ProjectGitLineCounts) in the colors of the hunk markers;
 //     "comparing" while the base or the first hunks are awaited; or why there is no diff,
-//     "no diff: stored in Git LFS".
+//     "no diff: stored in Git LFS". Behind the counts, in the warning color,
+//     "coarse diff: too many hunks" while ProjectGitTab.is_hunk_limit_reached.
 // The lines are counted once per DocumentDiff.hunks_generation, at most
 // PROJECT_GIT_COUNTED_HUNK_LIMIT hunks per frame; until a count has finished the item shows the
 // counts before it. O(1) besides.

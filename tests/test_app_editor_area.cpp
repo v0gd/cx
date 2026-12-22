@@ -241,6 +241,49 @@ static void test_rows_and_line_numbers() {
 }
 
 // Rectangles no window has: nothing is drawn outside them, and no frame fails.
+// With soft wrap the rows are as wide as the viewport shows them, down to the widest cluster: no
+// row reaches out of a viewport of 7 cells or more, where nothing scrolls sideways, and what the
+// layout says a row holds is what the frame draws from its first cell on.
+static void test_soft_wrap_in_a_narrow_viewport() {
+    Fixture fixture = {};
+    fixture_create(&fixture, 1.0f,
+                   string_literal("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n"
+                                  "a_word_that_is_longer_than_every_narrow_row\n\xF3\xA0\x80\x81 six digits\nend"),
+                   Language::PlainText);
+    fixture.settings.should_wrap_lines = true;
+    fixture.settings.should_show_line_numbers = false;
+    UiMetrics metrics = ui_metrics(&fixture.atlas);
+    Color text_color = fixture_color(&fixture, ThemeColor::Text);
+    static RowIterator iterator;
+    for (uint32_t cell_count = 1; cell_count <= 20; cell_count += 1) {
+        fixture.rectangle.width =
+            2.0f * metrics.cell_width + floorf(metrics.cell_width * 1.5f) + (float)cell_count * metrics.cell_width + 1.0f;
+        Layout layout = fixture_layout(&fixture);
+        CHECK(fixture.geometry.viewport_cell_count == cell_count);
+        uint32_t row_cell_limit = maximum(maximum(cell_count, 2u) - 1, WRAP_CELL_COUNT_MINIMUM);
+        CHECK(cell_count < 7 || row_cell_limit == cell_count - 1);
+        fixture_frame(&fixture);
+        row_iterator_set(&iterator, &layout, {0, 0, 0, false});
+        uint32_t row = 0;
+        do {
+            uint8_t scratch[SEGMENT_SIZE_LIMIT];
+            String text = layout_row_text(&layout, &iterator.row, scratch);
+            CHECK(layout_cell_at_offset(&layout, text, (uint32_t)text.size) <= row_cell_limit);
+            // A narrower viewport cuts its rows off: they are as wide as the widest cluster.
+            char row_text[64] = {};
+            bool is_row_shown = cell_count >= 7 && row < fixture.geometry.viewport_row_count;
+            if (is_row_shown && text.size < sizeof(row_text) && text.size > 0 && text.data[0] < 0x80) {
+                memcpy(row_text, text.data, text.size);
+                CHECK(fixture_has_text(&fixture, row, 0, row_text, FontStyle::Regular, text_color));
+            }
+            row += 1;
+        } while (row_iterator_next(&iterator));
+        // 104 letters and spaces and an escape of 6 cells take at least this many rows.
+        CHECK(row >= 110 / row_cell_limit);
+    }
+    fixture_destroy(&fixture);
+}
+
 static void test_degenerate_rectangles() {
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, string_literal(CPP_SAMPLE), Language::Cpp);
@@ -275,6 +318,7 @@ int32_t main() {
     test_geometry();
     test_layout();
     test_rows_and_line_numbers();
+    test_soft_wrap_in_a_narrow_viewport();
     test_degenerate_rectangles();
 
     test_directory_remove(user_directory);

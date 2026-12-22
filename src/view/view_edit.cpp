@@ -163,8 +163,51 @@ ViewResult view_apply_edits(View *view, Document *document, const DocumentEdit *
     return ViewResult::Ok;
 }
 
+String view_options_line_terminator(const ViewOptions *options) {
+    return string_equals(options->line_terminator, string_literal("\r\n")) ? string_literal("\r\n") : string_literal("\n");
+}
+
+static bool is_indentation_byte(uint8_t byte) {
+    return byte == ' ' || byte == '\t';
+}
+
+uint32_t view_indentation_unit(const ViewOptions *options, uint8_t *unit) {
+    if (!options->should_indent_with_spaces) {
+        unit[0] = '\t';
+        return 1;
+    }
+    uint32_t indent_width = clamp<uint32_t>(options->indent_width, 1, VIEW_INDENT_WIDTH_LIMIT);
+    memset(unit, ' ', indent_width);
+    return indent_width;
+}
+
+// The bracket that closes `byte`, or 0 when `byte` is no opening bracket that indents in a
+// document with these options.
+static uint8_t view_closing_bracket(const ViewOptions *options, uint8_t byte) {
+    uint8_t closing = byte == '{' ? '}' : (byte == '(' ? ')' : (byte == '[' ? ']' : 0));
+    if (closing == 0 || string_find_byte(options->indent_increasing_characters, byte, 0) == INVALID_OFFSET) return 0;
+    return closing;
+}
+
+// The bytes of indentation a closing bracket typed at `offset` takes away in front of it: none
+// unless everything between the start of the line and `offset` is indentation.
+static uint64_t view_outdented_size(const Document *document, const ViewOptions *options, uint64_t offset) {
+    LineRange line_range = document_line_range(document, document_line_at_offset(document, offset));
+    uint64_t size_before = offset - line_range.start_offset;
+    if (size_before == 0 || size_before > VIEW_INDENTATION_SIZE_LIMIT) return 0;
+    uint8_t bytes_before[VIEW_INDENTATION_SIZE_LIMIT];
+    document_read(document, line_range.start_offset, bytes_before, size_before);
+    for (uint64_t index = 0; index < size_before; index += 1) {
+        if (!is_indentation_byte(bytes_before[index])) return 0;
+    }
+    if (bytes_before[size_before - 1] == '\t') return 1;
+    uint64_t indent_width = clamp<uint32_t>(options->indent_width, 1, VIEW_INDENT_WIDTH_LIMIT);
+    uint64_t size = 0;
+    while (size < size_before && size < indent_width && bytes_before[size_before - 1 - size] == ' ') size += 1;
+    return size;
+}
+
 ViewResult view_insert_text(View *view, Document *document, const ViewOptions *options, String text) {
-    (void)options;
     view_follow_document(view, document);
     if (document->is_undo_unfinished || document->is_redo_unfinished) return ViewResult::Refused;
     if (text.size > DOCUMENT_ADDED_SIZE_LIMIT) return ViewResult::Refused;
@@ -172,13 +215,27 @@ ViewResult view_insert_text(View *view, Document *document, const ViewOptions *o
     DocumentEdit *edits = arena_allocate_array<DocumentEdit>(&view->scratch, selection_count);
     Selection *selections_after = arena_allocate_array<Selection>(&view->scratch, selection_count);
     ASSERT(edits != nullptr && selections_after != nullptr);
+    bool is_closing_bracket = false;
+    if (text.size == 1) {
+        const uint8_t opening_brackets[] = {'{', '(', '['};
+        for (uint8_t opening : opening_brackets) {
+            uint8_t closing = view_closing_bracket(options, opening);
+            is_closing_bracket |= closing != 0 && closing == text.data[0];
+        }
+    }
     uint64_t edit_count = 0;
     uint64_t inserted_size = 0;
     uint64_t removed_size = 0;
+    uint64_t previous_end_offset = 0;
     for (uint64_t index = 0; index < selection_count; index += 1) {
         const Selection *selection = &view->selections.items[index];
         uint64_t start_offset = selection_start_offset(selection);
         uint64_t end_offset = selection_end_offset(selection);
+        if (is_closing_bracket) {
+            // A caret further in front in the same indentation has taken its level already.
+            uint64_t outdented_size = view_outdented_size(document, options, start_offset);
+            start_offset -= minimum(outdented_size, start_offset - previous_end_offset);
+        }
         if (end_offset > start_offset || text.size > 0) {
             edits[edit_count] = {start_offset, end_offset - start_offset, text};
             edit_count += 1;
@@ -187,6 +244,7 @@ ViewResult view_insert_text(View *view, Document *document, const ViewOptions *o
         selections_after[index].caret_offset = start_offset + inserted_size - removed_size;
         selections_after[index].anchor_offset = selections_after[index].caret_offset;
         removed_size += end_offset - start_offset;
+        previous_end_offset = end_offset;
     }
     ViewResult result = ViewResult::NothingToDo;
     if (edit_count > 0) {
@@ -278,27 +336,10 @@ ViewResult view_delete(View *view, Document *document, const Layout *layout, Vie
     return result;
 }
 
-String view_options_line_terminator(const ViewOptions *options) {
-    return string_equals(options->line_terminator, string_literal("\r\n")) ? string_literal("\r\n") : string_literal("\n");
-}
-
-static bool is_indentation_byte(uint8_t byte) {
-    return byte == ' ' || byte == '\t';
-}
-
-uint32_t view_indentation_unit(const ViewOptions *options, uint8_t *unit) {
-    if (!options->should_indent_with_spaces) {
-        unit[0] = '\t';
-        return 1;
-    }
-    uint32_t indent_width = clamp<uint32_t>(options->indent_width, 1, VIEW_INDENT_WIDTH_LIMIT);
-    memset(unit, ' ', indent_width);
-    return indent_width;
-}
-
 // An edit and a selection for every selection, the rows of the delete commands, and what
-// InsertLineTerminator inserts at every caret: a line terminator, indentation and one level more.
-static_assert(VIEW_SELECTION_LIMIT * (sizeof(DocumentEdit) + sizeof(Selection) + 2 + VIEW_INDENTATION_SIZE_LIMIT +
+// InsertLineTerminator inserts at every caret: a line terminator, indentation and one level more,
+// and between brackets a line terminator and the indentation again.
+static_assert(VIEW_SELECTION_LIMIT * (sizeof(DocumentEdit) + sizeof(Selection) + 4 + 2 * VIEW_INDENTATION_SIZE_LIMIT +
                                       VIEW_INDENT_WIDTH_LIMIT) +
                   sizeof(CaretRows) + VIEW_SCRATCH_SHARED_SIZE <=
               VIEW_SCRATCH_SIZE);
@@ -335,7 +376,16 @@ ViewResult view_insert_line_terminator(View *view, Document *document, const Vie
             size_before > 0 && bytes_before[size_before - 1] < 0x80 &&
             string_find_byte(options->indent_increasing_characters, bytes_before[size_before - 1], 0) != INVALID_OFFSET;
 
-        uint64_t size = terminator.size + indentation_size + (is_deeper ? unit_size : 0);
+        uint8_t closing_bracket =
+            start_offset > line_range.start_offset && size_before == line_start_size && end_offset < document->size
+                ? view_closing_bracket(options, bytes_before[size_before - 1])
+                : 0;
+        uint8_t byte_behind = 0;
+        if (closing_bracket != 0) document_read(document, end_offset, &byte_behind, 1);
+        bool is_between_brackets = closing_bracket != 0 && byte_behind == closing_bracket;
+
+        uint64_t caret_line_size = terminator.size + indentation_size + (is_deeper ? unit_size : 0);
+        uint64_t size = caret_line_size + (is_between_brackets ? terminator.size + indentation_size : 0);
         uint64_t used_size = view->scratch.used_size;
         uint8_t *bytes = arena_allocate(&view->scratch, size, 1);
         if (bytes == nullptr) {
@@ -345,6 +395,10 @@ ViewResult view_insert_line_terminator(View *view, Document *document, const Vie
         memcpy(bytes, terminator.data, terminator.size);
         memcpy(bytes + terminator.size, line_start, indentation_size);
         if (is_deeper) memcpy(bytes + terminator.size + indentation_size, unit, unit_size);
+        if (is_between_brackets) {
+            memcpy(bytes + caret_line_size, terminator.data, terminator.size);
+            memcpy(bytes + caret_line_size + terminator.size, line_start, indentation_size);
+        }
         String inserted = {bytes, size};
         // Carets at the same depth share one copy, in the arena and in the document.
         if (string_equals(inserted, previous_inserted)) {
@@ -353,9 +407,9 @@ ViewResult view_insert_line_terminator(View *view, Document *document, const Vie
         }
         previous_inserted = inserted;
         edits[index] = {start_offset, end_offset - start_offset, inserted};
-        inserted_size += size;
-        selections_after[index].caret_offset = start_offset + inserted_size - removed_size;
+        selections_after[index].caret_offset = start_offset + inserted_size - removed_size + caret_line_size;
         selections_after[index].anchor_offset = selections_after[index].caret_offset;
+        inserted_size += size;
         removed_size += end_offset - start_offset;
     }
     if (result == ViewResult::Ok) {

@@ -147,7 +147,7 @@ static void test_tab_base_kinds() {
     uint32_t tab_index = open_file(kinds, "untracked.txt");
     CHECK(app.tabs[tab_index].git.base_kind == DiffBaseKind::Absent &&
           app.tabs[tab_index].diff.base_kind == DiffBaseKind::Absent);
-    CHECK(app.tabs[tab_index].diff.hunks.count == 1 && app.tabs[tab_index].diff.hunks.items[0].document_line_count == 2);
+    CHECK(app.tabs[tab_index].diff.hunks.count == 1 && app.tabs[tab_index].diff.hunks.items[0].document_line_count == 1);
     CHECK(project_git_tab_diff_base(&app, tab_index) == nullptr && message_is(""));
 
     tab_index = open_file(kinds, "ignored/build.log");

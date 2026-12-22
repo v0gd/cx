@@ -13,11 +13,21 @@
 // limit instead of by time.
 
 // A maximal run of lines that differ. Between two hunks at least one line is equal on both sides.
+//
+// The lines of a diff are those of git, for hunks and for everything that is made from them (ghost
+// rows, markers, emphasis, counts): a text is a sequence of lines that each end with a newline, and
+// what follows its last newline is a line only when it is not empty. So the empty last line of a
+// text, the place behind its final newline, is no line of a diff: it is in no hunk and is never
+// marked. A last line without a newline is a line, and it differs from a line of the same content
+// that has its newline: where one of two texts ends with a newline and the other does not, their
+// last lines are in a hunk even when their content is equal. Line numbers are those of the texts
+// (text/document.h), which count the same lines from 0.
 struct DiffHunk {
     uint64_t base_first_line;
     uint64_t base_line_count;        // 0 when the hunk only adds lines
     // First document line of the hunk. For a hunk that only removes lines: the document line the
-    // removed lines stand in front of, which is the document's line count when they were at its end.
+    // removed lines stand in front of, which is the empty last line of the document when they were
+    // at its end, and line 0 of an empty document.
     uint64_t document_first_line;
     uint64_t document_line_count;    // 0 when the hunk only removes lines
 };
@@ -31,8 +41,9 @@ constexpr uint64_t DIFF_LINES_LINE_LIMIT = 1ull << 30;
 constexpr uint64_t DIFF_LINES_SHORT_SCRIPT_LINE_COUNT = 128;
 
 // Computes the hunks that turn the base lines into the document lines and appends them to `hunks`,
-// ascending. Lines are equal exactly when their hashes are equal (text/line_hash.h). The line
-// numbers in the hunks count from the first hash of each array.
+// ascending. Lines are equal exactly when their hashes are equal (text/line_hash.h); the caller
+// passes no hash for an empty last line and gives a last line without a newline a hash that no
+// line with a newline has. The line numbers in the hunks count from the first hash of each array.
 //
 // The result favours hunks a person would recognise (anchored on lines that are rare on both sides)
 // over the mathematically shortest edit script, except for small differences

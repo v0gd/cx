@@ -1,3 +1,4 @@
+#include "test_app_file_ends.h"
 #include "test_app_project_git_model.h"
 
 // NextHunk and PreviousHunk from every line, with soft wrap off and on and ghost rows shown and
@@ -179,12 +180,13 @@ static void test_every_line_in_every_setting() {
     end_test("every_line_in_every_setting");
 }
 
-// Two hunks that share the last line: lines removed in front of it and behind it.
+// Two hunks around the last line that has text: lines removed in front of it, and behind it, where
+// they stand in front of the empty last line.
 static void test_hunks_around_the_last_line() {
     String directory = repository_create("last-line", "");
-    write_file(directory, "a.txt", "one\ntwo\nthree\nfour\nfive\nsix");
+    write_file(directory, "a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n");
     commit_all(directory, "first");
-    write_file(directory, "a.txt", "one\nfour");
+    write_file(directory, "a.txt", "one\nfour\n");
     String base_text = base_file_bytes(directory, "HEAD", "a.txt");
     app_begin(700, 420, 1.0f, &directory, 1);
     uint32_t tab_index = open_file(directory, "a.txt");
@@ -196,10 +198,51 @@ static void test_hunks_around_the_last_line() {
     end_test("hunks_around_the_last_line");
 }
 
+// Every pair of ends of test_app_file_ends.h that differs: the hunk commands from every line of the
+// document, the empty last line included, with soft wrap off and on and ghost rows shown and hidden.
+static void test_every_file_end() {
+    file_ends_fill();
+    String directory = repository_create("ends", "");
+    git(directory, "git config core.autocrlf false");
+    char name[32];
+    for (uint32_t index = 0; index < file_end_count; index += 1) {
+        snprintf(name, sizeof(name), "end-%u.txt", index);
+        write_file(directory, name, file_ends[index].base_text);
+    }
+    commit_all(directory, "first");
+    for (uint32_t index = 0; index < file_end_count; index += 1) {
+        snprintf(name, sizeof(name), "end-%u.txt", index);
+        write_file(directory, name, file_ends[index].document_text);
+    }
+    app_begin(700, 420, 1.0f, &directory, 1);
+    uint32_t checked_count = 0;
+    for (uint32_t index = 0; index < file_end_count; index += 1) {
+        if (strcmp(file_ends[index].base_text, file_ends[index].document_text) == 0) continue;
+        snprintf(name, sizeof(name), "end-%u.txt", index);
+        uint32_t tab_index = open_file(directory, name);
+        const char *words[4] = {"no wrap, ghost rows", "wrap, ghost rows", "no wrap, no ghost rows", "wrap, no ghost rows"};
+        for (uint32_t setting = 0; setting < 4; setting += 1) {
+            app.settings.should_wrap_lines = setting % 2 == 1;
+            app.settings.should_show_ghost_rows = setting < 2;
+            CHECK(run("wait"));
+            status_line_set_message(&app, MessageKind::Information, {});
+            char place[96];
+            snprintf(place, sizeof(place), "%s, %s", name, words[setting]);
+            check_from_every_line(tab_index, string_from_c_string(file_ends[index].base_text), place);
+        }
+        checked_count += 1;
+        CHECK(run("key Command+W\nwait"));
+    }
+    CHECK(checked_count + 12 > file_end_count);
+    app_end();
+    end_test("every_file_end");
+}
+
 int main() {
     project_git_tests_begin();
     test_every_line_in_every_setting();
     test_hunks_around_the_last_line();
+    test_every_file_end();
     project_git_tests_end();
     return test_finish("app_project_git_hunk_rows");
 }

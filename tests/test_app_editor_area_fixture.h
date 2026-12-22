@@ -241,7 +241,7 @@ static inline void fixture_set_base(Fixture *fixture, String base_text) {
     CHECK(diff_base_create(&fixture->diff_base, base_text, nullptr) == DiffBaseResult::Ok);
     document_diff_create(&fixture->diff);
     hunk_details_create(&fixture->hunk_details);
-    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present);
+    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present, fixture->diff_base.hashes.count);
     Arena arena = arena_create(64 << 20);
     DocumentSnapshot snapshot = {};
     CHECK(document_snapshot_create(&snapshot, &fixture->document, &arena));

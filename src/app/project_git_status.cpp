@@ -73,45 +73,12 @@ static String project_git_problem_item(ProjectGitProblem problem) {
     return {};
 }
 
-// 1 when the last line of the document is the empty line behind its last line terminator, which is
-// no line as git counts.
-static uint64_t project_git_uncounted_line_count(const Document *document) {
-    LineRange last_line = document_line_range(document, document_line_count(document) - 1);
-    return last_line.start_offset == last_line.end_offset ? 1 : 0;
-}
-
-// The lines of the last hunk as git counts them; `base_document` is null for a file that is not at
-// the base. Only a hunk that reaches the ends of the two documents is counted differently. Where
-// it has lines on one side only, the equal lines in front of it are the last line of one text and
-// a line with a line terminator of the other, which differ for git: they are counted with the hunk.
-static void project_git_count_last_hunk(const DiffHunk *hunk, const Document *document, const Document *base_document,
-                                        uint64_t *base_count, uint64_t *document_count) {
-    *base_count = hunk->base_line_count;
-    *document_count = hunk->document_line_count;
-    if (hunk->document_first_line + hunk->document_line_count != document_line_count(document)) return;
-    if (base_document == nullptr) {
-        *document_count -= project_git_uncounted_line_count(document);
-        return;
-    }
-    if (hunk->base_first_line + hunk->base_line_count != document_line_count(base_document)) return;
-    bool is_one_sided = hunk->base_line_count == 0 || hunk->document_line_count == 0;
-    if (is_one_sided && hunk->base_first_line > 0 && hunk->document_first_line > 0) {
-        *base_count += 1;
-        *document_count += 1;
-    }
-    if (*document_count > 0) *document_count -= project_git_uncounted_line_count(document);
-    if (*base_count > 0) *base_count -= project_git_uncounted_line_count(base_document);
-}
-
 // One step of counting the lines of the hunks as they are now. Returns false while the tab has no
 // counts to show.
 static bool project_git_tab_count_lines(App *app, uint32_t tab_index) {
     Tab *tab = &app->tabs[tab_index];
     ProjectGitTab *tab_git = &tab->git;
     const DocumentDiff *diff = &tab->diff;
-    const Document *document = &app->documents[tab->document_index].document;
-    const DiffBase *diff_base =
-        diff->base_kind == DiffBaseKind::Present ? project_git_tab_diff_base(app, tab_index) : nullptr;
     if (tab_git->has_line_counts && tab_git->counted_hunks_generation == diff->hunks_generation) return true;
     if (!tab_git->is_counting || tab_git->counting_hunks_generation != diff->hunks_generation) {
         tab_git->is_counting = true;
@@ -123,17 +90,10 @@ static bool project_git_tab_count_lines(App *app, uint32_t tab_index) {
     uint64_t end_index = minimum(diff->hunks.count, tab_git->counting_hunk_index + PROJECT_GIT_COUNTED_HUNK_LIMIT);
     for (uint64_t index = tab_git->counting_hunk_index; index < end_index; index += 1) {
         const DiffHunk *hunk = &diff->hunks.items[index];
-        uint64_t base_count = hunk->base_line_count;
-        uint64_t document_count = hunk->document_line_count;
-        // Only the last hunk can reach the ends of the two documents.
-        if (index + 1 == diff->hunks.count && diff->followed_change_sequence == document->change_sequence) {
-            project_git_count_last_hunk(hunk, document, diff_base != nullptr ? &diff_base->document : nullptr, &base_count,
-                                        &document_count);
-        }
-        uint64_t modified_count = minimum(base_count, document_count);
+        uint64_t modified_count = minimum(hunk->base_line_count, hunk->document_line_count);
         counts->modified_count += modified_count;
-        counts->added_count += document_count - modified_count;
-        counts->removed_count += base_count - modified_count;
+        counts->added_count += hunk->document_line_count - modified_count;
+        counts->removed_count += hunk->base_line_count - modified_count;
     }
     tab_git->counting_hunk_index = end_index;
     if (end_index < diff->hunks.count) {
@@ -192,6 +152,8 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
         project_git_add_count_part(app, '+', counts->added_count, ThemeColor::DiffAddedMarker, true);
         project_git_add_count_part(app, '~', counts->modified_count, ThemeColor::DiffModifiedMarker, false);
         project_git_add_count_part(app, '-', counts->removed_count, ThemeColor::DiffRemovedMarker, false);
+        if (tab_git->is_hunk_limit_reached)
+            status_line_add_item(app, string_literal("coarse diff: too many hunks"), ThemeColor::WarningText);
         return;
     }
     tab_git->has_line_counts = false;

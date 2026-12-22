@@ -520,10 +520,21 @@ static void test_ghost_line_tokens() {
           row_starts_with_return(&fixture, 3, TokenKind::Keyword));
     fixture_destroy(&fixture);
 
-    // Lines removed at the end of the document stand at no document line: the all-zero state.
+    // Lines removed at the end of the document stand at its empty last line and start in its state.
+    fixture_create(&fixture, 1.0f, string_literal("/* open\nkept\n"), Language::Cpp);
+    fixture_set_base(&fixture, string_literal("/* open\nkept\nreturn 1;\nreturn 2;\n"));
+    CHECK(fixture.diff.hunks.count == 1 && fixture.diff.hunks.items[0].document_first_line == 2);
+    fixture_frame(&fixture);
+    CHECK(row_starts_with_return(&fixture, 2, TokenKind::Comment) &&
+          row_starts_with_return(&fixture, 3, TokenKind::Comment));
+    fixture_destroy(&fixture);
+
+    // Hunks that stand behind the last line of the document stand at no document line: the all-zero
+    // state. The lines of a diff (diff/diff.h) give no such hunk; the layout takes one all the same.
     fixture_create(&fixture, 1.0f, string_literal("/* open\nkept"), Language::Cpp);
     fixture_set_base(&fixture, string_literal("/* open\nkept\nreturn 1;\nreturn 2; /*\nreturn 3;"));
-    CHECK(fixture.diff.hunks.count == 1 && fixture.diff.hunks.items[0].document_first_line == 2);
+    CHECK(fixture.diff.hunks.count == 1);
+    fixture.diff.hunks.items[0] = {2, 3, 2, 0};
     fixture_frame(&fixture);
     CHECK(row_starts_with_return(&fixture, 2, TokenKind::Keyword) &&
           row_starts_with_return(&fixture, 3, TokenKind::Keyword));

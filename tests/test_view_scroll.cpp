@@ -175,6 +175,12 @@ static void test_random_scrolling(Fixture *fixture, ScrollModel *model) {
                 view_scroll_by(view, layout, row_delta, cell_delta, viewport_row_count, viewport_cell_count);
                 scroll_model_scroll_rows(model, (double)row_delta, viewport_row_count);
                 scroll_model_scroll_cells(model, layout, cell_delta);
+            } else if (choice < 48) {
+                action = "scroll to end";
+                view_scroll_to_end(view, layout, viewport_row_count);
+                model->position = (double)(model->rows.count - 1);
+                scroll_model_limit(model, viewport_row_count);
+                if (layout->wrap_cell_count != 0) model->first_cell = 0.0f;
             } else if (choice < 55) {
                 action = "scroll to fraction";
                 double scroll_fraction = (double)random_below(&random_state, 2001) / 1000.0 - 0.5;

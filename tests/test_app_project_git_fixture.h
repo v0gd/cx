@@ -248,15 +248,17 @@ static inline uint32_t tab_of(String path) {
     return INVALID_INDEX;
 }
 
-// The offsets at which the lines of `text` start, and behind them the size of the text: text with
-// n newlines has n + 1 lines.
+// The offsets at which the lines of `text` start, and behind them the size of the text. The lines
+// are those of a diff (diff/diff.h): what a newline ends, and what follows the last newline when
+// that is not empty.
 static inline uint64_t *line_offsets(String text, uint64_t *line_count) {
-    uint64_t count = 1;
+    uint64_t count = text.size > 0 && text.data[text.size - 1] != '\n' ? 1 : 0;
     for (uint64_t offset = 0; offset < text.size; offset += 1) count += text.data[offset] == '\n' ? 1 : 0;
     uint64_t *offsets = arena_allocate_array<uint64_t>(&git_arena, count + 1);
     ASSERT(offsets != nullptr);
     uint64_t line = 1;
-    for (uint64_t offset = 0; offset < text.size; offset += 1) {
+    offsets[0] = 0;
+    for (uint64_t offset = 0; offset + 1 < text.size; offset += 1) {
         if (text.data[offset] != '\n') continue;
         offsets[line] = offset + 1;
         line += 1;
@@ -267,7 +269,8 @@ static inline uint64_t *line_offsets(String text, uint64_t *line_count) {
 }
 
 // True when `hunks` are valid for the two texts and replacing the base lines of every hunk by its
-// document lines turns `base_text` into `document_text`: outside the hunks the lines are equal.
+// document lines turns `base_text` into `document_text`: outside the hunks the lines are equal,
+// newline for newline.
 static inline bool hunks_turn_into(const DiffHunk *hunks, uint64_t hunk_count, String base_text, String document_text) {
     uint64_t used_size = git_arena.used_size;
     uint64_t base_line_count = 0;
@@ -289,10 +292,7 @@ static inline bool hunks_turn_into(const DiffHunk *hunks, uint64_t hunk_count, S
         String base_part = string_slice(base_text, base_offsets[base_line], base_offsets[base_end_line]);
         String document_part =
             string_slice(document_text, document_offsets[document_line], document_offsets[document_end_line]);
-        // The last line has no terminator: it equals a line only when that is the last one too.
-        bool is_last_equal =
-            (base_end_line == base_line_count) == (document_end_line == document_line_count) || base_end_line == base_line;
-        is_exact = string_equals(base_part, document_part) && is_last_equal;
+        is_exact = string_equals(base_part, document_part);
         if (index == hunk_count) break;
         is_exact = is_exact && hunks[index].base_line_count + hunks[index].document_line_count > 0 &&
                    hunks[index].base_line_count <= base_line_count - base_end_line &&
@@ -440,6 +440,21 @@ static inline void pump_events(uint64_t milliseconds) {
         app_run_frame(&app, events, event_count);
         app_run_until_idle(&app);
     }
+}
+
+// The three numbers the status line shows; false when it shows none.
+static inline bool status_line_counts(ProjectGitLineCounts *counts) {
+    *counts = {};
+    for (uint32_t index = 0; index + 3 <= app.status_line.item_count; index += 1) {
+        const StatusItem *items = &app.status_line.items[index];
+        if (items[0].text_size < 2 || items[0].text[0] != '+' || items[1].text_size < 3 || items[2].text_size < 3) continue;
+        if (!string_starts_with({items[1].text, items[1].text_size}, string_literal(" ~"))) continue;
+        if (!string_starts_with({items[2].text, items[2].text_size}, string_literal(" -"))) continue;
+        return string_parse_uint64({items[0].text + 1, items[0].text_size - 1u}, &counts->added_count) &&
+               string_parse_uint64({items[1].text + 2, items[1].text_size - 2u}, &counts->modified_count) &&
+               string_parse_uint64({items[2].text + 2, items[2].text_size - 2u}, &counts->removed_count);
+    }
+    return false;
 }
 
 // Opens a file and returns its tab.

@@ -228,6 +228,7 @@ void project_git_create(App *app, uint32_t project_index) {
     git->list_job_index = INVALID_INDEX;
     git->hashed_file_size_limit = PROJECT_GIT_HASHED_FILE_SIZE_LIMIT;
     git->hashed_size_limit = PROJECT_GIT_HASHED_SIZE_LIMIT;
+    git->diff_hunk_limit = DOCUMENT_DIFF_HUNK_LIMIT;
 }
 
 void project_git_destroy(App *app, uint32_t project_index) {

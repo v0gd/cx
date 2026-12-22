@@ -158,6 +158,16 @@ static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
     status_line_end_message(app, &message);
 }
 
+static void project_git_tab_report_hunk_limit(App *app, uint32_t tab_index) {
+    const Tab *tab = &app->tabs[tab_index];
+    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+    string_builder_append(&message, path_file_name(app_document_path(app, tab->document_index)));
+    string_builder_append(&message, string_literal(": coarse diff, more than "));
+    string_builder_append_uint64(&message, app->projects[tab->project_index].git.diff_hunk_limit);
+    string_builder_append(&message, string_literal(" hunks: the last hunk holds every line below the others"));
+    status_line_end_message(app, &message);
+}
+
 void project_git_handle_diff_base_release(App *app, uint32_t job_index) {
     project_git_diff_base_remove_job(app, app->jobs.items[job_index].project_git_parameters.diff_base_index);
     job_set_unchanged(app, job_index);
@@ -229,6 +239,7 @@ static bool project_git_tab_start_computing(App *app, uint32_t tab_index, uint32
     parameters->diff_base_index = diff_base_index;
     parameters->diff_base = &app->git_tables.diff_bases[diff_base_index];
     parameters->document_generation = app->documents[tab->document_index].generation;
+    parameters->diff_hunk_limit = app->projects[tab->project_index].git.diff_hunk_limit;
     project_git_diff_base_add_job(app, diff_base_index);
     tab_git->compute_job_index = job_index;
     tab_git->has_computed = true;
@@ -257,12 +268,16 @@ void project_git_handle_diff_compute(App *app, uint32_t job_index) {
             if (tab_git->diff_base_index != INVALID_INDEX) project_git_diff_base_release(app, tab_git->diff_base_index);
             tab_git->diff_base_index = diff_base_index;
             tab_git->next_diff_base_index = INVALID_INDEX;
-            document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present);
+            document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present,
+                                   parameters->diff_base->base.hashes.count);
         }
         if (is_wanted) {
             bool is_too_long = result->compute_result == DocumentDiffResult::TooManyLines;
             // What is not compared has no hunks: those that followed the document so far go.
-            if (is_too_long && !is_next) document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present);
+            if (is_too_long && !is_next) {
+                document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present,
+                                       parameters->diff_base->base.hashes.count);
+            }
             bool is_installed = !is_too_long && document_diff_take_hunks(&tab->diff, &entry->document, &result->hunks,
                                                                          parameters->snapshot.change_sequence);
             // The document of a removed file is empty: its ghost rows stand above its one line,
@@ -280,6 +295,13 @@ void project_git_handle_diff_compute(App *app, uint32_t job_index) {
             tab_git->problem = problem;
             tab_git->problem_result = GitResult::Ok;
             if (is_too_long && is_problem_new) project_git_tab_report_problem(app, tab_index);
+            if (is_installed || is_too_long) {
+                bool was_hunk_limit_reached = tab_git->is_hunk_limit_reached;
+                tab_git->is_hunk_limit_reached = is_installed && result->compute_result == DocumentDiffResult::TooManyHunks;
+                if (tab_git->is_hunk_limit_reached && !was_hunk_limit_reached) {
+                    project_git_tab_report_hunk_limit(app, tab_index);
+                }
+            }
             app->is_draw_needed = true;
         }
     }
@@ -293,8 +315,9 @@ static void project_git_tab_set_base_kind(App *app, uint32_t tab_index, DiffBase
     Tab *tab = &app->tabs[tab_index];
     if (tab->git.compute_job_index != INVALID_INDEX) job_request_cancel(app, tab->git.compute_job_index);
     project_git_tab_release_diff_bases(app, tab_index);
+    tab->git.is_hunk_limit_reached = false;
     if (tab->diff.base_kind == base_kind) return;
-    document_diff_set_base(&tab->diff, &app->documents[tab->document_index].document, base_kind);
+    document_diff_set_base(&tab->diff, &app->documents[tab->document_index].document, base_kind, 0);
     app->is_draw_needed = true;
 }
 

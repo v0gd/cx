@@ -142,11 +142,11 @@ static void test_hunks_by_hand() {
     arena_destroy(&arena);
 }
 
-// Lines removed at the end of the document: ghost rows behind the last line, or a bar below it.
+// Lines removed at the end of the document: ghost rows above the empty last line, or a bar above it.
 static void test_lines_removed_at_the_end() {
     Fixture fixture = {};
-    fixture_create(&fixture, 1.0f, string_literal("a\nb"), Language::PlainText);
-    fixture_set_base(&fixture, string_literal("a\nb\nc\nd"));
+    fixture_create(&fixture, 1.0f, string_literal("a\nb\n"), Language::PlainText);
+    fixture_set_base(&fixture, string_literal("a\nb\nc\nd\n"));
     CHECK(fixture.diff.hunks.count == 1 && fixture.diff.hunks.items[0].document_first_line == 2);
     fixture_frame(&fixture);
     Color removed_color = fixture_color(&fixture, ThemeColor::DiffRemovedBackground);
@@ -171,13 +171,277 @@ static void test_lines_removed_at_the_end() {
     fixture_destroy(&fixture);
 }
 
+// One row of the picture at the end of a file: 'd' a document line outside the hunks, 'a' one of a
+// hunk without base lines, 'm' one of a hunk with both, 'g' a ghost row.
+struct EndRow {
+    char kind;
+    const char *text;
+    bool has_no_newline_words;
+};
+
+constexpr uint32_t END_ROW_CAPACITY = 6;
+
+struct EndCase {
+    const char *base_text;
+    const char *document_text;
+    uint32_t hunk_count;
+    DiffHunk hunks[2];
+    uint32_t row_count;
+    EndRow rows[END_ROW_CAPACITY];
+};
+
+// Every pair of ends, written out by hand from the lines git counts.
+static const EndCase END_CASES[] = {
+    // Both end with a newline, or both without: the empty last line and an equal last line are unmarked.
+    {"one\ntwo\n", "one\ntwo\n", 0, {}, 3, {{'d', "one", false}, {'d', "two", false}, {'d', "", false}}},
+    {"one\ntwo", "one\ntwo", 0, {}, 2, {{'d', "one", false}, {'d', "two", false}}},
+    // Text typed behind the final newline.
+    {"one\ntwo\n",
+     "one\ntwo\nthree",
+     1,
+     {{2, 0, 2, 1}},
+     3,
+     {{'d', "one", false}, {'d', "two", false}, {'a', "three", true}}},
+    {"one\ntwo\n",
+     "one\ntwo\nthree\n",
+     1,
+     {{2, 0, 2, 1}},
+     4,
+     {{'d', "one", false}, {'d', "two", false}, {'a', "three", false}, {'d', "", false}}},
+    // The final newline removed, and added.
+    {"one\ntwo\n", "one\ntwo", 1, {{1, 1, 1, 1}}, 3, {{'d', "one", false}, {'g', "two", false}, {'m', "two", true}}},
+    {"one\ntwo",
+     "one\ntwo\n",
+     1,
+     {{1, 1, 1, 1}},
+     4,
+     {{'d', "one", false}, {'g', "two", true}, {'m', "two", false}, {'d', "", false}}},
+    // The last line modified, with every pair of ends.
+    {"one\ntwo\n",
+     "one\nTWO\n",
+     1,
+     {{1, 1, 1, 1}},
+     4,
+     {{'d', "one", false}, {'g', "two", false}, {'m', "TWO", false}, {'d', "", false}}},
+    {"one\ntwo", "one\nTWO", 1, {{1, 1, 1, 1}}, 3, {{'d', "one", false}, {'g', "two", true}, {'m', "TWO", true}}},
+    {"one\ntwo\n", "one\nTWO", 1, {{1, 1, 1, 1}}, 3, {{'d', "one", false}, {'g', "two", false}, {'m', "TWO", true}}},
+    {"one\ntwo",
+     "one\nTWO\n",
+     1,
+     {{1, 1, 1, 1}},
+     4,
+     {{'d', "one", false}, {'g', "two", true}, {'m', "TWO", false}, {'d', "", false}}},
+    // The last line removed.
+    {"one\ntwo\n", "one\n", 1, {{1, 1, 1, 0}}, 3, {{'d', "one", false}, {'g', "two", false}, {'d', "", false}}},
+    {"one\ntwo", "one\n", 1, {{1, 1, 1, 0}}, 3, {{'d', "one", false}, {'g', "two", true}, {'d', "", false}}},
+    {"one\ntwo\n", "one", 1, {{0, 2, 0, 1}}, 3, {{'g', "one", false}, {'g', "two", false}, {'m', "one", true}}},
+    {"one\ntwo", "one", 1, {{0, 2, 0, 1}}, 3, {{'g', "one", false}, {'g', "two", true}, {'m', "one", true}}},
+    // The last line added behind a line without a newline.
+    {"one", "one\ntwo", 1, {{0, 1, 0, 2}}, 3, {{'g', "one", true}, {'m', "one", false}, {'m', "two", true}}},
+    {"one",
+     "one\ntwo\n",
+     1,
+     {{0, 1, 0, 2}},
+     4,
+     {{'g', "one", true}, {'m', "one", false}, {'m', "two", false}, {'d', "", false}}},
+    // An empty file on either side.
+    {"", "", 0, {}, 1, {{'d', "", false}}},
+    {"", "one", 1, {{0, 0, 0, 1}}, 1, {{'a', "one", true}}},
+    {"", "one\n", 1, {{0, 0, 0, 1}}, 2, {{'a', "one", false}, {'d', "", false}}},
+    {"one", "", 1, {{0, 1, 0, 0}}, 2, {{'g', "one", true}, {'d', "", false}}},
+    {"one\n", "", 1, {{0, 1, 0, 0}}, 2, {{'g', "one", false}, {'d', "", false}}},
+    // Newlines only: a newline more is an added empty line, a newline less a removed one.
+    {"\n\n", "\n\n\n", 1, {{2, 0, 2, 1}}, 4, {{'d', "", false}, {'d', "", false}, {'a', "", false}, {'d', "", false}}},
+    {"\n\n", "\n", 1, {{1, 1, 1, 0}}, 3, {{'d', "", false}, {'g', "", false}, {'d', "", false}}},
+    {"", "\n", 1, {{0, 0, 0, 1}}, 2, {{'a', "", false}, {'d', "", false}}},
+    // "\r\n" ends a line as "\n" does; without the final one the line lacks its newline.
+    {"one\r\ntwo\r\n", "one\r\ntwo", 1, {{1, 1, 1, 1}}, 3, {{'d', "one", false}, {'g', "two", false}, {'m', "two", true}}},
+    {"one\r\ntwo",
+     "one\r\ntwo\r\n",
+     1,
+     {{1, 1, 1, 1}},
+     4,
+     {{'d', "one", false}, {'g', "two", true}, {'m', "two", false}, {'d', "", false}}},
+    {"one\r\ntwo\r\n",
+     "one\r\ntwo\r\nthree",
+     1,
+     {{2, 0, 2, 1}},
+     3,
+     {{'d', "one", false}, {'d', "two", false}, {'a', "three", true}}},
+    {"one\r\ntwo\r\n", "one\r\n", 1, {{1, 1, 1, 0}}, 3, {{'d', "one", false}, {'g', "two", false}, {'d', "", false}}},
+};
+
+static uint32_t count_rectangles_at_x(const Fixture *fixture, float x, Color color) {
+    uint32_t count = 0;
+    for (uint64_t index = 0; index < fixture->list.instances.count; index += 1) {
+        const DrawInstance *instance = &fixture->list.instances.items[index];
+        if (instance->kind == DrawKind::Rectangle && instance->x == x && color_equals(instance->color, color)) count += 1;
+    }
+    return count;
+}
+
+// What the editor area draws for one case: backgrounds, markers in the gutter and on the scrollbar,
+// the words behind a last line without a newline, and nothing of all that anywhere else.
+static void check_end_case(const EndCase *end_case, float scale, bool should_show_ghost_rows) {
+    Fixture fixture = {};
+    Arena arena = arena_create(1 << 20);
+    fixture_create(&fixture, scale, string_from_c_string(end_case->document_text), Language::PlainText);
+    fixture_set_base(&fixture, string_from_c_string(end_case->base_text));
+    fixture.settings.should_show_ghost_rows = should_show_ghost_rows;
+    bool are_hunks_expected = fixture.diff.hunks.count == end_case->hunk_count;
+    for (uint32_t index = 0; are_hunks_expected && index < end_case->hunk_count; index += 1) {
+        are_hunks_expected = memcmp(&fixture.diff.hunks.items[index], &end_case->hunks[index], sizeof(DiffHunk)) == 0;
+    }
+    CHECK(are_hunks_expected);
+    // Ghost rows of a hunk at the first line stand above the row a view starts at.
+    Layout layout = fixture_layout(&fixture);
+    view_scroll_by(&fixture.view, &layout, -(float)END_ROW_CAPACITY, 0.0f, fixture.geometry.viewport_row_count,
+                   fixture.geometry.viewport_cell_count);
+    fixture_frame(&fixture);
+    Color added_color = fixture_color(&fixture, ThemeColor::DiffAddedBackground);
+    Color removed_color = fixture_color(&fixture, ThemeColor::DiffRemovedBackground);
+    Color marker_colors[3] = {fixture_color(&fixture, ThemeColor::DiffAddedMarker),
+                              fixture_color(&fixture, ThemeColor::DiffModifiedMarker),
+                              fixture_color(&fixture, ThemeColor::DiffRemovedMarker)};
+    Color text_color = fixture_color(&fixture, ThemeColor::Text);
+    Color escape_color = fixture_color(&fixture, ThemeColor::EscapeText);
+    Color escape_background = fixture_color(&fixture, ThemeColor::EscapeBackground);
+    float gutter_x = fixture.geometry.gutter.x;
+    UiMetrics metrics = fixture.ui.metrics;
+
+    uint32_t row = 0;
+    uint32_t marker_counts[3] = {};
+    uint32_t added_row_count = 0;
+    uint32_t removed_row_count = 0;
+    uint32_t words_row_count = 0;
+    bool is_picture_expected = true;
+    for (uint32_t index = 0; index < end_case->row_count; index += 1) {
+        const EndRow *expected = &end_case->rows[index];
+        bool is_ghost = expected->kind == 'g';
+        if (is_ghost && !should_show_ghost_rows) continue;
+        bool is_added = expected->kind == 'a' || expected->kind == 'm';
+        uint32_t marker = expected->kind == 'a' ? 0 : expected->kind == 'm' ? 1 : is_ghost ? 2 : 3;
+        uint32_t text_cell_count = (uint32_t)strlen(expected->text);
+        is_picture_expected &= fixture_has_text(&fixture, row, 0, expected->text, FontStyle::Regular, text_color);
+        is_picture_expected &=
+            fixture_count_rectangles(&fixture, row_rectangle(&fixture, row), added_color) == (is_added ? 1u : 0u);
+        is_picture_expected &=
+            fixture_count_rectangles(&fixture, row_rectangle(&fixture, row), removed_color) == (is_ghost ? 1u : 0u);
+        for (uint32_t color = 0; color < 3; color += 1) {
+            is_picture_expected &= fixture_count_rectangles(&fixture, marker_rectangle(&fixture, row),
+                                                            marker_colors[color]) == (color == marker ? 1u : 0u);
+        }
+        // The words stand one cell behind the text, so the cell of a caret at the end stays free.
+        char mask[MASK_CELL_COUNT + 1] = {};
+        for (uint32_t cell = 0; cell < text_cell_count + 11; cell += 1) {
+            mask[cell] = expected->has_no_newline_words && cell > text_cell_count ? '#' : '.';
+        }
+        is_picture_expected &=
+            string_equals(fixture_row_mask(&fixture, row, escape_background, &arena), mask_expect(mask, &arena));
+        if (expected->has_no_newline_words) {
+            is_picture_expected &=
+                fixture_has_text(&fixture, row, text_cell_count + 1, "no newline", FontStyle::Regular, escape_color);
+            words_row_count += 1;
+        }
+        if (marker < 3) marker_counts[marker] += 1;
+        added_row_count += is_added ? 1 : 0;
+        removed_row_count += is_ghost ? 1 : 0;
+        row += 1;
+    }
+    // Nothing besides: no background, marker or word on a row the case does not name.
+    is_picture_expected &= fixture_count_color(&fixture, added_color) == added_row_count;
+    is_picture_expected &= fixture_count_color(&fixture, removed_color) == removed_row_count;
+    is_picture_expected &= fixture_count_color(&fixture, escape_background) == words_row_count;
+    uint32_t escape_glyph_count = 0;
+    for (uint64_t index = 0; index < fixture.list.instances.count; index += 1) {
+        const DrawInstance *instance = &fixture.list.instances.items[index];
+        if (instance->kind != DrawKind::Rectangle && color_equals(instance->color, escape_color)) escape_glyph_count += 1;
+    }
+    is_picture_expected &= escape_glyph_count == words_row_count * 9;
+
+    // Lines removed while ghost rows are hidden: a bar above the line the hunk stands at.
+    uint32_t mark_counts[3] = {};
+    for (uint32_t index = 0; index < end_case->hunk_count; index += 1) {
+        const DiffHunk *hunk = &end_case->hunks[index];
+        mark_counts[hunk->base_line_count == 0 ? 0 : hunk->document_line_count == 0 ? 2 : 1] += 1;
+        if (hunk->document_line_count > 0 || should_show_ghost_rows) continue;
+        // Above the first row the gutter cuts the upper half of the bar off.
+        bool is_first_row = hunk->document_first_line == 0;
+        Rectangle bar = {
+            gutter_x, fixture_row_y(&fixture, (uint32_t)hunk->document_first_line) - (is_first_row ? 0.0f : metrics.border),
+            metrics.cell_width, (is_first_row ? 1.0f : 2.0f) * metrics.border};
+        is_picture_expected &= fixture_count_rectangles(&fixture, bar, marker_colors[2]) == 1;
+        marker_counts[2] += 1;
+    }
+    // One mark per hunk on the right half of the scrollbar track.
+    Rectangle track = fixture.geometry.scrollbar;
+    float mark_x = track.x + floorf(track.width / 2.0f);
+    for (uint32_t color = 0; color < 3; color += 1) {
+        is_picture_expected &= count_rectangles_at_x(&fixture, gutter_x, marker_colors[color]) == marker_counts[color];
+        is_picture_expected &= count_rectangles_at_x(&fixture, mark_x, marker_colors[color]) == mark_counts[color];
+        is_picture_expected &=
+            fixture_count_color(&fixture, marker_colors[color]) == marker_counts[color] + mark_counts[color];
+    }
+    CHECK(is_picture_expected);
+    if (!is_picture_expected || !are_hunks_expected) {
+        printf("  end case %u (scale %.0f, ghost rows %s)\n", (uint32_t)(end_case - END_CASES), (double)scale,
+               should_show_ghost_rows ? "shown" : "hidden");
+    }
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
+static void test_file_ends() {
+    for (uint32_t index = 0; index < sizeof(END_CASES) / sizeof(END_CASES[0]); index += 1) {
+        check_end_case(&END_CASES[index], 1.0f, true);
+        check_end_case(&END_CASES[index], 1.0f, false);
+        check_end_case(&END_CASES[index], 2.0f, true);
+    }
+}
+
+// The words behind a last line without a newline scroll with the line and are cut off by the
+// viewport; no caret goes to them, and a selection does not cover them.
+static void test_no_newline_words_are_no_text() {
+    Fixture fixture = {};
+    Arena arena = arena_create(1 << 20);
+    fixture_create(&fixture, 1.0f, string_literal("one\ntwo\nthree"), Language::PlainText);
+    fixture_set_base(&fixture, string_literal("one\ntwo\n"));
+    Color escape_background = fixture_color(&fixture, ThemeColor::EscapeBackground);
+    Color selection_color = fixture_color(&fixture, ThemeColor::SelectionBackground);
+    view_select_range(&fixture.view, &fixture.document, 0, fixture.document.size);
+    fixture_frame(&fixture);
+    CHECK(string_equals(fixture_row_mask(&fixture, 2, selection_color, &arena), mask_expect("#####", &arena)));
+    CHECK(string_equals(fixture_row_mask(&fixture, 2, escape_background, &arena), mask_expect("......##########", &arena)));
+    ViewOptions options = {};
+    view_select_range(&fixture.view, &fixture.document, fixture.document.size, fixture.document.size);
+    Layout layout = fixture_layout(&fixture);
+    view_execute_command(&fixture.view, &fixture.document, &layout, &options, ViewCommand::MoveRight, false, 10);
+    view_execute_command(&fixture.view, &fixture.document, &layout, &options, ViewCommand::MoveLineEnd, false, 10);
+    CHECK(fixture.view.selections.count == 1 && fixture.view.selections.items[0].caret_offset == fixture.document.size);
+    EditorAreaResult result = fixture_frame(&fixture);
+    CHECK(result.main_caret_rectangle.x == fixture_cell_x(&fixture, 5));
+
+    // In a viewport of eight cells the words begin in sight and end outside: every instance is
+    // inside the clip of the viewport (fixture_frame checks that), and wrapped rows keep them.
+    fixture.rectangle.width = fixture.geometry.viewport.x + 8.0f * fixture.ui.metrics.cell_width +
+                              (fixture.rectangle.width - fixture.geometry.viewport.x - fixture.geometry.viewport.width);
+    fixture_frame(&fixture);
+    CHECK(fixture.geometry.viewport_cell_count == 8);
+    CHECK(fixture_count_color(&fixture, escape_background) == 1);
+    fixture.settings.should_wrap_lines = true;
+    fixture_frame(&fixture);
+    CHECK(fixture_count_color(&fixture, escape_background) == 1);
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
 // A file that is not in the base: every line is added, there is no base document.
 static void test_absent_base() {
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, string_literal("one\ntwo\nthree"), Language::PlainText);
     document_diff_create(&fixture.diff);
     hunk_details_create(&fixture.hunk_details);
-    document_diff_set_base(&fixture.diff, &fixture.document, DiffBaseKind::Absent);
+    document_diff_set_base(&fixture.diff, &fixture.document, DiffBaseKind::Absent, 0);
     fixture.area.diff = &fixture.diff;
     fixture.area.hunk_details = &fixture.hunk_details;
     EditorAreaResult result = fixture_frame(&fixture);
@@ -259,6 +523,8 @@ int32_t main() {
 
     test_hunks_by_hand();
     test_lines_removed_at_the_end();
+    test_file_ends();
+    test_no_newline_words_are_no_text();
     test_absent_base();
     test_frame_before_follow();
     test_emphasis_of_wide_clusters();

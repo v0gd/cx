@@ -14,7 +14,7 @@ static const char *const COMMAND_NAMES[] = {
     "insert line terminator", "indent", "outdent", "toggle line comment", "move lines up", "move lines down", "duplicate lines",
     "undo", "redo",
     "cut", "copy", "paste",
-    "save", "save as", "close tab", "open", "add project", "new document", "next tab", "previous tab",
+    "save", "save as", "close tab", "close project", "open", "add project", "new document", "next tab", "previous tab",
     "select project 1", "select project 2", "select project 3", "select project 4", "select project 5",
     "select project 6", "select project 7", "select project 8", "select project 9",
     "toggle side panel", "toggle soft wrap", "increase font size", "decrease font size", "reset font size", "open settings",
@@ -104,6 +104,7 @@ static const KeyBinding KEY_BINDINGS[] = {
     {Key::S,         COMMAND,           Command::Save,              false},
     {Key::S,         SHIFT | COMMAND,   Command::SaveAs,            false},
     {Key::W,         COMMAND,           Command::CloseTab,          false},
+    {Key::W,         SHIFT | COMMAND,   Command::CloseProject,      false},
     {Key::O,         COMMAND,           Command::Open,              false},
     {Key::O,         SHIFT | COMMAND,   Command::AddProject,        false},
     {Key::N,         COMMAND,           Command::NewDocument,       false},
@@ -203,6 +204,9 @@ void command_execute(App *app, Command command, bool should_extend_selection) {
         break;
     case Command::CloseTab:
         if (tab_index != INVALID_INDEX) tab_close(app, tab_index);
+        break;
+    case Command::CloseProject:
+        if (app->active_project_index != INVALID_INDEX) project_close(app, app->active_project_index);
         break;
     case Command::Open:
     case Command::AddProject: command_open_chosen_path(app); break;

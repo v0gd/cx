@@ -27,6 +27,7 @@ enum struct Command : uint8_t {
     Save,
     SaveAs,
     CloseTab,
+    CloseProject,         // the active project, as a press on the x of its button does
     Open,                 // a file or a directory, through the system panel
     AddProject,
     NewDocument,

@@ -761,6 +761,13 @@ static void run_diff_case(const char *name, const char *file_name, HugeFileKind 
         if (line_count / 4 >= DOCUMENT_DIFF_HUNK_LIMIT) {
             CHECK(last_hunk->document_first_line + last_hunk->document_line_count == document_line_count(&entry->document));
             CHECK(last_hunk->document_line_count > DOCUMENT_DIFF_HUNK_LIMIT / 8);
+            // The status line says that these hunks are not all there are.
+            app.is_draw_needed = true;
+            settle();
+            CHECK(app.tabs[app_active_tab(&app)].git.is_hunk_limit_reached);
+            CHECK(status_has_item("coarse diff: too many hunks"));
+        } else {
+            CHECK(!app.tabs[app_active_tab(&app)].git.is_hunk_limit_reached);
         }
     }
 

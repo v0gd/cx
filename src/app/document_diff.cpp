@@ -2,6 +2,22 @@
 
 #include "text/line_hash.h"
 
+uint64_t document_diffed_line_count(const Document *document) {
+    uint8_t last_byte = '\n';
+    if (document->size > 0) document_read(document, document->size - 1, &last_byte, 1);
+    return document->newline_count + (last_byte == '\n' ? 0 : 1);
+}
+
+// Makes the hashes of the lines of a text (text/line_hash.h), whose last byte is `last_byte` or
+// which is empty, those of the lines a diff counts.
+static void line_hashes_keep_diffed(Array<uint64_t> *hashes, bool is_empty, uint8_t last_byte) {
+    if (is_empty || last_byte == '\n') {
+        hashes->count -= 1;
+    } else {
+        hashes->items[hashes->count - 1] = ~hashes->items[hashes->count - 1];
+    }
+}
+
 DiffBaseResult diff_base_create(DiffBase *base, String text, JobControl *control) {
     *base = {};
     job_control_set_total_size(control, text.size * 2);
@@ -16,6 +32,7 @@ DiffBaseResult diff_base_create(DiffBase *base, String text, JobControl *control
         diff_base_destroy(base);
         return DiffBaseResult::Cancelled;
     }
+    line_hashes_keep_diffed(&base->hashes, text.size == 0, text.size > 0 ? text.data[text.size - 1] : 0);
     return DiffBaseResult::Ok;
 }
 
@@ -62,17 +79,58 @@ static void document_diff_drop_hunks(DocumentDiff *diff, bool needs_compute) {
     diff->hunks_generation += 1;
 }
 
-void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind) {
+// The one hunk of a document whose file is not at the base.
+static void document_diff_add_every_line(DocumentDiff *diff, const Document *document) {
+    uint64_t line_count = document_diffed_line_count(document);
+    array_clear(&diff->hunks);
+    if (line_count > 0) *array_append(&diff->hunks) = {0, 0, 0, line_count};
+}
+
+void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind, uint64_t base_line_count) {
     document_diff_drop_hunks(diff, base_kind == DiffBaseKind::Present);
     diff->base_kind = base_kind;
+    diff->base_line_count = base_kind == DiffBaseKind::Present ? base_line_count : 0;
     diff->followed_change_sequence = document->change_sequence;
     if (base_kind == DiffBaseKind::Absent) {
-        DiffHunk *hunk = array_append(&diff->hunks);
-        if (hunk != nullptr) {
-            hunk->document_line_count = document_line_count(document);
-            diff->has_hunks = true;
-        }
+        document_diff_add_every_line(diff, document);
+        diff->has_hunks = true;
     }
+}
+
+// Takes the empty last lines of the two texts, which follow counts as lines that a change replaced,
+// out of the last hunk: no other hunk can hold them.
+static void hunks_keep_diffed_lines(Array<DiffHunk> *hunks, uint64_t base_line_count, uint64_t document_line_count) {
+    if (hunks->count == 0) return;
+    DiffHunk *hunk = &hunks->items[hunks->count - 1];
+    if (hunk->base_first_line + hunk->base_line_count > base_line_count) {
+        hunk->base_first_line = minimum(hunk->base_first_line, base_line_count);
+        hunk->base_line_count = base_line_count - hunk->base_first_line;
+    }
+    if (hunk->document_first_line + hunk->document_line_count > document_line_count) {
+        hunk->document_first_line = minimum(hunk->document_first_line, document_line_count);
+        hunk->document_line_count = document_line_count - hunk->document_first_line;
+    }
+    if (hunk->base_line_count + hunk->document_line_count == 0) hunks->count -= 1;
+}
+
+// A touched empty last line has widened the last hunk, which ends in front of that line once it
+// holds diffed lines only: the last range reaches back to the line in front, where refine finds the hunk.
+static void touched_ranges_keep_diffed_lines(DocumentLineRange *ranges, uint32_t *range_count,
+                                             uint64_t document_line_count) {
+    if (*range_count == 0) return;
+    DocumentLineRange *range = &ranges[*range_count - 1];
+    if (range->first_line + range->line_count <= document_line_count) return;
+    if (document_line_count == 0) {
+        *range_count -= 1;
+        return;
+    }
+    range->first_line = minimum(range->first_line, document_line_count - 1);
+    range->line_count = document_line_count - range->first_line;
+    if (*range_count < 2) return;
+    DocumentLineRange *previous = range - 1;
+    if (previous->first_line + previous->line_count < range->first_line) return;
+    previous->line_count = document_line_count - previous->first_line;
+    *range_count -= 1;
 }
 
 // Carries the touched ranges across one change and adds the lines the change left behind.
@@ -249,7 +307,7 @@ static bool hunks_follow_changes(Array<DiffHunk> *hunks, const DocumentChange *c
 void document_diff_follow(DocumentDiff *diff, const Document *document) {
     if (diff->followed_change_sequence == document->change_sequence) return;
     if (diff->base_kind == DiffBaseKind::Absent && diff->has_hunks) {
-        diff->hunks.items[0].document_line_count = document_line_count(document);
+        document_diff_add_every_line(diff, document);
         diff->hunks_generation += 1;
     }
     if (diff->base_kind == DiffBaseKind::Present) {
@@ -260,6 +318,9 @@ void document_diff_follow(DocumentDiff *diff, const Document *document) {
                 document_changes_since(document, diff->followed_change_sequence, &changes, &change_count) &&
                 hunks_follow_changes(&diff->hunks, changes, change_count, diff->touched_ranges, &diff->touched_range_count);
             if (is_followed) {
+                uint64_t line_count = document_diffed_line_count(document);
+                hunks_keep_diffed_lines(&diff->hunks, diff->base_line_count, line_count);
+                touched_ranges_keep_diffed_lines(diff->touched_ranges, &diff->touched_range_count, line_count);
                 diff->hunks_generation += 1;
             } else {
                 document_diff_drop_hunks(diff, true);
@@ -306,6 +367,10 @@ static void document_diff_refine_hunk(DocumentDiff *diff, const Document *docume
     }
     for (uint64_t line = 0; line < hunk.document_line_count; line++) {
         hashes[line] = document_hash_line(document, hunk.document_first_line + line);
+    }
+    // The last line of the document is in a hunk only when it has content and no newline.
+    if (hunk.document_first_line + hunk.document_line_count == document_line_count(document)) {
+        hashes[hunk.document_line_count - 1] = ~hashes[hunk.document_line_count - 1];
     }
     Array<DiffHunk> *found_hunks = &diff->refine_hunks;
     if (!diff_lines(base->hashes.items + hunk.base_first_line, hunk.base_line_count, hashes, hunk.document_line_count,
@@ -381,7 +446,7 @@ bool document_diff_refine(DocumentDiff *diff, const Document *document, const Di
                                     hunk.document_line_count <= DOCUMENT_DIFF_REFINE_LINE_LIMIT &&
                                     hunk.base_first_line <= base->hashes.count &&
                                     hunk.base_line_count <= base->hashes.count - hunk.base_first_line &&
-                                    base->hashes.count == document_line_count(&base->document);
+                                    base->hashes.count == diff->base_line_count;
             uint64_t document_size = 0;
             if (is_within_limits) {
                 document_size = document_lines_size(document, hunk.document_first_line, hunk.document_line_count);
@@ -415,14 +480,22 @@ DocumentDiffResult document_diff_compute(const DocumentSnapshot *snapshot, const
     DocumentDiffResult result = DocumentDiffResult::Cancelled;
     Array<uint64_t> hashes = array_create<uint64_t>(line_count);
     if (document_snapshot_hash_lines(snapshot, &hashes, control)) {
+        uint8_t last_byte = 0;
+        for (uint64_t piece_index = snapshot->piece_count; piece_index > 0; piece_index -= 1) {
+            String bytes = document_snapshot_piece_bytes(snapshot, piece_index - 1);
+            if (bytes.size == 0) continue;
+            last_byte = bytes.data[bytes.size - 1];
+            break;
+        }
+        line_hashes_keep_diffed(&hashes, snapshot->size == 0, last_byte);
         Arena scratch = arena_create((base->hashes.count + line_count) * DIFF_SCRATCH_SIZE_PER_LINE);
-        bool is_exact = diff_lines(base->hashes.items, base->hashes.count, hashes.items, line_count, work_limit, &scratch,
+        bool is_exact = diff_lines(base->hashes.items, base->hashes.count, hashes.items, hashes.count, work_limit, &scratch,
                                    hunks, control);
         arena_destroy(&scratch);
         if (is_exact) {
             result = DocumentDiffResult::Ok;
         } else if (!job_control_is_cancel_requested(control)) {
-            result = DocumentDiffResult::Coarse;
+            result = hunks->count == hunks->capacity ? DocumentDiffResult::TooManyHunks : DocumentDiffResult::Coarse;
         }
     }
     array_destroy(&hashes);
@@ -440,10 +513,15 @@ static bool document_diff_install_staged_hunks(DocumentDiff *diff, const Documen
     Array<DiffHunk> *staged_hunks = &diff->staged_hunks;
     bool is_staged = document_changes_since(document, change_sequence, &changes, &change_count) &&
                      hunks_follow_changes(staged_hunks, changes, change_count, touched_ranges, &touched_range_count);
+    if (is_staged && change_count > 0) {
+        uint64_t line_count = document_diffed_line_count(document);
+        hunks_keep_diffed_lines(staged_hunks, diff->base_line_count, line_count);
+        touched_ranges_keep_diffed_lines(touched_ranges, &touched_range_count, line_count);
+    }
     if (is_staged && staged_hunks->count > 0) {
         // Hunks made from another document would send the layout beyond the lines of this one.
         const DiffHunk *last_hunk = &staged_hunks->items[staged_hunks->count - 1];
-        uint64_t line_count = document_line_count(document);
+        uint64_t line_count = document_diffed_line_count(document);
         is_staged = last_hunk->document_first_line <= line_count &&
                     last_hunk->document_line_count <= line_count - last_hunk->document_first_line;
     }

@@ -134,6 +134,7 @@ static Shown promised_change(const KeyBinding *binding) {
     case Command::Open:
     case Command::NewDocument:
     case Command::OpenSettings: return Shown::Tabs;
+    case Command::CloseProject:
     case Command::AddProject: return Shown::Projects;
     case Command::NextTab:
     case Command::PreviousTab: return Shown::ActiveTab;
@@ -395,6 +396,81 @@ static void test_bindings_arrive_as_key_presses() {
     end_test("bindings arrive as key presses");
 }
 
+static bool asks(DocumentQuestion question) {
+    return app.question.is_open && question_open_topic(&app, QuestionOwner::Core) == (uint32_t)question;
+}
+
+// Shift+Command+W is a press on the x of the active project's button: it asks before an unsaved
+// document is lost and closes the project when the answer allows it.
+static void test_close_project_asks_about_unsaved_documents() {
+    begin_state(false);
+    uint32_t project_index = app.active_project_index;
+    CHECK(run("text unsaved\nwait\nkey Shift+Command+W\nwait"));
+    CHECK(app.closing.kind == ClosingKind::Project && asks(DocumentQuestion::CloseUnsaved) && app.project_count == 2);
+    CHECK(run("answer Cancel\nwait") && app.project_count == 2 && app.active_project_index == project_index);
+    CHECK(app.projects[project_index].tab_count == 2 && active_file_is("main.cpp"));
+    CHECK(run("key Shift+Command+W\nwait") && asks(DocumentQuestion::CloseUnsaved));
+    CHECK(run("answer Discard\nwait") && app.project_count == 1 && app.active_project_index != project_index);
+    CHECK(test_file_equals(path_in(repository_directory, "main.cpp"), main_text(false)));
+    // The last project closes as every other; without a project the key does nothing.
+    CHECK(run("key Shift+Command+W\nwait") && app.project_count == 0 && app.active_project_index == INVALID_INDEX);
+    CHECK(run("key Shift+Command+W\nwait") && app.project_count == 0 && message_is(""));
+    app_end();
+    end_test("close project asks about unsaved documents");
+}
+
+// The key table of README.md names every binding of a letter key as append_key_name writes it;
+// the bindings that extend the selection are its "with Shift". And the row of Shift+Command+W says
+// what the key does.
+static void test_readme_names_the_bindings() {
+    // README.md lies beside the directory of this file.
+    String path = string_from_c_string(__FILE__);
+    for (uint32_t separator_count = 0; separator_count < 2 && path.size > 0;) {
+        path.size -= 1;
+        if (path.data[path.size] == '/') separator_count += 1;
+    }
+    String readme = {};
+    test_file_read(path_join(path, string_literal("README.md"), &files.arena), &files.arena, &readme);
+    CHECK(readme.data != nullptr);
+    uint64_t start_offset = string_find(readme, string_literal("\n## Keys\n"), 0);
+    uint64_t end_offset =
+        start_offset == INVALID_OFFSET ? INVALID_OFFSET : string_find(readme, string_literal("\n## "), start_offset + 1);
+    CHECK(end_offset != INVALID_OFFSET);
+    if (end_offset == INVALID_OFFSET) return;
+    String keys = string_slice(readme, start_offset, end_offset);
+
+    uint32_t binding_count = 0;
+    uint32_t named_count = 0;
+    const KeyBinding *bindings = command_key_bindings(&binding_count);
+    for (uint32_t index = 0; index < binding_count; index += 1) {
+        const KeyBinding *binding = &bindings[index];
+        if (binding->key < Key::A || binding->key > Key::Z || binding->should_extend_selection) continue;
+        uint8_t bytes[64];
+        StringBuilder name = {bytes, 0, sizeof(bytes), false};
+        append_key_name(&name, binding);
+        String wanted = string_builder_string(&name);
+        bool is_named = false;
+        for (uint64_t offset = string_find(keys, wanted, 0); offset != INVALID_OFFSET && !is_named;
+             offset = string_find(keys, wanted, offset + 1)) {
+            // "Command+W" is not named by "Shift+Command+W", nor "Control+G" by "Control+Go".
+            uint8_t byte_behind = offset + wanted.size < keys.size ? keys.data[offset + wanted.size] : 0;
+            bool is_whole = keys.data[offset - 1] != '+' && !(byte_behind >= 'a' && byte_behind <= 'z') &&
+                            !(byte_behind >= 'A' && byte_behind <= 'Z');
+            if (!is_whole) continue;
+            is_named = true;
+            if (binding->command != Command::CloseProject) continue;
+            uint64_t row_end_offset = string_find_byte(keys, '\n', offset);
+            CHECK(string_find(string_slice(keys, offset, row_end_offset), string_literal("close project"), 0) !=
+                  INVALID_OFFSET);
+        }
+        CHECK(is_named);
+        if (!is_named) printf("  README.md does not name %.*s\n", (int)wanted.size, (const char *)wanted.data);
+        named_count += 1;
+    }
+    CHECK(named_count > 30);
+    end_test("readme names the bindings");
+}
+
 int main() {
     project_git_tests_begin();
     repository_directory = repository_create("keys", "");
@@ -417,6 +493,8 @@ int main() {
     for (uint32_t index = 0; index < binding_count; index += 1) test_binding(&bindings[index]);
     end_test("every binding");
     test_bindings_arrive_as_key_presses();
+    test_close_project_asks_about_unsaved_documents();
+    test_readme_names_the_bindings();
 
     project_git_tests_end();
     return test_finish("app_key_table");

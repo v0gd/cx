@@ -359,11 +359,32 @@ static void test_clipboard() {
     CHECK(platform_write_clipboard_text(string_literal("kept")) == ClipboardResult::Ok);
     CHECK(run("key Command+A\nkey Command+C\nwait") && message_is("more than 8 MB are selected: nothing was copied"));
     CHECK(clipboard_is(string_literal("kept")));
-    CHECK(run("key Command+X\nwait") && message_is("more than 8 MB are selected: nothing was copied"));
+    CHECK(run("key Command+X\nwait") && message_is("more than 8 MB are selected: nothing was cut, the text is still there"));
     CHECK(clipboard_is(string_literal("kept")) && active_entry()->document.size == large_size && !is_unsaved());
+    // The refused cut left the selection and the text as they were, and there is nothing to undo.
+    const View *cut_view = &app.tabs[app_active_tab(&app)].view;
+    CHECK(cut_view->selections.count == 1 && cut_view->selections.items[0].anchor_offset == 0 &&
+          cut_view->selections.items[0].caret_offset == large_size);
+    CHECK(document_is({large, large_size}));
+    CHECK(run("key Command+Z\nwait") && document_is({large, large_size}) && !is_unsaved());
+    CHECK(run("key Command+A\nwait"));
     CHECK(platform_write_clipboard_text({large, large_size}) == ClipboardResult::Ok);
     CHECK(run("key Command+V\nwait") && message_is("the clipboard holds more than 8 MB: nothing was pasted"));
     CHECK(active_entry()->document.size == large_size && !is_unsaved());
+    // Without a selection a copy and a cut take the line of the caret, and say so when that is too large.
+    app_end();
+    for (uint64_t offset = 0; offset < large_size; offset += 1) large[offset] = (uint8_t)('a' + offset % 26);
+    begin_with_file("large_line.txt", {large, large_size}, &path);
+    CHECK(platform_write_clipboard_text(string_literal("kept")) == ClipboardResult::Ok);
+    CHECK(run("key Command+C\nwait") && message_is("the lines of the carets hold more than 8 MB: nothing was copied"));
+    CHECK(run("key Command+X\nwait") &&
+          message_is("the lines of the carets hold more than 8 MB: nothing was cut, the text is still there"));
+    CHECK(clipboard_is(string_literal("kept")) && document_is({large, large_size}) && !is_unsaved());
+    CHECK(app.tabs[app_active_tab(&app)].view.selections.items[0].caret_offset == 0);
+    app_end();
+    for (uint64_t offset = 0; offset < large_size; offset += 1)
+        large[offset] = offset % 64 == 63 ? '\n' : (uint8_t)('a' + offset % 26);
+    begin_with_file("large_clipboard.txt", {large, large_size}, &path);
     // Exactly at the limit everything works.
     CHECK(run("key Command+Up\nkey Shift+Down\nkey Backspace\nkey Command+A\nwait"));
     uint64_t cut_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

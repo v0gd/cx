@@ -77,7 +77,7 @@ static void model_split_lines(String text, Array<ModelLine> *lines) {
 
 static uint32_t model_wrap_cell_count(const Layout *layout) {
     if (layout->wrap_cell_count == 0) return 0;
-    return layout->wrap_cell_count < 16 ? 16 : layout->wrap_cell_count;
+    return layout->wrap_cell_count < 6 ? 6 : layout->wrap_cell_count;
 }
 
 static uint64_t model_cluster_cell_count(const Layout *layout, Cluster cluster, uint64_t cell) {
@@ -549,7 +549,6 @@ static void check_row_cells(const Layout *layout, String text, uint64_t *random_
     uint64_t wrap_cell_count = model_wrap_cell_count(layout);
     uint64_t cell = 0;
     uint64_t offset = 0;
-    uint64_t cluster_count = 0;
     CHECK(layout_offset_at_cell(layout, text, -1.0f) == 0);
     CHECK(layout_offset_at_cell(layout, text, 0.0f) == 0);
     CHECK(layout_offset_at_cell(layout, text, -INFINITY) == 0);
@@ -562,7 +561,6 @@ static void check_row_cells(const Layout *layout, String text, uint64_t *random_
         if (text.size > 200 && random_below(random_state, text.size / 20) != 0) {
             cell += cell_count;
             offset += cluster.size;
-            cluster_count += 1;
             continue;
         }
         CHECK(layout_cell_at_offset(layout, text, (uint32_t)offset) == cell);
@@ -587,9 +585,8 @@ static void check_row_cells(const Layout *layout, String text, uint64_t *random_
         }
         cell += cell_count;
         offset += cluster.size;
-        cluster_count += 1;
     }
-    CHECK(wrap_cell_count == 0 || cell <= wrap_cell_count || cluster_count == 1);
+    CHECK(wrap_cell_count == 0 || cell <= wrap_cell_count);
     CHECK(layout_cell_at_offset(layout, text, (uint32_t)text.size) == cell);
     CHECK(layout_cell_at_offset(layout, text, UINT32_MAX) == cell);
     CHECK(layout_offset_at_cell(layout, text, (float)cell) == text.size);
@@ -881,7 +878,7 @@ static uint64_t layout_count_rows(const Layout *layout) {
     return row_count;
 }
 
-static const uint32_t COMMON_WRAP_CELL_COUNTS[] = {0, 16, 17, 80};
+static const uint32_t COMMON_WRAP_CELL_COUNTS[] = {0, 6, 17, 80};
 
 static void test_empty_document(Fixture *fixture) {
     static RowIterator iterator;
@@ -984,12 +981,12 @@ static void test_lines_removed_at_document_end(Fixture *fixture) {
     fixture_close_documents(fixture);
 }
 
-static const uint32_t WRAP_CELL_COUNTS[] = {0, 0, 1, 16, 17, 20, 33, 80, 200, 100000, UINT32_MAX};
+static const uint32_t WRAP_CELL_COUNTS[] = {0, 0, 1, 6, 7, 16, 33, 80, 200, 100000, UINT32_MAX};
 static const uint32_t TAB_WIDTHS[] = {0, 1, 2, 3, 4, 4, 8, 16, 100, 5000, UINT32_MAX};
 
 static void test_wide_clusters_at_odd_wrap(Fixture *fixture) {
     static RowIterator iterator;
-    static const uint32_t WRAP_CELL_COUNTS_AROUND_ODD[] = {16, 17, 19, 21, 33};
+    static const uint32_t WRAP_CELL_COUNTS_AROUND_ODD[] = {7, 17, 19, 21, 33};
     fixture_reset(fixture);
     text_append_repeated(&fixture->text, "\xE4\xB8\x96", 1000);
     text_append_literal(&fixture->text, "\na");
@@ -1098,6 +1095,75 @@ static void test_full_segment_wrapped(Fixture *fixture) {
     CHECK(iterator.row.end_offset - iterator.row.start_offset == 1);
     CHECK(row_iterator_next(&iterator) && position_equals(iterator.row.position, {2, 1, 0, false}));
     CHECK(row_iterator_previous(&iterator) && position_equals(iterator.row.position, {2, 0, SEGMENT_STRIDE - 1, false}));
+    fixture_close_documents(fixture);
+}
+
+// The narrowest wrap width is the widest cluster, so that no row has more cells than the wrap
+// width; narrower widths count as it. The rows of a segment stay within their bound there.
+static void test_narrowest_wrap(Fixture *fixture) {
+    static RowIterator iterator;
+    // Every code point and every byte that is no UTF-8: none is wider, and the widest is as wide.
+    uint32_t widest_cell_count = 0;
+    for (uint32_t code_point = 0; code_point <= 0x10FFFF; code_point += 1) {
+        if (code_point >= 0xD800 && code_point <= 0xDFFF) continue;
+        uint8_t bytes[4];
+        uint32_t size = 0;
+        if (code_point < 0x80) {
+            bytes[size++] = (uint8_t)code_point;
+        } else if (code_point < 0x800) {
+            bytes[size++] = (uint8_t)(0xC0 | (code_point >> 6));
+            bytes[size++] = (uint8_t)(0x80 | (code_point & 0x3F));
+        } else if (code_point < 0x10000) {
+            bytes[size++] = (uint8_t)(0xE0 | (code_point >> 12));
+            bytes[size++] = (uint8_t)(0x80 | ((code_point >> 6) & 0x3F));
+            bytes[size++] = (uint8_t)(0x80 | (code_point & 0x3F));
+        } else {
+            bytes[size++] = (uint8_t)(0xF0 | (code_point >> 18));
+            bytes[size++] = (uint8_t)(0x80 | ((code_point >> 12) & 0x3F));
+            bytes[size++] = (uint8_t)(0x80 | ((code_point >> 6) & 0x3F));
+            bytes[size++] = (uint8_t)(0x80 | (code_point & 0x3F));
+        }
+        Cluster cluster = cluster_next(bytes, size);
+        widest_cell_count = maximum<uint32_t>(widest_cell_count, cluster.cell_count);
+    }
+    for (uint32_t byte = 0x80; byte <= 0xFF; byte += 1) {
+        uint8_t bytes[1] = {(uint8_t)byte};
+        widest_cell_count = maximum<uint32_t>(widest_cell_count, cluster_next(bytes, 1).cell_count);
+    }
+    CHECK(widest_cell_count == WRAP_CELL_COUNT_MINIMUM);
+
+    static const uint32_t WRAP_CELL_COUNTS_CHECKED[] = {1, 5, 6, 7, 9, 15};
+    fixture_reset(fixture);
+    text_append_repeated(&fixture->text, "a", SEGMENT_STRIDE + 100);
+    text_append_literal(&fixture->text, "\n");
+    text_append_repeated(&fixture->text, "\t", SEGMENT_STRIDE + 7);
+    text_append_literal(&fixture->text, "\n");
+    // Escapes of 6, 4 and 2 digits, clusters of two cells, words longer than a row and short ones.
+    text_append_repeated(&fixture->text,
+                         "\xF3\xA0\x80\x81\xC2\x85"
+                         "ab\x01 a\xE4\xB8\x96"
+                         "cdefghij k\xF0\x9F\x98\x80 \xF3\xA0\x80\x81\xF3\xA0\x80\x81 l\t\tm ",
+                         300);
+    fixture_check_wraps(fixture, "test_narrowest_wrap", 4, WRAP_CELL_COUNTS_CHECKED, 6, 4);
+    fixture_check_wraps(fixture, "test_narrowest_wrap", 8, WRAP_CELL_COUNTS_CHECKED, 6, 8);
+
+    uint64_t random_state = 1;
+    fixture_open_documents(fixture, &random_state, 0);
+    for (uint32_t wrap_cell_count = 1; wrap_cell_count <= 9; wrap_cell_count += 1) {
+        uint32_t counted_cell_count = maximum(wrap_cell_count, WRAP_CELL_COUNT_MINIMUM);
+        Layout layout = fixture_layout(fixture, false, false, wrap_cell_count, 8);
+        row_iterator_set(&iterator, &layout, {0, 0, UINT32_MAX, false});
+        CHECK(iterator.segment_row_count == (SEGMENT_STRIDE + counted_cell_count - 1) / counted_cell_count);
+        // A tab character of 8 cells fills a row of fewer by itself: one row for each byte.
+        row_iterator_set(&iterator, &layout, {1, 0, UINT32_MAX, false});
+        CHECK(iterator.segment_row_count == (counted_cell_count <= 8 ? SEGMENT_STRIDE : (SEGMENT_STRIDE + 1) / 2));
+        // An escape of 6 digits has a row to itself where the row has 6 cells, and fits it.
+        row_iterator_set(&iterator, &layout, {2, 0, 0, false});
+        uint8_t scratch[SEGMENT_SIZE_LIMIT];
+        String text = layout_row_text(&layout, &iterator.row, scratch);
+        CHECK(layout_cell_at_offset(&layout, text, 4) == 6);
+        CHECK(text.size == (counted_cell_count < 10 ? 4u : 6u));
+    }
     fixture_close_documents(fixture);
 }
 
@@ -1630,6 +1696,7 @@ int main() {
     test_wide_clusters_at_odd_wrap(&fixture);
     test_tab_character_at_row_end(&fixture);
     test_full_segment_wrapped(&fixture);
+    test_narrowest_wrap(&fixture);
     test_combining_marks(&fixture);
     test_segment_boundaries(&fixture);
     test_ghost_lines_longer_than_a_segment(&fixture);

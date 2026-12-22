@@ -162,7 +162,7 @@ static void fixture_set_hunks(Fixture *fixture, String base_text, const DiffHunk
     CHECK(diff_base_create(&fixture->diff_base, base_text, nullptr) == DiffBaseResult::Ok);
     document_diff_create(&fixture->diff);
     hunk_details_create(&fixture->hunk_details);
-    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present);
+    document_diff_set_base(&fixture->diff, &fixture->document, DiffBaseKind::Present, fixture->diff_base.hashes.count);
     CHECK(document_diff_set_hunks(&fixture->diff, &fixture->document, hunks, hunk_count, fixture->document.change_sequence));
     fixture->has_diff = true;
     fixture->area.diff_base = &fixture->diff_base;

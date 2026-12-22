@@ -459,14 +459,58 @@ inline bool model_replace_selections(Model *model, const String *inserted) {
     return true;
 }
 
-inline ViewResult model_insert_text(Model *model, String text) {
+// The closing bracket of `byte` when `byte` is an opening bracket that indents, or 0.
+inline uint8_t model_closing_bracket(const ViewOptions *options, uint8_t byte) {
+    if (string_find_byte(options->indent_increasing_characters, byte, 0) == INVALID_OFFSET) return 0;
+    return byte == '{' ? '}' : (byte == '(' ? ')' : (byte == '[' ? ']' : 0));
+}
+
+// A closing bracket whose opening bracket indents takes one level of the indentation in front of
+// it along when the line has nothing else in front of it: view_insert_text in view/view.h.
+inline ViewResult model_insert_text(Model *model, const ViewOptions *options, String text) {
     static String inserted[MODEL_SELECTION_LIMIT];
-    model_state_copy(&model->saved, &model->state);
-    for (uint64_t index = 0; index < model->state.selections.count; index += 1) {
-        inserted[index] = text;
-        model->state.selections.items[index].has_preferred_cell = false;
+    static ModelState original;
+    ModelState *state = &model->state;
+    for (uint64_t index = 0; index < state->selections.count; index += 1) {
+        state->selections.items[index].has_preferred_cell = false;
     }
-    return model_replace_selections(model, inserted) ? ViewResult::Ok : ViewResult::NothingToDo;
+    model_state_copy(&original, state);
+    const uint8_t *bytes = state->text.items;
+    bool is_closing_bracket = text.size == 1 && (model_closing_bracket(options, '{') == text.data[0] ||
+                                                 model_closing_bracket(options, '(') == text.data[0] ||
+                                                 model_closing_bracket(options, '[') == text.data[0]);
+    uint64_t previous_end = 0;
+    for (uint64_t index = 0; index < state->selections.count; index += 1) {
+        Selection *selection = &state->selections.items[index];
+        uint64_t start_offset = selection_start(selection);
+        uint64_t end_offset = selection_end(selection);
+        uint64_t line_start = model_line_start(model, start_offset);
+        uint64_t indentation_end = line_start;
+        while (indentation_end < start_offset && (bytes[indentation_end] == ' ' || bytes[indentation_end] == '\t')) {
+            indentation_end += 1;
+        }
+        uint64_t size_before = start_offset - line_start;
+        if (is_closing_bracket && indentation_end == start_offset && size_before > 0 &&
+            size_before <= VIEW_INDENTATION_SIZE_LIMIT) {
+            uint64_t level_size = 1;
+            if (bytes[start_offset - 1] == ' ') {
+                uint64_t width = clamp<uint32_t>(options->indent_width, 1, VIEW_INDENT_WIDTH_LIMIT);
+                while (level_size < width && level_size < size_before && bytes[start_offset - 1 - level_size] == ' ') {
+                    level_size += 1;
+                }
+            }
+            start_offset = maximum(start_offset - level_size, previous_end);
+        }
+        previous_end = end_offset;
+        inserted[index] = text;
+        *selection = {};
+        selection->anchor_offset = start_offset;
+        selection->caret_offset = end_offset;
+    }
+    model_state_copy(&model->saved, state);
+    bool has_edit = model_replace_selections(model, inserted);
+    if (!has_edit) model_state_copy(state, &original);
+    return has_edit ? ViewResult::Ok : ViewResult::NothingToDo;
 }
 
 inline ViewResult model_delete(Model *model, Harness *harness, ViewCommand command) {
@@ -526,6 +570,7 @@ inline String model_indentation_unit(Model *model, const ViewOptions *options) {
 
 inline ViewResult model_insert_line_terminator(Model *model, const ViewOptions *options) {
     static String inserted[MODEL_SELECTION_LIMIT];
+    static uint64_t size_behind_caret[MODEL_SELECTION_LIMIT];
     model_state_copy(&model->saved, &model->state);
     array_clear(&model->scratch);
     const uint8_t *text = model->state.text.items;
@@ -547,9 +592,24 @@ inline ViewResult model_insert_line_terminator(Model *model, const ViewOptions *
         if (indentation_size > 0)
             memcpy(array_append(&model->scratch, indentation_size), text + line_start, indentation_size);
         if (is_deeper) model_indentation_unit(model, options);
+        // Directly between two brackets the closing one goes to a line of its own.
+        uint64_t caret_line_end = model->scratch.count;
+        uint64_t end_offset = selection_end(&model->state.selections.items[index]);
+        uint8_t closing = start_offset > line_start ? model_closing_bracket(options, text[start_offset - 1]) : 0;
+        if (closing != 0 && end_offset < model_size(model) && text[end_offset] == closing) {
+            memcpy(array_append(&model->scratch, terminator.size), terminator.data, terminator.size);
+            if (indentation_size > 0)
+                memcpy(array_append(&model->scratch, indentation_size), text + line_start, indentation_size);
+        }
+        size_behind_caret[index] = model->scratch.count - caret_line_end;
         inserted[index] = {model->scratch.items + start, model->scratch.count - start};
     }
     model_replace_selections(model, inserted);
+    for (uint64_t index = 0; index < model->state.selections.count; index += 1) {
+        Selection *selection = &model->state.selections.items[index];
+        selection->caret_offset -= size_behind_caret[index];
+        selection->anchor_offset = selection->caret_offset;
+    }
     return ViewResult::Ok;
 }
 

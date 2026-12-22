@@ -776,8 +776,8 @@ constexpr uint64_t TEXT_CAPACITY = 1 << 20;
 static uint32_t random_wrap_cell_count(uint64_t *random_state) {
     uint64_t choice = random_below(random_state, 10);
     if (choice < 2) return 0;
-    if (choice < 3) return 1 + (uint32_t)random_below(random_state, 15);
-    if (choice < 6) return 16 + (uint32_t)random_below(random_state, 8);
+    if (choice < 3) return 1 + (uint32_t)random_below(random_state, 5);
+    if (choice < 6) return 6 + (uint32_t)random_below(random_state, 18);
     return 16 + (uint32_t)random_below(random_state, 185);
 }
 
@@ -1091,9 +1091,16 @@ static void test_wrap_rules_by_hand(Bench *bench) {
         {"\x01", 1, "aaaaaaaaaaaaaaa", 16, 4, {1, 15}},
         // Escapes of four digits are not; the row ends after the space in front of them.
         {" ", 1, "\xC2\x80\xC2\x80\xC2\x80\xC2\x80", 16, 4, {1, 8}},
-        // A wrap width below the minimum counts as the minimum.
-        {"a", 17, "", 5, 4, {16, 1}},
-        {"a", 17, "", 1, 4, {16, 1}},
+        // A wrap width below the minimum counts as the minimum, which is the widest cluster: an
+        // escape of six digits. From there on rows are as wide as they are asked to be.
+        {"a", 17, "", 5, 4, {6, 6, 5}},
+        {"a", 17, "", 1, 4, {6, 6, 5}},
+        {"a", 17, "", 6, 4, {6, 6, 5}},
+        {"a", 17, "", 7, 4, {7, 7, 3}},
+        {"a", 17, "", 15, 4, {15, 2}},
+        {"\xF3\xA0\x80\x81", 3, "", 6, 4, {4, 4, 4}},
+        {"\xF3\xA0\x80\x81", 3, "", 3, 4, {4, 4, 4}},
+        {"\xF3\xA0\x80\x81", 2, "a", 7, 4, {4, 5}},
         // Without soft wrap a segment is one row.
         {"a", 100, "", 0, 4, {100}},
         // A letter with a combining mark is one cluster of one cell.
@@ -1342,9 +1349,11 @@ static void test_cluster_cell_counts() {
         {8, 20, 8, 8},
         {1024, 80, 0, 80},
         {1024, 80, 79, 1},
-        // A wrap width below the minimum counts as 16.
-        {8, 5, 4, 4},
-        {8, 5, 9, 7},
+        // A wrap width below the minimum counts as 6.
+        {8, 5, 0, 6},
+        {8, 5, 4, 2},
+        {8, 5, 9, 1},
+        {8, 1, 5, 1},
         {8, 1, 15, 1},
         // Never less than one, at the wrap width and behind it.
         {4, 16, 16, 1},

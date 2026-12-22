@@ -40,6 +40,14 @@
 //   - the text: each cluster in the color and font style of its token; escapes as their digits in
 //     the escape colors; a tab character as empty cells; ghost rows in their own token colors too
 //     (see "Ghost lines" below). Bytes of a line behind SYNTAX_LINE_SIZE_LIMIT are plain text;
+//   - behind a last line that has no newline and lies in a hunk, of the document or of the base
+//     (a ghost row), the words "no newline" in the escape colors, one cell behind the end of the
+//     line: what git says of such a line, and what tells a line from its base line when the two
+//     differ by the final newline alone (diff/diff.h). The words are no text of the line: no caret
+//     goes there, and the viewport cuts them off where the line leaves no room for them. Behind a
+//     line wider than the viewport that leaves the few cells the view scrolls to behind the end of
+//     a line, and behind a last row that soft wrap has filled it leaves none: there only the
+//     marker in the gutter and the counts tell of the hunk;
 //   - the composition of an input method at the main caret, underlined, covering what is under it
 //     and moved left where it would not fit in front of the last cell of the viewport; the part the
 //     input method works on is underlined twice as thick, and the caret stands behind that part;
@@ -49,7 +57,9 @@
 // Hunk markers in the gutter: the added marker color beside document lines of a hunk without base
 // lines, the modified marker color beside those of a hunk with both, and the removed marker color
 // beside ghost rows, or as a short bar between two rows where lines were removed and ghost rows
-// are not shown. The scrollbar track carries the same colors at the places of the hunks.
+// are not shown. The scrollbar track carries the same colors at the places of the hunks. The empty
+// last line of the document is in no hunk (diff/diff.h) and has neither background nor marker,
+// whatever the two texts end with; lines removed at the end of the document are ghost rows above it.
 //
 // Scrollbar. The track stands for the places (view/layout.h) from 0 to the place of the last row
 // that the view lets come to the top of the viewport, and behind that for the part of the content

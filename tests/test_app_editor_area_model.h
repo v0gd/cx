@@ -79,6 +79,7 @@ struct Model {
     uint64_t selected_cell_count;
     uint64_t ghost_row_count;
     uint64_t colored_ghost_glyph_count;
+    uint64_t no_newline_row_count;
 };
 
 static inline void model_create(Model *model) {
@@ -655,6 +656,14 @@ static inline void model_check_frame(Model *model, const EditorAreaResult *resul
         uint32_t row_end_cell = model_cell_at_offset(model, cluster_count, text.size);
         float visible_top = maximum(y, viewport_clip.y);
         float visible_bottom = minimum(y + cell_height, viewport_clip.y + viewport_clip.height);
+        // A last line without a newline says so behind its end when it is in a hunk.
+        static const char NO_NEWLINE[] = "no newline";
+        uint32_t no_newline_cell_count = sizeof(NO_NEWLINE) - 1;
+        LineRange last_line_range = document_line_range(document, line);
+        bool lacks_newline = (is_ghost || hunk != nullptr) && row->is_line_end &&
+                             line + 1 == document_line_count(document) &&
+                             last_line_range.content_end_offset > last_line_range.start_offset;
+        if (lacks_newline) model->no_newline_row_count += 1;
         bool is_row_whole = y >= viewport_clip.y && y + cell_height <= viewport_clip.y + viewport_clip.height;
 
         // The gutter of the row.
@@ -748,6 +757,8 @@ static inline void model_check_frame(Model *model, const EditorAreaResult *resul
                 // One cell stands for a line terminator that is selected.
                 if (model_is_selected(view, row->end_offset, row->end_offset + 1))
                     model_stack_push(&expected, selection_color);
+            } else if (lacks_newline && cell > row_end_cell && cell <= row_end_cell + no_newline_cell_count) {
+                model_stack_push(&expected, theme->colors[(uint32_t)ThemeColor::EscapeBackground]);
             }
             ModelStack actual = {};
             float sample_x = visible_left + 0.5f;
@@ -804,6 +815,13 @@ static inline void model_check_frame(Model *model, const EditorAreaResult *resul
             model_expect_glyph(model, &glyph_count, cell_x, y, {bytes, cluster->size}, cluster->cell_count, style, color,
                                is_required);
             if (is_ghost && kind != TokenKind::Text && glyph_count > count_before) model->colored_ghost_glyph_count += 1;
+        }
+        for (uint32_t index = 0; lacks_newline && index < no_newline_cell_count; index += 1) {
+            float cell_x = geometry->viewport.x + (float)((double)(row_end_cell + 1 + index) * cell_width - scroll_x);
+            bool is_required = is_row_whole && cell_x >= viewport_clip.x &&
+                               cell_x + (float)cell_width <= viewport_clip.x + viewport_clip.width;
+            model_expect_glyph(model, &glyph_count, cell_x, y, {(const uint8_t *)NO_NEWLINE + index, 1}, 1,
+                               FontStyle::Regular, escape_color, is_required);
         }
         model_match_glyphs(model, &viewport_instances, glyph_count, y, cell_height, is_ghost ? "ghost" : "document",
                            row_index);

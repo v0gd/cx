@@ -20,6 +20,10 @@
 //            result replaces the hunks once the changes made since the snapshot were applied to
 //            it. This is what finds the best alignment after large changes.
 //
+// All three count lines as diff/diff.h says: follow and refine keep the empty last line of either
+// text out of the hunks, and a last line without a newline is hashed as differing from every line
+// that has one.
+//
 // The application calls follow after every change of a document, before a Layout built on the
 // hunks is used again: between a change and its follow a hunk can reach behind the last line of
 // the document, which view/layout.h does not check. Once per frame is therefore not enough for a
@@ -31,8 +35,9 @@
 constexpr uint64_t DOCUMENT_DIFF_LINE_LIMIT = 1ull << 24;
 // A difference of more hunks is shown with this many: the last one replaces every base line below
 // the others with every document line below them (diff_lines), and the status line counts those
-// lines as modified. Nothing says that the hunks are coarser. Measured with every second of 4.5
-// million lines changed: 1,048,576 hunks, the last of 200,889 lines.
+// lines as modified. document_diff_compute says so with TooManyHunks, and the application in the
+// status line (app/project_git.h). Measured with every second of 4.5 million lines changed:
+// 1,048,576 hunks, the last of 200,889 lines.
 constexpr uint64_t DOCUMENT_DIFF_HUNK_LIMIT = 1ull << 20;
 // A hunk is refined when it has at most this many lines and bytes on each side.
 constexpr uint64_t DOCUMENT_DIFF_REFINE_LINE_LIMIT = 4096;
@@ -61,7 +66,7 @@ enum struct DiffBaseKind : uint8_t {
 // every job that was given it are done with it.
 struct DiffBase {
     Document document;         // never edited
-    Array<uint64_t> hashes;    // one line hash per line of `document`
+    Array<uint64_t> hashes;    // one line hash per line of `document` that a diff counts
 };
 
 enum struct DiffBaseResult : uint8_t {
@@ -76,6 +81,10 @@ enum struct DiffBaseResult : uint8_t {
 DiffBaseResult diff_base_create(DiffBase *base, String text, JobControl *control);
 void diff_base_destroy(DiffBase *base);
 
+// The lines of `document` that a diff counts (diff/diff.h): all but an empty last line.
+// O(log pieces).
+uint64_t document_diffed_line_count(const Document *document);
+
 struct DocumentLineRange {
     uint64_t first_line;
     uint64_t line_count;
@@ -86,6 +95,7 @@ struct DocumentDiff {
     // both documents: what view/layout.h expects.
     Array<DiffHunk> hunks;
     DiffBaseKind base_kind;
+    uint64_t base_line_count;   // the lines of the base that a diff counts; 0 unless the kind is Present
     // False while there is nothing to show: the base kind is None, or it is Present and the hunks
     // are awaited from a compute job (the first ones, or new ones after they were lost to a change
     // log that did not reach back, to a full hunks array or to DOCUMENT_DIFF_FOLLOW_WORK_LIMIT).
@@ -93,7 +103,8 @@ struct DocumentDiff {
     // The document changes up to here are reflected in `hunks`.
     uint64_t followed_change_sequence;
     // Document lines whose hunks follow has widened and refine has not looked at yet. Ascending,
-    // not touching; when a range would be one too many, the two nearest are joined.
+    // not touching; when a range would be one too many, the two nearest are joined. A touched empty
+    // last line, which no hunk holds, is kept as the line in front of it, where the last hunk ends.
     DocumentLineRange touched_ranges[DOCUMENT_DIFF_TOUCHED_RANGE_LIMIT];
     uint32_t touched_range_count;
     // The hunks are missing, or may be coarser or aligned worse than a compute result would be:
@@ -126,10 +137,12 @@ void document_diff_create(DocumentDiff *diff);
 void document_diff_create_with_hunk_capacity(DocumentDiff *diff, uint64_t hunk_capacity);
 void document_diff_destroy(DocumentDiff *diff);
 
-// Starts over for a base that was just loaded or chosen. Present: no hunks until the first
-// compute result, needs_compute set. Absent: one hunk that adds every line of the document, kept
-// so by follow; nothing is ever refined or computed. None: no hunks.
-void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind);
+// Starts over for a base that was just loaded or chosen. Present: `base_line_count` is the number
+// of lines of the base that a diff counts (DiffBase.hashes.count); no hunks until the first compute
+// result, needs_compute set. Absent: one hunk that adds every line of the document, none for a
+// document without a line, kept so by follow; nothing is ever refined or computed. None: no hunks.
+// `base_line_count` is read for Present only.
+void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind, uint64_t base_line_count);
 
 // Applies the document changes since followed_change_sequence. O(changes * log hunks) plus the
 // hunks that move in the array: in a call with one change that adds or removes lines or adds a
@@ -174,6 +187,7 @@ enum struct DocumentDiffResult : uint8_t {
     Coarse,         // diff_lines returned false without being cancelled: correct hunks, coarser than they could be
     TooManyLines,   // the snapshot has more than DOCUMENT_DIFF_LINE_LIMIT lines; no hunks
     Cancelled,
+    TooManyHunks,   // Coarse with `hunks` full: the last hunk holds every line below the others
 };
 
 // Runs in a job: hashes the lines of `snapshot` and appends the hunks against `base` to `hunks`,

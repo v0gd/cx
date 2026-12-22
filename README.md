@@ -47,7 +47,7 @@ cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failu
 |---|---|
 | **Files and tabs** | |
 | Command+O, Shift+Command+O | open a file; add a project (a directory) |
-| Command+N, Command+S, Shift+Command+S, Command+W | new document, save, save as, close tab |
+| Command+N, Command+S, Shift+Command+S, Command+W, Shift+Command+W | new document, save, save as, close tab, close project |
 | Command+P | quick open: a file of the project by a part of its path; `name:12` or `name:12:5` goes to a place, `:12` to a line of the active tab |
 | Control+Tab, Control+Shift+Tab (or Shift+Command+] and [) | next and previous tab |
 | Command+1 … Command+9 | select a project |

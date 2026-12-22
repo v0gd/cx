@@ -277,6 +277,12 @@ static void test_dragged_thumb() {
     fixture.settings.should_wrap_lines = true;
     fixture.rectangle.width = 300.0f;
     check_drag_over_track(&fixture, 3.0f);
+    // In ten rows the ghost rows above the empty last line are more than the viewport has rows,
+    // and all of them share the last place: the end of the track is still the end of the scrolling.
+    fixture.rectangle.height = 10.0f * metrics.cell_height;
+    check_drag_over_track(&fixture, 1.0f);
+    fixture.settings.should_wrap_lines = false;
+    check_drag_over_track(&fixture, 1.0f);
     fixture_destroy(&fixture);
 
     // One line of 64 MB, as one row per segment and wrapped.

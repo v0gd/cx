@@ -68,7 +68,9 @@ void editing_insert_text(App *app, String text);
 void editing_set_composition(App *app, const PlatformEvent *event);
 // Drops the uncommitted text and tells the input method (platform_end_text_composition).
 void editing_end_composition(App *app);
-// A cut removes nothing unless the clipboard took the text.
+// A cut removes nothing unless the clipboard took the text, and says that the text is still there.
+// A copy or cut of more than EDITING_CLIPBOARD_SIZE_LIMIT is refused with a message that names what
+// was too large: the selected text, or with nothing selected the lines of the carets.
 void editing_cut(App *app);
 void editing_copy(App *app);
 void editing_paste(App *app);

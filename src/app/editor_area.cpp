@@ -811,6 +811,18 @@ static void area_draw_text(const AreaFrame *frame, AreaDrawing *drawing, uint32_
     }
 }
 
+static const uint8_t NO_NEWLINE_WORDS[] = "no newline";
+constexpr uint32_t NO_NEWLINE_CELL_COUNT = sizeof(NO_NEWLINE_WORDS) - 1;
+
+// True for the last row of a last line that has no newline and lies in a hunk, as every ghost line does.
+static bool area_row_lacks_newline(const AreaFrame *frame, const VisibleRow *visible) {
+    const Row *row = &visible->row;
+    bool is_ghost = row->position.is_ghost;
+    const Document *document = is_ghost ? frame->layout.base_document : frame->layout.document;
+    return (is_ghost || visible->hunk_index != INVALID_INDEX) && row->is_line_end &&
+           row->position.line == document->newline_count && visible->line_end_offset > visible->line_start_offset;
+}
+
 // One row of the viewport: its rectangles from back to front, then its glyphs, then what covers them.
 static void area_draw_row(const AreaFrame *frame, AreaDrawing *drawing, uint32_t row_index) {
     const VisibleRow *visible = &frame->rows[row_index];
@@ -837,6 +849,10 @@ static void area_draw_row(const AreaFrame *frame, AreaDrawing *drawing, uint32_t
         if (cluster->kind == ClusterKind::Text || cluster->kind == ClusterKind::TabCharacter) continue;
         area_add_cells(frame, y, cluster->cell, cluster->cell + cluster->cell_count, ThemeColor::EscapeBackground);
     }
+    bool lacks_newline = cells.is_row_end_reached && area_row_lacks_newline(frame, visible);
+    uint32_t words_cell = cells.end_cell + 1;
+    if (lacks_newline)
+        area_add_cells(frame, y, words_cell, words_cell + NO_NEWLINE_CELL_COUNT, ThemeColor::EscapeBackground);
     area_draw_emphasis(frame, visible, &cells, y);
     uint64_t first_selection = 0;
     if (!is_ghost) {
@@ -844,6 +860,12 @@ static void area_draw_row(const AreaFrame *frame, AreaDrawing *drawing, uint32_t
         first_selection = area_draw_selections(frame, visible, &cells, y);
     }
     area_draw_text(frame, drawing, row_index, text, &cells, y);
+    for (uint32_t index = 0; lacks_newline && index < NO_NEWLINE_CELL_COUNT; index += 1) {
+        if (NO_NEWLINE_WORDS[index] == ' ') continue;
+        draw_list_add_cluster(list, frame->ui->atlas, area_cell_x(frame, words_cell + index), y,
+                              {NO_NEWLINE_WORDS + index, 1}, 1, FontStyle::Regular,
+                              area_color(frame, ThemeColor::EscapeText));
+    }
     if (!is_ghost) area_draw_carets(frame, drawing, visible, &cells, y, first_selection);
 }
 
@@ -1044,8 +1066,9 @@ static void area_scroll_to_thumb(const AreaFrame *frame, const AreaScrollbar *sc
     } else {
         view_scroll_to_fraction(view, layout, place, row_count);
     }
-    // Rows at the end can share the place of the limit: the end of the track is the end of the scrolling.
-    if (pixel >= travel) view_scroll_by(view, layout, (float)row_count, 0.0f, row_count, frame->viewport_cell_count);
+    // Rows at the end can share the place of the limit, more of them than a viewport has where
+    // lines were removed there: the end of the track is the end of the scrolling.
+    if (pixel >= travel) view_scroll_to_end(view, layout, row_count);
 }
 
 // Computes the details of the hunks in view; true when some are outstanding for the next frame.

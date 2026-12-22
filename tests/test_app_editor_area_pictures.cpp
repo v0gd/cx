@@ -55,7 +55,16 @@ static const char ESCAPE_TEXT[] = "control codes: \x01 \x02 \x1B[0m \x7F and a N
                                   "\ttab\tcharacters\tare\tempty\tcells\n"
                                   "plain text again\n";
 
-// Creates the fixture of one of the eight cases at `scale`; returns the name of the picture.
+static const char END_BASE[] = "static int32_t answer() {\n"
+                               "    return 42;\n"
+                               "}\n";
+static const char END_TYPED[] = "static int32_t answer() {\n"
+                                "    return 42;\n"
+                                "}\n"
+                                "// the end";
+constexpr uint32_t PICTURE_COUNT = 10;
+
+// Creates the fixture of one of the PICTURE_COUNT cases at `scale`; returns the name of the picture.
 static const char *picture_prepare(Fixture *fixture, uint32_t picture, float scale, Arena *arena) {
     switch (picture) {
     case 0: {
@@ -122,6 +131,22 @@ static const char *picture_prepare(Fixture *fixture, uint32_t picture, float sca
         view_select_range(&fixture->view, &fixture->document, range.start_offset + 13, range.start_offset + 18);
         return "search";
     }
+    case 8: {
+        // Text typed behind the final newline: an added line, which has no newline.
+        fixture_create(fixture, scale, string_literal(END_TYPED), Language::Cpp);
+        fixture_set_base(fixture, string_literal(END_BASE));
+        fixture_set_picture_size(fixture, 420.0f, 150.0f);
+        view_select_range(&fixture->view, &fixture->document, fixture->document.size, fixture->document.size);
+        return "end_typed";
+    }
+    case 9: {
+        // The final newline removed: the last line is modified, and only the words say how.
+        fixture_create(fixture, scale, {(const uint8_t *)END_BASE, sizeof(END_BASE) - 2}, Language::Cpp);
+        fixture_set_base(fixture, string_literal(END_BASE));
+        fixture_set_picture_size(fixture, 420.0f, 150.0f);
+        view_select_range(&fixture->view, &fixture->document, fixture->document.size, fixture->document.size);
+        return "end_newline_removed";
+    }
     default: {
         fixture_create(fixture, scale, string_literal(CPP_SAMPLE), Language::Cpp);
         fixture_set_picture_size(fixture, 600.0f, 360.0f);
@@ -138,7 +163,7 @@ static const char *picture_prepare(Fixture *fixture, uint32_t picture, float sca
 
 static void test_pictures() {
     Arena arena = arena_create(1 << 20);
-    for (uint32_t picture = 0; picture < 8; picture += 1) {
+    for (uint32_t picture = 0; picture < PICTURE_COUNT; picture += 1) {
         for (uint32_t variant = 0; variant < THEME_BUILT_IN_COUNT * 2; variant += 1) {
             arena_rewind(&arena, 0);
             Fixture fixture = {};
@@ -146,7 +171,7 @@ static void test_pictures() {
             CHECK(theme_set_built_in(&fixture.theme, theme_built_in_name(variant / 2)));
             EditorAreaResult result = fixture_frame(&fixture);
             CHECK(!result.needs_another_frame);
-            CHECK(fixture.list.instances.count > 100);
+            CHECK(fixture.list.instances.count > 40);
             fixture_write_picture(&fixture, name);
             fixture_destroy(&fixture);
         }

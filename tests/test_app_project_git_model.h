@@ -14,26 +14,36 @@
 struct ModelLines {
     String *items;   // the content of each line without its line terminator
     uint64_t count;
+    bool has_unterminated_line;   // the last line has no newline behind it
 };
 
-// Text with n newlines has n + 1 lines; "\r\n" ends a line as "\n" does.
+// The lines of git: what a newline ends, and what follows the last newline when that is not empty.
+// "\r\n" ends a line as "\n" does.
 static inline ModelLines model_lines(String text) {
     ModelLines lines = {};
-    lines.count = 1;
-    for (uint64_t offset = 0; offset < text.size; offset += 1) lines.count += text.data[offset] == '\n' ? 1 : 0;
-    lines.items = arena_allocate_array<String>(&git_arena, lines.count);
+    uint64_t newline_count = 0;
+    for (uint64_t offset = 0; offset < text.size; offset += 1) newline_count += text.data[offset] == '\n' ? 1 : 0;
+    lines.items = arena_allocate_array<String>(&git_arena, newline_count + 1);
     ASSERT(lines.items != nullptr);
-    uint64_t line = 0;
     uint64_t start_offset = 0;
-    for (uint64_t offset = 0; offset <= text.size; offset += 1) {
-        if (offset < text.size && text.data[offset] != '\n') continue;
+    for (uint64_t offset = 0; offset < text.size; offset += 1) {
+        if (text.data[offset] != '\n') continue;
         uint64_t end_offset = offset;
-        if (offset < text.size && end_offset > start_offset && text.data[end_offset - 1] == '\r') end_offset -= 1;
-        lines.items[line] = string_slice(text, start_offset, end_offset);
-        line += 1;
+        if (end_offset > start_offset && text.data[end_offset - 1] == '\r') end_offset -= 1;
+        lines.items[lines.count] = string_slice(text, start_offset, end_offset);
+        lines.count += 1;
         start_offset = offset + 1;
     }
+    lines.has_unterminated_line = start_offset < text.size;
+    if (lines.has_unterminated_line) {
+        lines.items[lines.count] = string_slice(text, start_offset, text.size);
+        lines.count += 1;
+    }
     return lines;
+}
+
+static inline bool model_line_is_unterminated(const ModelLines *lines, uint64_t line) {
+    return lines->has_unterminated_line && line + 1 == lines->count;
 }
 
 // Replaces the base lines of every hunk by its document lines and compares what comes out with the
@@ -43,7 +53,8 @@ static inline bool model_hunks_apply(const DiffHunk *hunks, uint64_t hunk_count,
     ModelLines base = model_lines(base_text);
     ModelLines document = model_lines(document_text);
     String *made = arena_allocate_array<String>(&git_arena, base.count + document.count + 1);
-    ASSERT(made != nullptr);
+    bool *is_made_unterminated = arena_allocate_array<bool>(&git_arena, base.count + document.count + 1);
+    ASSERT(made != nullptr && is_made_unterminated != nullptr);
     uint64_t made_count = 0;
     uint64_t base_line = 0;
     uint64_t document_end_line = 0;
@@ -61,18 +72,28 @@ static inline bool model_hunks_apply(const DiffHunk *hunks, uint64_t hunk_count,
             hunk->document_line_count > document.count - hunk->document_first_line)
             problem = "a hunk outside the document";
         if (problem != nullptr) break;
-        while (base_line < hunk->base_first_line) made[made_count++] = base.items[base_line++];
+        while (base_line < hunk->base_first_line) {
+            is_made_unterminated[made_count] = model_line_is_unterminated(&base, base_line);
+            made[made_count++] = base.items[base_line++];
+        }
         if (made_count != hunk->document_first_line)
             problem = "a hunk whose document lines are not where the base lines put them";
-        for (uint64_t line = 0; line < hunk->document_line_count; line += 1)
+        for (uint64_t line = 0; line < hunk->document_line_count; line += 1) {
+            is_made_unterminated[made_count] = model_line_is_unterminated(&document, hunk->document_first_line + line);
             made[made_count++] = document.items[hunk->document_first_line + line];
+        }
         base_line += hunk->base_line_count;
         document_end_line = hunk->document_first_line + hunk->document_line_count;
     }
-    while (problem == nullptr && base_line < base.count) made[made_count++] = base.items[base_line++];
+    while (problem == nullptr && base_line < base.count) {
+        is_made_unterminated[made_count] = model_line_is_unterminated(&base, base_line);
+        made[made_count++] = base.items[base_line++];
+    }
     if (problem == nullptr && made_count != document.count) problem = "another number of lines than the document has";
     for (uint64_t line = 0; problem == nullptr && line < made_count; line += 1) {
         if (!string_equals(made[line], document.items[line])) problem = "a line that differs from the document";
+        if (is_made_unterminated[line] != model_line_is_unterminated(&document, line))
+            problem = "a line that has a newline on one side only";
     }
     if (problem != nullptr) fprintf(stderr, "the hunks give %s (%llu hunks)\n", problem, (unsigned long long)hunk_count);
     arena_rewind(&git_arena, used_size);
@@ -81,9 +102,8 @@ static inline bool model_hunks_apply(const DiffHunk *hunks, uint64_t hunk_count,
 
 constexpr uint32_t MODEL_HUNK_LIMIT = 1u << 16;
 
-// The hunks the git program finds between two texts. With `is_newline_added` each text gets one
-// more newline, so that the line behind the last newline, which is no line for git, is one.
-static inline uint32_t model_git_diff(String base_text, String document_text, bool is_newline_added, DiffHunk *hunks) {
+// The hunks the git program finds between two texts, which are the hunks of the editor (diff/diff.h).
+static inline uint32_t model_git_hunks(String base_text, String document_text, DiffHunk *hunks) {
     uint64_t used_size = git_arena.used_size;
     String directory = files.directory;
     String texts[2] = {base_text, document_text};
@@ -98,7 +118,6 @@ static inline uint32_t model_git_diff(String base_text, String document_text, bo
                 texts[side].data[offset] == '\r' && offset + 1 < texts[side].size && texts[side].data[offset + 1] == '\n';
             if (!is_terminator_part) bytes[size++] = texts[side].data[offset];
         }
-        if (is_newline_added) bytes[size++] = '\n';
         CHECK(test_file_write(path_in(directory, names[side]), {bytes, size}));
     }
     String output = git_bytes(directory,
@@ -138,15 +157,10 @@ static inline uint32_t model_git_diff(String base_text, String document_text, bo
     return hunk_count;
 }
 
-// The hunks in the lines of the editor.
-static inline uint32_t model_git_hunks(String base_text, String document_text, DiffHunk *hunks) {
-    return model_git_diff(base_text, document_text, true, hunks);
-}
-
 // The lines git counts in its own hunks: a last line that gained or lost its newline is modified.
 static inline ProjectGitLineCounts model_git_line_counts(String base_text, String document_text) {
     static DiffHunk hunks[MODEL_HUNK_LIMIT];
-    uint32_t hunk_count = model_git_diff(base_text, document_text, false, hunks);
+    uint32_t hunk_count = model_git_hunks(base_text, document_text, hunks);
     ProjectGitLineCounts counts = {};
     for (uint32_t index = 0; index < hunk_count; index += 1) {
         uint64_t modified_count = minimum(hunks[index].base_line_count, hunks[index].document_line_count);

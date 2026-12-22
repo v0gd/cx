@@ -10,21 +10,6 @@ static void draw() {
     app_run_until_idle(&app);
 }
 
-// The three numbers the status line shows; false when it shows none.
-static bool status_counts(ProjectGitLineCounts *counts) {
-    *counts = {};
-    for (uint32_t index = 0; index + 3 <= app.status_line.item_count; index += 1) {
-        const StatusItem *items = &app.status_line.items[index];
-        if (items[0].text_size < 2 || items[0].text[0] != '+' || items[1].text_size < 3 || items[2].text_size < 3) continue;
-        if (!string_starts_with({items[1].text, items[1].text_size}, string_literal(" ~"))) continue;
-        if (!string_starts_with({items[2].text, items[2].text_size}, string_literal(" -"))) continue;
-        return string_parse_uint64({items[0].text + 1, items[0].text_size - 1u}, &counts->added_count) &&
-               string_parse_uint64({items[1].text + 2, items[1].text_size - 2u}, &counts->modified_count) &&
-               string_parse_uint64({items[2].text + 2, items[2].text_size - 2u}, &counts->removed_count);
-    }
-    return false;
-}
-
 static void print_text(const char *label, String text) {
     fprintf(stderr, "%s\"", label);
     for (uint64_t offset = 0; offset < text.size; offset += 1) {
@@ -45,7 +30,7 @@ static bool counts_are_those_of_git(String base_text, String document_text, cons
     ProjectGitLineCounts expected = model_git_line_counts(base_text, document_text);
     ProjectGitLineCounts shown = {};
     ProjectGitLineCounts kept = {};
-    bool has_counts = status_counts(&shown) && project_git_tab_line_counts(&app, app_active_tab(&app), &kept);
+    bool has_counts = status_line_counts(&shown) && project_git_tab_line_counts(&app, app_active_tab(&app), &kept);
     bool is_equal = has_counts && shown.added_count == expected.added_count &&
                     shown.modified_count == expected.modified_count && shown.removed_count == expected.removed_count &&
                     memcmp(&shown, &kept, sizeof(shown)) == 0;

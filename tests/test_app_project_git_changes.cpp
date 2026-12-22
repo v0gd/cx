@@ -154,7 +154,7 @@ static void test_first_commit() {
     uint32_t tab_index = open_file(directory, FILE_NAME);
     const Tab *tab = &app.tabs[tab_index];
     CHECK(tab->diff.base_kind == DiffBaseKind::Absent && tab->diff.hunks.count == 1);
-    CHECK(tab->diff.hunks.items[0].document_line_count == 6 && project_git_tab_diff_base(&app, tab_index) == nullptr);
+    CHECK(tab->diff.hunks.items[0].document_line_count == 5 && project_git_tab_diff_base(&app, tab_index) == nullptr);
     CHECK(run("key Command+Down\ntext zeta\nwait") && tab->diff.hunks.count == 1);
 
     commit_all(directory, "first");

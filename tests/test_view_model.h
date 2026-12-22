@@ -648,15 +648,52 @@ inline ViewResult model_restore_selections(Model *model) {
     return ViewResult::NothingToDo;
 }
 
-inline ViewResult model_insert_text(Model *model, String text) {
+// The opening bracket of a closing one that takes a level of indentation with it when it is typed,
+// or 0: `text` is no closing bracket, or its opening bracket does not indent with these options.
+inline uint8_t model_typed_bracket_opening(const ViewOptions *options, String text) {
+    if (text.size != 1) return 0;
+    uint8_t opening = text.data[0] == '}' ? '{' : (text.data[0] == ')' ? '(' : (text.data[0] == ']' ? '[' : 0));
+    for (uint64_t index = 0; index < options->indent_increasing_characters.size; index += 1) {
+        if (opening != 0 && options->indent_increasing_characters.data[index] == opening) return opening;
+    }
+    return 0;
+}
+
+// The end of the indentation that stays in front of a closing bracket typed at `offset`: one level
+// less than there is, when there is nothing but indentation in front of it in its line.
+inline uint64_t model_outdented_offset(const Model *model, const ViewOptions *options, uint64_t offset) {
+    const uint8_t *text = model->text.items;
+    uint64_t line_start_offset = model_line_start_offset(model, offset);
+    if (offset == line_start_offset || offset - line_start_offset > 1024) return offset;
+    for (uint64_t at = line_start_offset; at < offset; at += 1) {
+        if (text[at] != ' ' && text[at] != '\t') return offset;
+    }
+    if (text[offset - 1] == '\t') return offset - 1;
+    uint32_t indent_width = options->indent_width == 0 ? 1 : (options->indent_width > 64 ? 64 : options->indent_width);
+    uint64_t kept_end_offset = offset;
+    while (kept_end_offset > line_start_offset && offset - kept_end_offset < indent_width &&
+           text[kept_end_offset - 1] == ' ') {
+        kept_end_offset -= 1;
+    }
+    return kept_end_offset;
+}
+
+inline ViewResult model_insert_text(Model *model, const ViewOptions *options, String text) {
     static ModelEdit edits[MODEL_EDIT_LIMIT];
     uint64_t edit_count = 0;
     uint64_t size_change = 0;
+    uint64_t previous_end_offset = 0;
+    bool is_closing_bracket = model_typed_bracket_opening(options, text) != 0;
     model_save_selections(model);
     for (uint64_t index = 0; index < model->selections.count; index += 1) {
         Selection *selection = &model->selections.items[index];
         uint64_t start_offset = model_selection_start(selection);
         uint64_t end_offset = model_selection_end(selection);
+        if (is_closing_bracket) {
+            uint64_t kept_end_offset = model_outdented_offset(model, options, start_offset);
+            start_offset = kept_end_offset > previous_end_offset ? kept_end_offset : previous_end_offset;
+        }
+        previous_end_offset = end_offset;
         if (end_offset > start_offset || text.size > 0) {
             edits[edit_count] = {start_offset, end_offset - start_offset, text};
             edit_count += 1;
@@ -785,10 +822,26 @@ inline ViewResult model_insert_line_terminator(Model *model, const ViewOptions *
                 break;
             }
         }
+        // Between a bracket that indents and its closing bracket: the closing one gets its own
+        // line with the indentation of the line, behind the line of the caret.
+        uint64_t caret_line_size = model->inserted_bytes.count - inserted_start;
+        uint8_t byte_before = start_offset > line_start_offset ? text[start_offset - 1] : 0;
+        uint8_t closing = byte_before == '{' ? '}' : (byte_before == '(' ? ')' : (byte_before == '[' ? ']' : 0));
+        bool is_indenting = false;
+        for (uint64_t character = 0; character < options->indent_increasing_characters.size; character += 1) {
+            is_indenting |= options->indent_increasing_characters.data[character] == byte_before;
+        }
+        if (closing != 0 && is_indenting && end_offset < model->text.count && text[end_offset] == closing) {
+            model_append_inserted(model, model_line_terminator(options));
+            for (uint64_t offset = line_start_offset; offset < line_start_offset + looked_at_size; offset += 1) {
+                if (!model_is_indentation_byte(text[offset])) break;
+                model_append_inserted(model, {text + offset, 1});
+            }
+        }
         String inserted = {model->inserted_bytes.items + inserted_start, model->inserted_bytes.count - inserted_start};
         edits[index] = {start_offset, end_offset - start_offset, inserted};
         *selection = {};
-        selection->caret_offset = start_offset + size_change + inserted.size;
+        selection->caret_offset = start_offset + size_change + caret_line_size;
         selection->anchor_offset = selection->caret_offset;
         size_change += inserted.size - (end_offset - start_offset);
     }
@@ -1830,7 +1883,7 @@ inline ViewResult model_execute_command(Fixture *fixture, ViewCommand command, b
 inline ViewResult model_type_text(Fixture *fixture, String text) {
     Model *model = &fixture->model;
     model_history_begin(model);
-    ViewResult result = model_insert_text(model, text);
+    ViewResult result = model_insert_text(model, &fixture->options, text);
     model_history_end(model, text.size > 0 ? ViewEditKind::Typing : ViewEditKind::Other);
     return result;
 }
@@ -1895,6 +1948,8 @@ inline const char *const TYPED_TEXTS[] = {
     "\n",
     "\r\n",
     "(",
+    ")",
+    "}",
     "word",
     "\xCC\x81",
     "\xE6\xBC\xA2",

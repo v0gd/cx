@@ -195,8 +195,15 @@ static void editing_empty_clipboard_arena(App *app) {
     if (is_large) arena_release_unused(arena);
 }
 
+static bool view_has_selected_text(const View *view) {
+    for (uint64_t index = 0; index < view->selections.count; index += 1) {
+        if (view->selections.items[index].anchor_offset != view->selections.items[index].caret_offset) return true;
+    }
+    return false;
+}
+
 // Puts the selected text on the clipboard. False with a message when it did not get there.
-static bool editing_copy_selection(App *app, EditingTarget *target) {
+static bool editing_copy_selection(App *app, EditingTarget *target, bool is_cut) {
     Arena *arena = &app->editing.clipboard_arena;
     arena_rewind(arena, 0);
     view_follow_document(&target->tab->view, &target->entry->document);
@@ -205,8 +212,13 @@ static bool editing_copy_selection(App *app, EditingTarget *target) {
                      text.size <= EDITING_CLIPBOARD_SIZE_LIMIT;
     if (!is_copied) {
         editing_empty_clipboard_arena(app);
-        editing_report(app, MessageKind::Warning, string_literal("more than 8 MB are selected: nothing was copied"), nullptr,
-                       {});
+        // With nothing selected it is the lines of the carets that were to be copied.
+        editing_report(
+            app, MessageKind::Warning,
+            view_has_selected_text(&target->tab->view) ? string_literal("more than 8 MB are selected")
+                                                       : string_literal("the lines of the carets hold more than 8 MB"),
+            nullptr,
+            is_cut ? string_literal(": nothing was cut, the text is still there") : string_literal(": nothing was copied"));
         return false;
     }
     ClipboardResult result = platform_write_clipboard_text(text);
@@ -218,21 +230,17 @@ static bool editing_copy_selection(App *app, EditingTarget *target) {
 
 void editing_copy(App *app) {
     EditingTarget target;
-    if (editing_target(app, &target)) editing_copy_selection(app, &target);
+    if (editing_target(app, &target)) editing_copy_selection(app, &target, false);
 }
 
 void editing_cut(App *app) {
     EditingTarget target;
     if (!editing_target(app, &target) || editing_is_refused_for_read_only(app, &target)) return;
     editing_end_composition(app);
-    if (!editing_copy_selection(app, &target)) return;
+    if (!editing_copy_selection(app, &target, true)) return;
     View *view = &target.tab->view;
-    bool has_selected_text = false;
-    for (uint64_t index = 0; index < view->selections.count && !has_selected_text; index += 1) {
-        has_selected_text = view->selections.items[index].anchor_offset != view->selections.items[index].caret_offset;
-    }
     // With nothing selected the whole lines of the carets were copied, so they are what is removed.
-    if (!has_selected_text) {
+    if (!view_has_selected_text(view)) {
         view_execute_command(view, &target.entry->document, &target.layout, &target.options, ViewCommand::SelectLines, false,
                              1);
     }

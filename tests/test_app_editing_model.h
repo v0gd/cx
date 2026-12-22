@@ -93,6 +93,11 @@ struct EditModel {
     uint32_t row_count;
     EditChange changes[EDIT_MODEL_EDIT_CAPACITY];
     uint32_t change_count;
+
+    // How often the brackets did something: a closing bracket took a level of indentation along,
+    // a line terminator between two brackets put the closing one on its own line.
+    uint64_t outdenting_bracket_count;
+    uint64_t opened_bracket_pair_count;
 };
 
 static inline void edit_model_create(EditModel *model, String text) {
@@ -412,14 +417,23 @@ static inline void edit_apply_changes(EditModel *model, EditRun run, const EditS
     model->groups[model->applied_group_count - 1].after = edit_save_state(model);
 }
 
+// What a replacement does around one selection besides replacing it.
+struct EditAround {
+    uint64_t removed_size_before;   // bytes in front of the selection that go with it
+    uint64_t size_behind_caret;     // bytes at the end of what is inserted that the caret stays in front of
+};
+
 // Replaces every selection: with `text`, or with one line of `lines` each when `lines` is not null.
-static inline void edit_replace_selections(EditModel *model, String text, const String *lines, EditRun run) {
+// `around` has an element for each selection, or is null.
+static inline void edit_replace_selections(EditModel *model, String text, const String *lines, const EditAround *around,
+                                           EditRun run) {
     EditSelection after[EDIT_MODEL_SELECTION_CAPACITY];
     uint64_t inserted_size = 0;
     uint64_t removed_size = 0;
     for (uint32_t index = 0; index < model->selection_count; index += 1) {
         const EditSelection *selection = &model->selections[index];
-        uint64_t start_offset = edit_selection_start(selection);
+        uint64_t start_offset =
+            edit_selection_start(selection) - (around != nullptr ? around[index].removed_size_before : 0);
         uint64_t end_offset = edit_selection_end(selection);
         String inserted = lines != nullptr ? lines[index] : text;
         if (end_offset > start_offset || inserted.size > 0) {
@@ -427,7 +441,8 @@ static inline void edit_replace_selections(EditModel *model, String text, const 
         }
         inserted_size += inserted.size;
         after[index] = {};
-        after[index].caret_offset = start_offset + inserted_size - removed_size;
+        after[index].caret_offset =
+            start_offset + inserted_size - removed_size - (around != nullptr ? around[index].size_behind_caret : 0);
         after[index].anchor_offset = after[index].caret_offset;
         removed_size += end_offset - start_offset;
     }
@@ -440,10 +455,53 @@ static inline void edit_replace_selections(EditModel *model, String text, const 
 }
 
 // Typed text. `now` is the time of the application: a pause ends a run of typing.
+// The closing bracket of `opening` where that bracket indents, or 0: in plain text none does.
+static inline uint8_t edit_closing_bracket(const EditModel *model, uint8_t opening) {
+    bool is_indenting = false;
+    String characters = model->indent_increasing_characters;
+    for (uint64_t at = 0; at < characters.size; at += 1) is_indenting |= characters.data[at] == opening;
+    if (!is_indenting) return 0;
+    return opening == '{' ? '}' : (opening == '(' ? ')' : (opening == '[' ? ']' : 0));
+}
+
+// Typed text. `now` is the time of the application: a pause ends a run of typing. A closing bracket
+// typed behind nothing but indentation takes one level of it away: the tab character in front of
+// it, or the spaces in front of it, at most the indent width; of two carets in one indentation
+// each takes what the one in front left.
 static inline void edit_model_insert_text(EditModel *model, String text, uint64_t now) {
     if (now - minimum(now, model->last_text_nanoseconds) > EDITING_TYPING_PAUSE_NANOSECONDS) model->run = EditRun::None;
     model->last_text_nanoseconds = now;
-    edit_replace_selections(model, text, nullptr, EditRun::Typing);
+    EditAround around[EDIT_MODEL_SELECTION_CAPACITY] = {};
+    bool is_closing_bracket =
+        text.size == 1 && text.data[0] != 0 &&
+        (edit_closing_bracket(model, '{') == text.data[0] || edit_closing_bracket(model, '(') == text.data[0] ||
+         edit_closing_bracket(model, '[') == text.data[0]);
+    uint64_t previous_end = 0;
+    for (uint32_t index = 0; index < model->selection_count && is_closing_bracket; index += 1) {
+        uint64_t start_offset = edit_selection_start(&model->selections[index]);
+        uint64_t line_start = edit_line_start(model, start_offset);
+        uint64_t blank_start = start_offset;
+        while (blank_start > line_start && (model->text[blank_start - 1] == ' ' || model->text[blank_start - 1] == '\t')) {
+            blank_start -= 1;
+        }
+        uint64_t level_size = 0;
+        if (blank_start == line_start && start_offset > line_start &&
+            start_offset - line_start <= VIEW_INDENTATION_SIZE_LIMIT) {
+            if (model->text[start_offset - 1] == '\t') {
+                level_size = 1;
+            } else {
+                uint64_t indent_width = clamp<uint32_t>(model->indent_width, 1, VIEW_INDENT_WIDTH_LIMIT);
+                while (level_size < indent_width && level_size < start_offset - line_start &&
+                       model->text[start_offset - 1 - level_size] == ' ') {
+                    level_size += 1;
+                }
+            }
+        }
+        around[index].removed_size_before = minimum(level_size, start_offset - previous_end);
+        if (around[index].removed_size_before > 0) model->outdenting_bracket_count += 1;
+        previous_end = edit_selection_end(&model->selections[index]);
+    }
+    edit_replace_selections(model, text, nullptr, around, EditRun::Typing);
 }
 
 static inline bool edit_has_selected_text(const EditModel *model) {
@@ -512,7 +570,7 @@ static inline void edit_model_paste(EditModel *model, String text) {
     }
     bool is_line_per_selection = model->selection_count > 1 && line_count == model->selection_count;
     model->run = EditRun::None;
-    edit_replace_selections(model, {bytes, size}, is_line_per_selection ? lines : nullptr, EditRun::None);
+    edit_replace_selections(model, {bytes, size}, is_line_per_selection ? lines : nullptr, nullptr, EditRun::None);
     arena_rewind(&model->scratch, used_size);
 }
 
@@ -808,10 +866,13 @@ static inline String edit_concatenate(EditModel *model, String a, String b, Stri
 }
 
 // A line terminator, the indentation in front of the selection in its line, and one level more
-// behind an indent-increasing character.
+// behind an indent-increasing character. Directly between a bracket that indents and its closing
+// bracket, a line terminator and the indentation once more, behind the caret: the closing bracket
+// stands on a line of its own, as far in as the line of the opening one.
 static inline void edit_insert_line_terminator(EditModel *model) {
     uint64_t used_size = model->scratch.used_size;
     String *inserted = arena_allocate_array<String>(&model->scratch, model->selection_count);
+    EditAround around[EDIT_MODEL_SELECTION_CAPACITY] = {};
     for (uint32_t index = 0; index < model->selection_count; index += 1) {
         uint64_t start_offset = edit_selection_start(&model->selections[index]);
         uint64_t line_start = edit_line_start(model, start_offset);
@@ -828,11 +889,19 @@ static inline void edit_insert_line_terminator(EditModel *model) {
             for (uint64_t at = 0; at < characters.size; at += 1) is_deeper |= characters.data[at] == model->text[before - 1];
         }
         // The indentation is copied before the text changes: the bytes stay where they are until then.
-        inserted[index] = edit_concatenate(model, model->line_terminator, {model->text + line_start, indentation_size},
+        String indentation = {model->text + line_start, indentation_size};
+        inserted[index] = edit_concatenate(model, model->line_terminator, indentation,
                                            is_deeper ? edit_indentation_unit(model) : String{});
+        uint64_t end_offset = edit_selection_end(&model->selections[index]);
+        uint8_t closing = start_offset > line_start ? edit_closing_bracket(model, model->text[start_offset - 1]) : 0;
+        if (closing != 0 && end_offset < model->size && model->text[end_offset] == closing) {
+            inserted[index] = edit_concatenate(model, inserted[index], model->line_terminator, indentation);
+            around[index].size_behind_caret = model->line_terminator.size + indentation_size;
+            model->opened_bracket_pair_count += 1;
+        }
     }
     model->run = EditRun::None;
-    edit_replace_selections(model, {}, inserted, EditRun::None);
+    edit_replace_selections(model, {}, inserted, around, EditRun::None);
     arena_rewind(&model->scratch, used_size);
 }
 
@@ -897,7 +966,7 @@ static inline void edit_change_line_starts(EditModel *model, ViewCommand command
             if (model->should_indent_with_spaces) inserted[index].size = unit.size - cell % unit.size;
         }
         model->wrap_cell_count = wrap_cell_count;
-        edit_replace_selections(model, {}, inserted, EditRun::None);
+        edit_replace_selections(model, {}, inserted, nullptr, EditRun::None);
         arena_rewind(&model->scratch, used_size);
         return;
     }

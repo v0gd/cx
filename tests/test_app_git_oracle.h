@@ -349,9 +349,7 @@ static uint32_t oracle_equally_minimal_count;
 
 // Compares the hunks of a tab with the hunk headers ("@@ -a,b +c,d @@", one per line) that
 // `command` prints in `directory`. `base_text` and `document_text` are the two texts as the tab
-// holds them; `path` names the file in what is printed. Where exactly one of the texts ends without
-// a line terminator, the last lines of both are left out of the comparison: git calls them
-// modified, and the tab an added or removed empty last line.
+// holds them; `path` names the file in what is printed.
 static inline OracleHunks oracle_compare_hunks_with(uint32_t tab_index, String directory, const char *command,
                                                     const char *path, String base_text, String document_text) {
     const DocumentDiff *diff = &app.tabs[tab_index].diff;
@@ -394,14 +392,10 @@ static inline OracleHunks oracle_compare_hunks_with(uint32_t tab_index, String d
         oracle_mark_lines(shown[0], line_counts[0], hunk->base_first_line, hunk->base_line_count);
         oracle_mark_lines(shown[1], line_counts[1], hunk->document_first_line, hunk->document_line_count);
     }
-    bool has_base_terminator = base_text.size == 0 || base_text.data[base_text.size - 1] == '\n';
-    bool has_document_terminator = document_text.size == 0 || document_text.data[document_text.size - 1] == '\n';
     uint64_t counts[2] = {0, 0};
     bool is_equal = diff->has_hunks;
     for (uint32_t side = 0; side < 2; side += 1) {
-        uint64_t compared_count = line_counts[side];
-        if (has_base_terminator != has_document_terminator && compared_count > 0) compared_count -= 1;
-        for (uint64_t line = 0; line < compared_count; line += 1) {
+        for (uint64_t line = 0; line < line_counts[side]; line += 1) {
             counts[0] += expected[side][line];
             counts[1] += shown[side][line];
             if (expected[side][line] == shown[side][line] || !is_equal) continue;

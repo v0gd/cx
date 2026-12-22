@@ -143,6 +143,24 @@ void view_scroll_to_fraction(View *view, const Layout *layout, double scroll_fra
     if (layout->wrap_cell_count != 0) view->scroll.first_cell = 0.0f;
 }
 
+void view_scroll_to_end(View *view, const Layout *layout, uint32_t viewport_row_count) {
+    view_follow_document(view, layout->document);
+    RowPosition last_position = {layout->document->newline_count, LINE_SEGMENT_LIMIT - 1, UINT32_MAX, false};
+    if (layout->should_show_ghost_rows && layout->base_document != nullptr && layout->hunk_count > 0) {
+        const DiffHunk *last_hunk = &layout->hunks[layout->hunk_count - 1];
+        if (last_hunk->document_first_line > layout->document->newline_count && last_hunk->base_line_count > 0) {
+            last_position.line = last_hunk->base_first_line + last_hunk->base_line_count - 1;
+            last_position.is_ghost = true;
+        }
+    }
+    RowIterator iterator;
+    row_iterator_set(&iterator, layout, last_position);
+    ViewWork work = {VIEW_SCROLL_WORK_LIMIT, false};
+    row_iterator_move_rows(&iterator, false, clamp<uint32_t>(viewport_row_count, 1, VIEW_ROW_COUNT_LIMIT) / 2, &work);
+    view_set_top_row(view, layout, &iterator.row, 0.0f);
+    if (layout->wrap_cell_count != 0) view->scroll.first_cell = 0.0f;
+}
+
 void view_scroll_to_caret(View *view, const Layout *layout, uint32_t viewport_row_count, uint32_t viewport_cell_count) {
     view_follow_document(view, layout->document);
     uint32_t row_count = clamp<uint32_t>(viewport_row_count, 1, VIEW_ROW_COUNT_LIMIT);

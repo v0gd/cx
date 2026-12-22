@@ -108,7 +108,7 @@ static void tab_begin_following(App *app, uint32_t tab_index) {
     Tab *tab = &app->tabs[tab_index];
     const Document *document = &app->documents[tab->document_index].document;
     tab->view.followed_change_sequence = document->change_sequence;
-    document_diff_set_base(&tab->diff, document, DiffBaseKind::None);
+    document_diff_set_base(&tab->diff, document, DiffBaseKind::None, 0);
 }
 
 void tabs_handle_document_loaded(App *app, uint32_t document_index) {

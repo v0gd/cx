@@ -56,7 +56,7 @@ static void test_save_as() {
     CHECK(save_as(directory, "c.txt"));
     const DocumentDiff *diff = &app.tabs[tab_index].diff;
     CHECK(tab_is_settled(tab_index) && diff->base_kind == DiffBaseKind::Absent && diff->hunks.count == 1);
-    CHECK(diff->hunks.items[0].base_line_count == 0 && diff->hunks.items[0].document_line_count == 6);
+    CHECK(diff->hunks.items[0].base_line_count == 0 && diff->hunks.items[0].document_line_count == 5);
     CHECK(used_diff_base_count() == 0);
 
     // And back to a file of the base.

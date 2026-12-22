@@ -443,6 +443,33 @@ static void run_step(Random *random) {
             execute(command, false);
             check_step();
         }
+    } else if (choice < 22 && random_below(random, 4) == 0) {
+        // What a programmer types around brackets: a pair and Return between the two, or a closing
+        // bracket at the start of a fresh line or behind the indentation of any line.
+        static const char *const PAIRS[] = {"{}", "()", "[]"};
+        const char *pair = PAIRS[random_below(random, 3)];
+        uint32_t kind = random_below(random, 4);
+        set_step_text("brackets", kind);
+        if (kind == 0) {
+            type_text({(const uint8_t *)pair, 1});
+            check_step();
+            type_text({(const uint8_t *)pair + 1, 1});
+            check_step();
+            execute(ViewCommand::MoveLeft, false);
+            check_step();
+            execute(ViewCommand::InsertLineTerminator, false);
+        } else {
+            if (kind == 1) execute(ViewCommand::InsertLineTerminator, false);
+            if (kind == 2) execute(ViewCommand::MoveLineStart, false);
+            check_step();
+            uint32_t level_count = random_below(random, 3);
+            for (uint32_t level = 0; level < level_count && !current_run.has_failed; level += 1) {
+                type_text(random_below(random, 3) == 0 ? string_literal("  ") : string_literal("\t"));
+                check_step();
+            }
+            type_text({(const uint8_t *)pair + 1, 1});
+        }
+        current_run.edit_count += 1;
     } else if (choice < 22) {
         uint32_t index = random_below(random, TYPED_TEXT_COUNT);
         set_step_text("type text", index);
@@ -604,12 +631,20 @@ static void run_model(RunOptions options) {
             check_step();
         }
     }
+    // The brackets do something in source code and nothing in plain text.
+    bool is_plain_text = model.indent_increasing_characters.size == 0;
+    if (!current_run.has_failed) {
+        CHECK(is_plain_text ? model.outdenting_bracket_count == 0 : model.outdenting_bracket_count >= 10);
+        CHECK(is_plain_text ? model.opened_bracket_pair_count == 0 : model.opened_bracket_pair_count >= 10);
+    }
     printf("  %s seed %llu%s%s: %u steps, %llu edits, %llu undo steps, %llu pointer selections, %llu pastes, "
+           "%llu closing brackets that took a level along, %llu pairs of brackets opened by a line terminator, "
            "at most %llu selections, %u undo groups, %llu bytes on average\n",
            options.file_name, (unsigned long long)options.seed, options.should_wrap_lines ? ", soft wrap" : "",
            options.has_carriage_returns ? ", CRLF" : "", current_run.step, (unsigned long long)current_run.edit_count,
            (unsigned long long)current_run.undo_count, (unsigned long long)current_run.pointer_count,
-           (unsigned long long)current_run.paste_count, (unsigned long long)current_run.selection_count_maximum,
+           (unsigned long long)current_run.paste_count, (unsigned long long)model.outdenting_bracket_count,
+           (unsigned long long)model.opened_bracket_pair_count, (unsigned long long)current_run.selection_count_maximum,
            model.group_count,
            (unsigned long long)(current_run.text_size_sum / maximum<uint64_t>(current_run.check_count, 1)));
     app_end();

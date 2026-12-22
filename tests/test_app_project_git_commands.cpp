@@ -135,10 +135,10 @@ static void test_hunk_commands() {
     check_from_every_line(tab_index, directory, "ends.txt");
     tab_index = open_file(directory, "one-line.txt");
     tab = &app.tabs[tab_index];
-    // The lines behind the only line are removed, with its line terminator, which git shows as a
-    // change of that line: the hunk stands behind the last line, and the caret goes to that line.
-    CHECK(tab->diff.hunks.count == 1 && tab->diff.hunks.items[0].document_line_count == 0 &&
-          tab->diff.hunks.items[0].document_first_line == 1);
+    // The line behind the only line is removed, and the only line lost its line terminator, which
+    // makes it another line: one hunk of both base lines against the one line.
+    DiffHunk both_lines = {0, 2, 0, 1};
+    CHECK(tab->diff.hunks.count == 1 && memcmp(&tab->diff.hunks.items[0], &both_lines, sizeof(DiffHunk)) == 0);
     CHECK(run("key Command+Right\nkey F7\nwait") && caret_line(tab) == 0);
     CHECK(message_is("no hunk below: went on at the first hunk"));
     CHECK(run("key Command+Right\nkey Shift+F7\nwait") && caret_line(tab) == 0);

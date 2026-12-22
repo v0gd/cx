@@ -33,8 +33,18 @@
 // "Occupies two cells" is meant as layout_cluster_cell_count gives it for the cluster where it
 // stands in the row: a Text cluster of two cells, an escape of two digits, or a tab character two
 // cells in front of its tab stop. An empty segment has one empty row, so every line has at least
-// one row, also the last line of a document that ends with a newline. A segment has at most
-// SEGMENT_STRIDE rows.
+// one row, also the last line of a document that ends with a newline.
+//
+// The narrowest wrap width is WRAP_CELL_COUNT_MINIMUM, the cells of the widest cluster: an escape
+// of 6 digits (text/unicode.h). What the minimum protects is that no row has more cells than the
+// wrap width, which is what lets a view that wraps do without horizontal scrolling; narrower, an
+// escape would reach out of its row. Nothing else depends on it. A row holds at least one cluster
+// at every width, so a segment has at most SEGMENT_STRIDE rows whatever the width is (a segment
+// longer than SEGMENT_STRIDE bytes begins with a code point of as many bytes more), and that
+// worst case is reached at every width by tab characters as wide as the row. A segment of letters
+// alone has SEGMENT_STRIDE / wrap width rows, rounded up: 1365 at the minimum. The work does not
+// grow with narrower rows: laying a segment out is O(SEGMENT_SIZE_LIMIT) at every width, and a
+// frame of n rows lays out at most n segments, fewer the more rows a segment has.
 // A line terminator is never part of a row: the rows of a line cover its bytes up to
 // LineRange.content_end_offset, which excludes the "\n" and a "\r" directly before it. Any other
 // "\r" is content and is shown as an escape.
@@ -52,7 +62,7 @@
 
 constexpr uint32_t SEGMENT_SIZE_LIMIT = 8192;
 constexpr uint32_t SEGMENT_STRIDE = SEGMENT_SIZE_LIMIT - 3;
-constexpr uint32_t WRAP_CELL_COUNT_MINIMUM = 16;
+constexpr uint32_t WRAP_CELL_COUNT_MINIMUM = 6;
 // A line has at most this many segments (35 TB); bytes of a line behind them are not shown.
 constexpr uint32_t LINE_SEGMENT_LIMIT = UINT32_MAX;
 // A larger Layout.tab_width counts as this. It keeps the cells of a row at or below 2^23, which a
@@ -76,7 +86,8 @@ struct Layout {
     uint32_t hunk_count;
     bool should_show_ghost_rows;
     // Cells per row; 0 when soft wrap is off. A value from 1 to WRAP_CELL_COUNT_MINIMUM - 1 counts
-    // as WRAP_CELL_COUNT_MINIMUM, at which every cluster fits into an empty row.
+    // as WRAP_CELL_COUNT_MINIMUM, the narrowest row that every cluster fits into: there the rows
+    // are wider than the caller asked for, and a caller that shows fewer cells cuts them off.
     uint32_t wrap_cell_count;
     // Cells between tab stops, 1 to LAYOUT_TAB_WIDTH_LIMIT; 0 counts as 1.
     uint32_t tab_width;
