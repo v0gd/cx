@@ -248,6 +248,19 @@ static bool project_git_tab_start_computing(App *app, uint32_t tab_index, uint32
     return true;
 }
 
+static bool diff_has_ghost_rows_above_first_line(const DocumentDiff *diff) {
+    if (!diff->has_hunks || diff->hunks.count == 0) return false;
+    return diff->hunks.items[0].document_first_line == 0 && diff->hunks.items[0].base_line_count > 0;
+}
+
+static bool view_is_as_opened(const View *view) {
+    const ScrollPosition *scroll = &view->scroll;
+    const Selection *selection = &view->selections.items[0];
+    return scroll->top_offset == 0 && !scroll->is_top_ghost && scroll->top_row_fraction == 0.0f &&
+           scroll->first_cell == 0.0f && view->selections.count == 1 && selection->anchor_offset == 0 &&
+           selection->caret_offset == 0;
+}
+
 void project_git_handle_diff_compute(App *app, uint32_t job_index) {
     Job *job = &app->jobs.items[job_index];
     const ProjectGitJobParameters *parameters = &job->project_git_parameters;
@@ -278,11 +291,14 @@ void project_git_handle_diff_compute(App *app, uint32_t job_index) {
                 document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present,
                                        parameters->diff_base->base.hashes.count);
             }
+            bool had_ghost_rows_above = diff_has_ghost_rows_above_first_line(&tab->diff);
             bool is_installed = !is_too_long && document_diff_take_hunks(&tab->diff, &entry->document, &result->hunks,
                                                                          parameters->snapshot.change_sequence);
-            // The document of a removed file is empty: its ghost rows stand above its one line,
-            // where a view that begins at that line does not show them.
-            if (is_installed && entry->is_removed_file) {
+            // Ghost rows above the first line stand where a view that begins at that line does not
+            // show them. The document of a removed file is empty and has nothing else to show.
+            bool has_new_ghost_rows_above =
+                is_installed && !had_ghost_rows_above && diff_has_ghost_rows_above_first_line(&tab->diff);
+            if (is_installed && (entry->is_removed_file || (has_new_ghost_rows_above && view_is_as_opened(&tab->view)))) {
                 tab->view.scroll = {};
                 tab->view.scroll.is_top_ghost = true;
             }

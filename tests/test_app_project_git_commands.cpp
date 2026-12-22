@@ -228,6 +228,70 @@ static void test_ghost_rows() {
     app_end();
 }
 
+static bool view_begins_at_first_ghost_row(const Tab *tab) {
+    const ScrollPosition *scroll = &tab->view.scroll;
+    return scroll->is_top_ghost && scroll->top_ghost_offset == 0 && scroll->top_offset == 0;
+}
+
+static bool view_begins_at_first_line(const Tab *tab) {
+    return !tab->view.scroll.is_top_ghost && tab->view.scroll.top_offset == 0;
+}
+
+static bool first_hunk_has_ghost_rows_above_first_line(const Tab *tab, uint64_t base_line_count) {
+    const DocumentDiff *diff = &tab->diff;
+    return diff->has_hunks && !diff->needs_compute && diff->hunks.count > 0 &&
+           diff->hunks.items[0].document_first_line == 0 && diff->hunks.items[0].base_line_count == base_line_count;
+}
+
+// Ghost rows above the first line: a view that is still as its tab was opened goes to them when a
+// diff brings them. A view that was moved stays, and so does the view of a tab that had them.
+static void test_ghost_rows_above_the_first_line() {
+    String directory = repository_create("above", "");
+    write_numbered(directory, "removed.txt", 40);
+    write_numbered(directory, "modified.txt", 40);
+    write_numbered(directory, "below.txt", 40);
+    write_numbered(directory, "base.txt", 40);
+    commit_all(directory, "first");
+    git(directory, "git tag v1 && sed -e '1s/.*/changed in the second commit/' base.txt > edited && mv edited base.txt");
+    commit_all(directory, "second");
+    git(directory, "sed -e '1,3d' removed.txt > edited && mv edited removed.txt && "
+                   "sed -e '1s/.*/changed/' modified.txt > edited && mv edited modified.txt && "
+                   "sed -e '5,8d' below.txt > edited && mv edited below.txt");
+    app_begin(1200, 800, 2.0f, &directory, 1);
+    uint32_t project_index = project_of(directory);
+
+    Tab *tab = &app.tabs[open_file(directory, "removed.txt")];
+    CHECK(first_hunk_has_ghost_rows_above_first_line(tab, 3) && view_begins_at_first_ghost_row(tab));
+    save_frame("project_git_ghost_rows_above_first_line");
+    // Scrolled back to the first line: a diff that finds the same ghost rows again leaves the view there.
+    put_caret(tab, 5, false);
+    CHECK(run("text x"));
+    put_caret(tab, 0, false);
+    tab->view.scroll = {};
+    CHECK(tab->diff.needs_compute && run("wait"));
+    CHECK(first_hunk_has_ghost_rows_above_first_line(tab, 3) && tab->diff.hunks.count == 2);
+    CHECK(view_begins_at_first_line(tab));
+
+    tab = &app.tabs[open_file(directory, "modified.txt")];
+    CHECK(first_hunk_has_ghost_rows_above_first_line(tab, 1) && view_begins_at_first_ghost_row(tab));
+    tab = &app.tabs[open_file(directory, "below.txt")];
+    CHECK(tab->diff.has_hunks && tab->diff.hunks.count == 1 && view_begins_at_first_line(tab));
+
+    // Another base brings ghost rows above the first line: to a view that was moved, which stays,
+    // and to one that is as it was opened.
+    tab = &app.tabs[open_file(directory, "base.txt")];
+    CHECK(tab->diff.has_hunks && tab->diff.hunks.count == 0 && view_begins_at_first_line(tab));
+    put_caret(tab, 2, false);
+    CHECK(choose_base(project_index, ProjectGitBaseKind::RefTip, GitRefKind::Tag, "v1"));
+    CHECK(first_hunk_has_ghost_rows_above_first_line(tab, 1) && view_begins_at_first_line(tab));
+    CHECK(choose_base(project_index, ProjectGitBaseKind::Head, GitRefKind::LocalBranch, ""));
+    CHECK(tab->diff.has_hunks && tab->diff.hunks.count == 0);
+    put_caret(tab, 0, false);
+    CHECK(choose_base(project_index, ProjectGitBaseKind::RefTip, GitRefKind::Tag, "v1"));
+    CHECK(first_hunk_has_ghost_rows_above_first_line(tab, 1) && view_begins_at_first_ghost_row(tab));
+    app_end();
+}
+
 static uint64_t random_state = 0x9E3779B97F4A7C15ull;
 static uint64_t random_next() {
     random_state ^= random_state << 13;
@@ -359,6 +423,8 @@ int main() {
     end_test("scroll_to_a_third");
     test_ghost_rows();
     end_test("ghost_rows");
+    test_ghost_rows_above_the_first_line();
+    end_test("ghost_rows_above_the_first_line");
     test_base_choice_text();
     end_test("base_choice_text");
     test_session_text();

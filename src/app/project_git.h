@@ -31,7 +31,7 @@ struct Job;
 // document_diff_follow and document_diff_take_hunks, and needs_compute, which it clears when it
 // starts a compute job), AppDocument.job_count (through app_document_begin_job and
 // app_document_end_job, for the snapshots its compute jobs read), the selection and the scroll
-// position of Tab.view (the hunk commands, and the ghost rows of a removed file), App.focus
+// position of Tab.view (the hunk commands, and ghost rows above the first line, below), App.focus
 // (Focus::BasePicker while the base picker is open, whoever had it before when the picker closes,
 // Focus::EditorArea when a changed file was opened) and nothing else. It opens tabs through tab_open and
 // app_document_open_removed and speaks through the status line.
@@ -606,6 +606,13 @@ const DiffBase *project_git_tab_diff_base(const App *app, uint32_t tab_index);
 // or to the repository is in the jobs: opening (a constant number of files), resolving (the
 // commits up to the merge base, the trees of the base), checking (HEAD and one ref), loading a
 // base (one object, decoded and hashed line by line) and computing (document_diff_compute).
+//
+// Ghost rows above the first line of a document stand where a view that begins at that line does
+// not show them. When a compute job brings such rows to a tab that had none and the view of the tab
+// is still as it was opened (it begins at the first line, and its one caret stands there with
+// nothing selected), the view goes to the first of them. A view that the user has moved stays
+// where it is, and so does every view whose tab had such rows already. The view of a removed
+// file, whose document is empty, goes to its ghost rows whenever its hunks come.
 void project_git_update(App *app);
 void project_git_execute_job(Job *job);
 void project_git_handle_job(App *app, uint32_t job_index);
