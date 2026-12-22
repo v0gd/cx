@@ -70,7 +70,10 @@ struct KeyBinding {
 
 // The name of a command for messages: "save as", "next hunk".
 String command_name(Command command);
-// The key table: every binding of the application, `binding_count` of them.
+// The key table: every binding of the application, `binding_count` of them. It is fixed: there is
+// no setting that changes it. A key that produces a character is bound only with Command or
+// Control, because without them the platform delivers its character as text (KeyPress in
+// platform/platform.h): Option with a letter types a character of the keyboard layout.
 const KeyBinding *command_key_bindings(uint32_t *binding_count);
 // The binding of a key with exactly these modifiers, or null.
 const KeyBinding *command_find_key_binding(Key key, uint8_t modifiers);

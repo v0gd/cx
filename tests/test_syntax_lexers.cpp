@@ -255,18 +255,35 @@ static void test_python_tokens() {
     EXPECT_TOKENS(Language::Python, "'unterminated\nx = 1", "s['unterminated]\no[=] n[1]");
     EXPECT_TOKENS(Language::Python, "'' \"\" 1", "s[''] s[\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "\"\"\"\"\"\" 1 '''''' 2", "s[\"\"\"\"\"\"] n[1] s[''''''] n[2]");
-    EXPECT_TOKENS(Language::Python, "print(f\"{'a' if x else 'b'}\") # c", "f[print] s[f\"] e[{] e[}] s[\"] c[# c]");
+    EXPECT_TOKENS(Language::Python, "print(f\"{'a' if x else 'b'}\") # c",
+                  "f[print] s[f\"] e[{] s['a'] k[if] k[else] s['b'] e[}] s[\"] c[# c]");
     EXPECT_TOKENS(Language::Python, "r\"\\\" 1\nx = 2", "s[r\"\\\" 1]\no[=] n[2]");
 }
 
 static void test_python_format_strings() {
-    EXPECT_TOKENS(Language::Python, "f\"a{x}b{{c}}{y!r:>{w}}\"", "s[f\"a] e[{] e[}] s[b] e[{{] s[c] e[}}] e[{] e[}] s[\"]");
-    EXPECT_TOKENS(Language::Python, "f\"{d['a']}\" 1", "s[f\"] e[{] e[}] s[\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"a{x}b{{c}}{y!r:>{w}}\"",
+                  "s[f\"a] e[{] e[}] s[b] e[{{] s[c] e[}}] e[{] s[!r:>{w}] e[}] s[\"]");
+    EXPECT_TOKENS(Language::Python, "f\"{d['a']}\" 1", "s[f\"] e[{] s['a'] e[}] s[\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f'{x' 1", "s[f'] e[{] s['] n[1]");
     EXPECT_TOKENS(Language::Python, "f'a}b' rf'{x}\\n' 1", "s[f'a] e[}] s[b'] s[rf'] e[{] e[}] s[\\n'] n[1]");
     EXPECT_TOKENS(Language::Python, "'{x}' b'{x}'", "s['{x}'] s[b'{x}']");
     EXPECT_TOKENS(Language::Python, "f\"\"\"a{x\ny}b\"\"\" 1", "s[f\"\"\"a] e[{]\ns[y] e[}] s[b\"\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"\"\"{x \"\"\" 1", "s[f\"\"\"] e[{] s[\"\"\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"{len(a) + 1:>{w}} {y != z} {n:,} {v!r}\" 1",
+                  "s[f\"] e[{] f[len] o[+] n[1] s[:>{w}] e[}] s[ ] e[{] o[!=] e[}] s[ ] e[{] s[:,] e[}] s[ ] e[{] s[!r] e[}] "
+                  "s[\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f'{a[\"k:v\"]} {b[1:2]} {(lambda v: v)(3)} {x = }' 1",
+                  "s[f'] e[{] s[\"k:v\"] e[}] s[ ] e[{] n[1] o[:] n[2] e[}] s[ ] e[{] k[lambda] o[:] n[3] e[}] s[ ] e[{] "
+                  "o[=] e[}] s['] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"{f'{x:>3}' if x is not None else 0.5}\" 1",
+                  "s[f\"] e[{] s[f'] e[{] s[:>3] e[}] s['] k[if] k[is] k[not] C[None] k[else] n[0.5] e[}] s[\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"\"\"{f'''{f\"{f'{x}'}\"}'''}\"\"\" 1",
+                  "s[f\"\"\"] e[{] s[f'''] e[{] s[f\"] e[{] s[f'] e[{] e[}] s['] e[}] s[\"] e[}] s['''] e[}] s[\"\"\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"{'}'}\" 1", "s[f\"] e[{] s['] e[}] s['] e[}] s[\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"\"\"{a +\nb:>3}\"\"\" 1", "s[f\"\"\"] e[{] o[+]\ns[b:>3] e[}] s[\"\"\"] n[1]");
+    EXPECT_TOKENS(Language::Python, "f\"\\N{GREEK SMALL LETTER MU}{x}\" '\\N{EM DASH}' 1",
+                  "s[f\"] e[\\N{GREEK SMALL LETTER MU}] e[{] e[}] s[\"] s['] e[\\N{EM DASH}] s['] n[1]");
+    EXPECT_TOKENS(Language::Python, "f'\\N{no end' rf'\\N{x}' 1", "s[f'] e[\\N] e[{] s['] s[rf'\\N] e[{] e[}] s['] n[1]");
 }
 
 static void test_python_multi_line() {
@@ -352,6 +369,12 @@ static void test_javascript_tokens() {
     // The name behind "function" is a Function, also when no '(' follows it directly.
     EXPECT_TOKENS(Language::JavaScript, "function a() {} function* b() {} function *c () {} x = function (y) {}",
                   "k[function] f[a] k[function] o[*] f[b] k[function] o[*] f[c] o[=] k[function]");
+    EXPECT_TOKENS(Language::JavaScript,
+                  "class A { constructor (x) {} get size() {} set #size(v) {} static get [k]() {} get 'a'() {} }",
+                  "k[class] k[constructor] k[get] f[size] k[set] f[size] k[static] k[get] k[get] s['a']");
+    EXPECT_TOKENS(Language::JavaScript,
+                  "get (key) {} set(v) {} x = { get: 1, set }; map.get(k); let get = set; a.constructor",
+                  "f[set] o[=] o[:] n[1] f[get] k[let] o[=]");
     EXPECT_TOKENS(Language::JavaScript, "", "");
 }
 
@@ -437,7 +460,7 @@ static void test_typescript_tokens() {
                   "k[interface] o[:] t[number] k[readonly] o[:] t[string]");
     EXPECT_TOKENS(Language::TypeScript, "type A = keyof B; let type = 1; type.x; f(type)", "k[type] o[=] k[keyof] k[let] o[=] n[1] f[f]");
     EXPECT_TOKENS(Language::TypeScript, "abstract class A implements B { private x: any; public constructor() {} }",
-                  "k[abstract] k[class] k[implements] k[private] o[:] t[any] k[public] f[constructor]");
+                  "k[abstract] k[class] k[implements] k[private] o[:] t[any] k[public] k[constructor]");
     EXPECT_TOKENS(Language::TypeScript, "declare module \"m\" { enum E { A } }\nnamespace N {}",
                   "k[declare] k[module] s[\"m\"] k[enum]\nk[namespace]");
     EXPECT_TOKENS(Language::TypeScript, "function f<T>(x: T): x is string { return x as unknown satisfies never }",
@@ -846,6 +869,9 @@ static void test_repeated_sequence_lines() {
         TEST_FRAGMENT("/ "),   TEST_FRAGMENT("a("),   TEST_FRAGMENT("f\"{"), TEST_FRAGMENT("R\"x(y"), TEST_FRAGMENT(")x"),
         TEST_FRAGMENT("\"$("), TEST_FRAGMENT("\r\\"), TEST_FRAGMENT("\xE2\x80\xA8'"), TEST_FRAGMENT("1."), TEST_FRAGMENT("\xE2\x80"),
         TEST_FRAGMENT("case "), TEST_FRAGMENT("# "),  TEST_FRAGMENT("/["),   TEST_FRAGMENT("x=1 "),  TEST_FRAGMENT("\t\t\tE"),
+        TEST_FRAGMENT("f'{f\"{"), TEST_FRAGMENT("{f'{"), TEST_FRAGMENT("{'"), TEST_FRAGMENT("f'{x:}'"), TEST_FRAGMENT("{x:"),
+        TEST_FRAGMENT("f\"\"\"{f'''{f\"{f'{"), TEST_FRAGMENT("{\"\"\""), TEST_FRAGMENT("f'{a}"), TEST_FRAGMENT("{f\"{f'"),
+        TEST_FRAGMENT("\\N{a"),
     };
     for (String sequence : SEQUENCES) lex_pathological_line(sequence, &arena);
     arena_destroy(&arena);

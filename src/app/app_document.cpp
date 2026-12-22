@@ -252,7 +252,10 @@ static void app_document_apply_indentation(App *app, uint32_t document_index) {
     AppDocument *entry = &app->documents[document_index];
     IndentationStyle detected = entry->detected_indentation;
     bool is_own = app->settings.should_detect_indentation && detected.is_detected;
-    entry->should_indent_with_spaces = is_own ? detected.should_indent_with_spaces : app->settings.should_indent_with_spaces;
+    bool is_unindented_go =
+        app->settings.should_detect_indentation && !detected.is_detected && entry->language == Language::Go;
+    entry->should_indent_with_spaces =
+        is_own ? detected.should_indent_with_spaces : !is_unindented_go && app->settings.should_indent_with_spaces;
     entry->indent_width = is_own && detected.should_indent_with_spaces ? detected.indent_width : app->settings.indent_width;
 }
 
@@ -332,6 +335,7 @@ void app_document_set_path(App *app, uint32_t document_index, String resolved_pa
     Language language = app_document_detect_language(app, document_index);
     if (language != entry->language) syntax_states_reset(&entry->syntax_states, document_line_count(&entry->document));
     entry->language = language;
+    app_document_apply_indentation(app, document_index);
     session_request_write(app);
     app->is_draw_needed = true;
 }

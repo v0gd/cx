@@ -390,7 +390,7 @@ static void test_font_size_and_soft_wrap() {
     CHECK(test_file_write(settings_path, string_literal("font_size = 15\n")));
     app_begin(900, 400, 2.0f, &path, 1);
     CHECK(app_font_size(&app) == 15.0f && app.chosen_font_size == 0.0f);
-    CHECK(run("key Command+=\nkey Command+=\nkey Option+Z\nwait") && app_font_size(&app) == 17.0f);
+    CHECK(run("key Command+=\nkey Command+=\nkey Option+Command+Z\nwait") && app_font_size(&app) == 17.0f);
     CHECK(app.settings.should_wrap_lines);
     app_end();
     String text = test_file_bytes(&files, session_file());

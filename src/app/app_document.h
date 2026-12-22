@@ -129,7 +129,9 @@ struct AppDocument {
     // pass has reached the last line in between, or for a document that was loaded again.
     bool is_syntax_limit_reported;
     // The indentation of this document: what was detected in it when the settings ask for that
-    // and it has indented lines, and otherwise the settings (app_documents_apply_settings).
+    // and it has indented lines, and otherwise the settings (app_documents_apply_settings). A Go
+    // document without indented lines is indented with tab characters, as gofmt writes it, when
+    // the settings ask for detection.
     uint32_t indent_width;
     bool should_indent_with_spaces;
     IndentationStyle detected_indentation;

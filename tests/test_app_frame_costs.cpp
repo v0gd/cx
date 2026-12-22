@@ -180,7 +180,7 @@ static void scene_dragging() {
 static void scene_resizing() {
     if (!scene_is_wanted("resizing")) return;
     source_open(2400, 1600);
-    CHECK(run("key Option+Z\nwait") && app.settings.should_wrap_lines);
+    CHECK(run("key Option+Command+Z\nwait") && app.settings.should_wrap_lines);
     CHECK(run("key Control+G\ntext 50000\nkey Return\nwait"));
     measure_begin();
     for (uint32_t frame = 0; frame < frame_count; frame += 1) {
@@ -287,7 +287,7 @@ static void scene_large_display() {
     CHECK(!text.is_truncated && test_file_write(path, string_builder_string(&text)));
     arena_rewind(&git_arena, used_size);
     app_begin(WIDTH, HEIGHT, 2.0f, &path, 1);
-    CHECK(run("wait\nkey Option+Z\nwait") && app.settings.should_wrap_lines && active_file_is("prose.txt"));
+    CHECK(run("wait\nkey Option+Command+Z\nwait") && app.settings.should_wrap_lines && active_file_is("prose.txt"));
     area = app.layout.editor_area;
     measure_begin();
     for (uint32_t frame = 0; frame < frame_count; frame += 1) {

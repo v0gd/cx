@@ -375,6 +375,26 @@ static void test_binding(const KeyBinding *binding) {
     app_end();
 }
 
+// A binding is of use only when the platform delivers its key as a KeyPress: a key that produces a
+// character becomes text unless Command or Control is held.
+static void test_bindings_arrive_as_key_presses() {
+    uint32_t binding_count = 0;
+    const KeyBinding *bindings = command_key_bindings(&binding_count);
+    for (uint32_t index = 0; index < binding_count; index += 1) {
+        const KeyBinding *binding = &bindings[index];
+        Key key = binding->key;
+        bool is_character_key =
+            (key >= Key::A && key <= Key::Digit9) || key == Key::Space || (key >= Key::Minus && key <= Key::Grave);
+        bool has_command_or_control = (binding->modifiers & (MODIFIER_COMMAND | MODIFIER_CONTROL)) != 0;
+        CHECK(!is_character_key || has_command_or_control);
+        if (is_character_key && !has_command_or_control) {
+            String name = command_name(binding->command);
+            printf("  the key of '%.*s' is typed as text\n", (int)name.size, (const char *)name.data);
+        }
+    }
+    end_test("bindings arrive as key presses");
+}
+
 int main() {
     project_git_tests_begin();
     repository_directory = repository_create("keys", "");
@@ -396,6 +416,7 @@ int main() {
     printf("| Key | Command | What changed | Verdict |\n|---|---|---|---|\n");
     for (uint32_t index = 0; index < binding_count; index += 1) test_binding(&bindings[index]);
     end_test("every binding");
+    test_bindings_arrive_as_key_presses();
 
     project_git_tests_end();
     return test_finish("app_key_table");

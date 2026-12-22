@@ -47,8 +47,8 @@ static bool python_is_string_end(const Lexer *lexer, uint32_t offset, PythonStri
     return lexer->size - offset >= 3 && lexer->data[offset + 1] == string.quote && lexer->data[offset + 2] == string.quote;
 }
 
-// lexer->offset is behind the '{' of a replacement field. Leaves the field as text and returns the
-// offset of its '}', or of whatever ends the field first: the end of the string or of the line.
+// lexer->offset is behind the '{' of a replacement field. Returns the offset of its '}', or of
+// whatever ends the field first: the end of the string or of the line.
 static uint32_t python_skip_replacement_field(const Lexer *lexer, PythonString string) {
     uint32_t offset = lexer->offset;
     uint32_t depth = 1;
@@ -65,6 +65,55 @@ static uint32_t python_skip_replacement_field(const Lexer *lexer, PythonString s
         offset += 1;
     }
     return offset;
+}
+
+static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token);
+
+// Lexes the inside [start_offset, end_offset) of a replacement field: its expression as code, and
+// as string what follows the expression, which is the conversion and the format specification.
+// They begin at the first ':' or '!' outside brackets and strings that is not the '!' of "!=".
+// A string in the expression cannot hold the quote that ends a string around it, so strings are
+// at most four inside each other, one of each kind of quote, and that bounds how often a byte
+// is looked at.
+static void python_lex_replacement_field(Lexer *lexer, uint32_t start_offset, uint32_t end_offset) {
+    if (!lexer_wants_tokens(lexer)) return;
+    uint32_t expression_end_offset = start_offset;
+    uint32_t depth = 0;
+    uint8_t quote = 0;
+    while (expression_end_offset < end_offset) {
+        uint8_t byte = lexer->data[expression_end_offset];
+        if (quote != 0) {
+            if (byte == quote) quote = 0;
+        } else if (byte == '"' || byte == '\'') {
+            quote = byte;
+        } else if (byte == '(' || byte == '[' || byte == '{') {
+            depth += 1;
+        } else if (byte == ')' || byte == ']' || byte == '}') {
+            depth -= depth > 0 ? 1 : 0;
+        } else if (depth == 0 && (byte == ':' || (byte == '!' && lexer_byte_at(lexer, expression_end_offset + 1) != '='))) {
+            break;
+        }
+        expression_end_offset += 1;
+    }
+    uint32_t size = lexer->size;
+    lexer->size = expression_end_offset;
+    lexer->offset = start_offset;
+    python_lex_code(lexer, false);
+    lexer->size = size;
+    lexer_add_token(lexer, expression_end_offset, end_offset, TokenKind::String);
+}
+
+// `offset` is behind the "\N" of an escape. Returns the offset behind the "{name}" that belongs
+// to it, or `offset` when none follows; without it the brace would open a replacement field.
+static uint32_t python_skip_character_name(const Lexer *lexer, uint32_t offset) {
+    if (lexer_byte_at(lexer, offset) != '{') return offset;
+    uint32_t end_offset = offset + 1;
+    while (end_offset < lexer->size) {
+        uint8_t byte = lexer->data[end_offset];
+        if (!character_has(byte, CHARACTER_IDENTIFIER) && byte != ' ' && byte != '-') break;
+        end_offset += 1;
+    }
+    return lexer_byte_at(lexer, end_offset) == '}' ? end_offset + 1 : offset;
 }
 
 // Lexes the rest of a string whose opening is [start_offset, lexer->offset) and returns the mode
@@ -91,6 +140,9 @@ static uint8_t python_lex_string(Lexer *lexer, uint32_t start_offset, PythonStri
                 offset = size - offset >= 2 ? offset + 2 : size;
             } else {
                 uint32_t escape_end_offset = lexer_scan_escape(lexer, offset);
+                if (lexer_byte_at(lexer, offset + 1) == 'N') {
+                    escape_end_offset = python_skip_character_name(lexer, escape_end_offset);
+                }
                 lexer_add_token(lexer, piece_start_offset, offset, TokenKind::String);
                 lexer_add_token(lexer, offset, escape_end_offset, TokenKind::StringEscape);
                 piece_start_offset = escape_end_offset;
@@ -105,6 +157,7 @@ static uint8_t python_lex_string(Lexer *lexer, uint32_t start_offset, PythonStri
             if (byte == '{' && !is_doubled) {
                 lexer->offset = offset;
                 offset = python_skip_replacement_field(lexer, string);
+                python_lex_replacement_field(lexer, marker_end_offset, offset);
                 if (offset < size && data[offset] == '}') {
                     lexer_add_token(lexer, offset, offset + 1, TokenKind::StringEscape);
                     offset += 1;

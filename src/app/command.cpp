@@ -121,7 +121,7 @@ static const KeyBinding KEY_BINDINGS[] = {
     {Key::Digit8,    COMMAND,           Command::SelectProject8,    false},
     {Key::Digit9,    COMMAND,           Command::SelectProject9,    false},
     {Key::B,         COMMAND,           Command::ToggleSidePanel,   false},
-    {Key::Z,         OPTION,            Command::ToggleSoftWrap,    false},
+    {Key::Z,         OPTION | COMMAND,  Command::ToggleSoftWrap,    false},
     {Key::Equal,     COMMAND,           Command::IncreaseFontSize,  false},
     {Key::Plus,      COMMAND,           Command::IncreaseFontSize,  false},
     {Key::Minus,     COMMAND,           Command::DecreaseFontSize,  false},

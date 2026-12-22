@@ -129,14 +129,14 @@ static void test_event_is_in_next_frame() {
     event.height = 900;
     event.scale_factor = 2.0f;
     expect_immediate("the window resized", &event);
-    event = key_event(Key::Z, MODIFIER_OPTION, false);
+    event = key_event(Key::Z, MODIFIER_OPTION | MODIFIER_COMMAND, false);
     expect_immediate("soft wrap turned on", &event);
     event.width = 1100;
     event.kind = PlatformEventKind::WindowResize;
     event.height = 900;
     event.scale_factor = 2.0f;
     expect_immediate("the window resized with soft wrap on", &event);
-    event = key_event(Key::Z, MODIFIER_OPTION, false);
+    event = key_event(Key::Z, MODIFIER_OPTION | MODIFIER_COMMAND, false);
     expect_immediate("soft wrap turned off", &event);
 
     // The side panel: the pointer over a row, a press on a directory, the keys.

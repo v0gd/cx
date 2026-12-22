@@ -39,7 +39,7 @@ static int32_t child_change_until_killed(int32_t argument_count, char **argument
         "key Command+B",
         "key Shift+Down\nkey PageDown",
         "key Command+W",
-        "key Option+Z",
+        "key Option+Command+Z",
     };
     for (;;) {
         uint64_t step = random_next(&seed) % 10;

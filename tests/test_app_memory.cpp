@@ -324,7 +324,7 @@ static void session_step(uint32_t file_count) {
     } else if (choice < 95) {
         event = key_event(Key::S, MODIFIER_COMMAND, false);
     } else if (choice < 96) {
-        event = key_event(Key::Z, MODIFIER_OPTION, false);
+        event = key_event(Key::Z, MODIFIER_OPTION | MODIFIER_COMMAND, false);
     } else if (choice < 97) {
         event.kind = PlatformEventKind::WindowResize;
         event.width = 1600 + session_random(800);

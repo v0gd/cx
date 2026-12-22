@@ -19,14 +19,15 @@ constexpr uint8_t JAVASCRIPT_CONTEXT_BRACE = 2;                 // "{" inside a 
 static constexpr Keyword JAVASCRIPT_KEYWORDS[] = {
     {"as", TokenKind::Keyword},       {"async", TokenKind::Keyword},      {"await", TokenKind::Keyword},
     {"break", TokenKind::Keyword},    {"case", TokenKind::Keyword},       {"catch", TokenKind::Keyword},
-    {"class", TokenKind::Keyword},    {"const", TokenKind::Keyword},      {"continue", TokenKind::Keyword},
-    {"debugger", TokenKind::Keyword}, {"default", TokenKind::Keyword},    {"delete", TokenKind::Keyword},
-    {"do", TokenKind::Keyword},       {"else", TokenKind::Keyword},       {"export", TokenKind::Keyword},
-    {"extends", TokenKind::Keyword},  {"finally", TokenKind::Keyword},    {"for", TokenKind::Keyword},
-    {"from", TokenKind::Keyword},     {"function", TokenKind::Keyword},   {"if", TokenKind::Keyword},
-    {"import", TokenKind::Keyword},   {"in", TokenKind::Keyword},         {"instanceof", TokenKind::Keyword},
-    {"let", TokenKind::Keyword},      {"new", TokenKind::Keyword},        {"of", TokenKind::Keyword},
-    {"return", TokenKind::Keyword},   {"static", TokenKind::Keyword},     {"super", TokenKind::Keyword},
+    {"class", TokenKind::Keyword},    {"const", TokenKind::Keyword},      {"constructor", TokenKind::Keyword},
+    {"continue", TokenKind::Keyword}, {"debugger", TokenKind::Keyword},   {"default", TokenKind::Keyword},
+    {"delete", TokenKind::Keyword},   {"do", TokenKind::Keyword},         {"else", TokenKind::Keyword},
+    {"export", TokenKind::Keyword},   {"extends", TokenKind::Keyword},    {"finally", TokenKind::Keyword},
+    {"for", TokenKind::Keyword},      {"from", TokenKind::Keyword},       {"function", TokenKind::Keyword},
+    {"get", TokenKind::Keyword},      {"if", TokenKind::Keyword},         {"import", TokenKind::Keyword},
+    {"in", TokenKind::Keyword},       {"instanceof", TokenKind::Keyword}, {"let", TokenKind::Keyword},
+    {"new", TokenKind::Keyword},      {"of", TokenKind::Keyword},         {"return", TokenKind::Keyword},
+    {"set", TokenKind::Keyword},      {"static", TokenKind::Keyword},     {"super", TokenKind::Keyword},
     {"switch", TokenKind::Keyword},   {"this", TokenKind::Keyword},       {"throw", TokenKind::Keyword},
     {"try", TokenKind::Keyword},      {"typeof", TokenKind::Keyword},     {"var", TokenKind::Keyword},
     {"void", TokenKind::Keyword},     {"while", TokenKind::Keyword},      {"with", TokenKind::Keyword},
@@ -180,6 +181,16 @@ static bool javascript_is_applied(const Lexer *lexer, uint32_t end_offset) {
            following == '"' || following == '\'' || following == '`';
 }
 
+// Whether the word that ends at `end_offset` is followed by a blank and then by the name of a
+// property, as the "get" and "set" of an accessor are: a name, which may be private, a computed
+// name or a string.
+static bool javascript_is_accessor(const Lexer *lexer, uint32_t end_offset) {
+    if (end_offset + 1 >= lexer->size || !character_has(lexer->data[end_offset], CHARACTER_BLANK)) return false;
+    uint8_t following = lexer->data[end_offset + 1];
+    return javascript_is_identifier_byte(following) || following == '#' || following == '[' || following == '"' ||
+           following == '\'';
+}
+
 static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line, bool is_function_name) {
     const uint8_t *data = lexer->data;
     uint32_t start_offset = lexer->offset;
@@ -205,7 +216,10 @@ static void javascript_lex_identifier(Lexer *lexer, JavascriptLine *line, bool i
             // of a switch and not the "this: Type" parameter of TypeScript.
             bool is_key = next == ':' && !lexer_text_equals(lexer, start_offset, end_offset, "default") &&
                           !lexer_text_equals(lexer, start_offset, end_offset, "this");
-            if (is_key || (is_contextual && !javascript_is_applied(lexer, end_offset))) {
+            bool is_accessor_word = lexer_text_equals(lexer, start_offset, end_offset, "get") ||
+                                    lexer_text_equals(lexer, start_offset, end_offset, "set");
+            if (is_key || (is_contextual && !javascript_is_applied(lexer, end_offset)) ||
+                (is_accessor_word && !javascript_is_accessor(lexer, end_offset))) {
                 kind = TokenKind::Text;
             } else {
                 line->is_after_value = lexer_text_equals(lexer, start_offset, end_offset, "this") ||

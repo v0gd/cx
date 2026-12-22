@@ -217,7 +217,7 @@ static bool shebang_is_blank(uint8_t byte) {
     return byte == ' ' || byte == '\t';
 }
 
-// The next run of bytes that are not spaces or tabs, starting the search at *offset.
+// The next run of bytes that are not spaces or tab characters, starting the search at *offset.
 static String shebang_next_word(String line, uint64_t *offset) {
     while (*offset < line.size && shebang_is_blank(line.data[*offset])) *offset += 1;
     uint64_t start_offset = *offset;

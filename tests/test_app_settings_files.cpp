@@ -193,11 +193,11 @@ static void test_font_size_and_soft_wrap() {
     CHECK(run("key Command+0\nwait"));
 
     // Soft wrap: the long line takes several rows, so the second line moves down.
-    CHECK(!app.settings.should_wrap_lines && run("key Option+Z\nwait") && message_is("soft wrap on"));
+    CHECK(!app.settings.should_wrap_lines && run("key Option+Command+Z\nwait") && message_is("soft wrap on"));
     CHECK(app.settings.should_wrap_lines);
     save_frame("soft_wrap_on_2x");
     CHECK(run("key Command+Down\nwait") && status_has_item("line 3, column 1"));
-    CHECK(run("key Option+Z\nwait") && message_is("soft wrap off") && !app.settings.should_wrap_lines);
+    CHECK(run("key Option+Command+Z\nwait") && message_is("soft wrap off") && !app.settings.should_wrap_lines);
     save_frame("soft_wrap_off_2x");
     app_end();
     unlink(test_c_string(settings_path));

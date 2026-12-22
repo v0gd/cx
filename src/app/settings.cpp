@@ -21,11 +21,12 @@ row_height = 1.1
 # Cells between tab stops.
 tab_width = 4
 
-# Cells per indentation level, and whether indentation is typed as spaces or as tabs.
+# Cells per indentation level, and whether indentation is typed as spaces or as tab characters.
 indent_width = 4
 indent_with_spaces = true
 
-# A document that already has indented lines keeps its own indentation style.
+# A document that already has indented lines keeps its own indentation style, and a Go document
+# without indented lines is indented with tab characters.
 detect_indentation = true
 
 # Soft line wrap at the edge of the editor.

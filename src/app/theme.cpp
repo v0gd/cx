@@ -227,7 +227,7 @@ bool color_parse(String text, Color *color) {
     return true;
 }
 
-// The next run of bytes that are not spaces or tabs, starting the search at *offset.
+// The next run of bytes that are not spaces or tab characters, starting the search at *offset.
 static String next_word(String text, uint64_t *offset) {
     while (*offset < text.size && (text.data[*offset] == ' ' || text.data[*offset] == '\t')) *offset += 1;
     uint64_t start_offset = *offset;

@@ -5,23 +5,27 @@
 
 // Syntax highlighting by lexing alone: one hand-written lexer per language that classifies
 // keywords, literals, comments and the like. There is no parser and nothing runs on another thread.
-// Every lexer makes a single forward pass without backtracking, so cost is linear in the bytes
-// lexed for any input, and the only state carried between lines is one SyntaxState.
+// Every lexer goes through a line forward and looks at a byte a bounded number of times, so cost
+// is linear in the bytes lexed for any input, and the only state carried between lines is one
+// SyntaxState.
 //
-// The constant of that cost: a byte is looked at a bounded number of times, most often where a
-// word is compared with the keywords of its size and where a ')' in a C++ raw string may be its
-// end, which hashes the up to 16 bytes behind it. Measured with the optimized build on an Apple
-// M3 Max, ordinary code takes 2 to 3 ns per byte and the slowest line found, one of '\r' bytes
-// only, 8 ns per byte: 0.5 ms for a line of SYNTAX_LINE_SIZE_LIMIT bytes.
+// The constant of that cost: a byte is looked at most often where a word is compared with the
+// keywords of its size, where a ')' in a C++ raw string may be its end, which hashes the up to 16
+// bytes behind it, and in a replacement field of a Python format string, whose end is searched
+// before its expression is lexed, in at most four strings inside each other. Measured with the
+// optimized build on an Apple M3 Max, ordinary code takes 2 to 3 ns per byte and the slowest line
+// found, one of '\r' bytes only, 8 ns per byte: 0.5 ms for a line of SYNTAX_LINE_SIZE_LIMIT bytes.
 //
 // A lexer decides by the bytes around a token and knows no grammar. Where that shows:
 // - Cpp: a directive is one whose '#' is the first token of its line, comments aside; behind the
 //   end of a comment that began on a line above it is not.
 // - Python: "match", "case" and "type" are keywords as the first word of a line, in front of a
 //   blank and then the beginning of an operand that is not itself a keyword. The expression in a
-//   replacement field of a format string is not lexed: it is Text between its braces, a quote
-//   of the string's own kind ends the string there, and behind the end of a line the field goes
-//   on as string. A decorator is one whose '@' is the first token of its line.
+//   replacement field of a format string is lexed as code; the field's conversion and format
+//   specification are string, with the fields inside the specification. A field ends at the
+//   first '}' that closes its braces, also when that one stands in a string of the expression; a
+//   quote of the string's own kind ends the string there; and behind the end of a line the field
+//   goes on as string. A decorator is one whose '@' is the first token of its line.
 // - Bash: an expansion inside a here-document body ends with its line.
 // - JavaScript, TypeScript: a '/' divides when the token in front of it ends a value (a name, a
 //   number, a string, ')', ']' or '}') and starts a regular expression otherwise; block comments
@@ -34,7 +38,8 @@
 //   starts a string that ends with the line. A keyword directly in front of ':' is the name of a
 //   property, except "default" and "this". "as", "from", "of" and the keywords that only
 //   TypeScript has are keywords in front of a blank and then a name, a quote or an opening
-//   bracket.
+//   bracket; "get" and "set" in front of a blank and then the name of a property, so the "get"
+//   of "export { get as default }" is taken for one.
 
 enum struct Language : uint8_t {
     PlainText,

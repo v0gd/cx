@@ -30,12 +30,12 @@ static void run_open_case(const char *name, const char *file_name, HugeFileKind 
 
     measure_movement(false);
     if (is_long_line) measure_long_line("no wrap");
-    press_key("Option+Z");
+    press_key("Option+Command+Z");
     settle();
     CHECK(app.settings.should_wrap_lines);
     measure_movement(true);
     if (is_long_line) measure_long_line("soft wrap");
-    press_key("Option+Z");
+    press_key("Option+Command+Z");
     settle();
 
     cost_begin();
@@ -823,7 +823,7 @@ static void run_carets_case(const char *name, const char *file_name, HugeFileKin
     open_file(path);
     const AppDocument *entry = active_entry();
     CHECK(entry != nullptr && entry->is_loaded);
-    if (is_wrapped != app.settings.should_wrap_lines) press_key("Option+Z");
+    if (is_wrapped != app.settings.should_wrap_lines) press_key("Option+Command+Z");
     settle();
     press_key("Command+Up");
     const KeyCost keys[] = {

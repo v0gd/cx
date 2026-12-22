@@ -6,8 +6,8 @@
 // The text format shared by the settings file, theme files and the session file: one
 // `key = value` per line.
 //   - Lines end with "\n" or "\r\n". A byte order mark at the start of the text is skipped.
-//   - Spaces and tabs around the key and around the value are ignored.
-//   - Empty lines and lines whose first character after spaces and tabs is '#' are skipped.
+//   - Spaces and tab characters around the key and around the value are ignored.
+//   - Empty lines and lines whose first character after spaces and tab characters is '#' are skipped.
 //   - The value runs to the end of the line and may itself contain '=' and '#'; it may be empty.
 //   - The same key may appear on several lines; what that means is up to the file.
 

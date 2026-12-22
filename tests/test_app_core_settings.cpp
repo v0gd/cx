@@ -296,9 +296,9 @@ static void test_soft_wrap_keeps_the_place() {
     snprintf(scroll, sizeof(scroll), "move %u %u\nscroll 0 %d\nwait", (uint32_t)(area.x + 300.0f),
              (uint32_t)(area.y + 100.0f), (int32_t)(-200.0f * app.atlas.cell_height));
     CHECK(run(scroll) && top_line() == 200 && caret_line() == 0);
-    CHECK(run("key Option+Z\nwait") && app.settings.should_wrap_lines);
+    CHECK(run("key Option+Command+Z\nwait") && app.settings.should_wrap_lines);
     CHECK(top_line() == 200 && caret_line() == 0);
-    CHECK(run("key Option+Z\nwait") && !app.settings.should_wrap_lines && top_line() == 200);
+    CHECK(run("key Option+Command+Z\nwait") && !app.settings.should_wrap_lines && top_line() == 200);
 
     // A movement that has nowhere to go brings the caret back into view.
     CHECK(run("key Command+Up\nwait") && top_line() == 0);
@@ -306,7 +306,7 @@ static void test_soft_wrap_keeps_the_place() {
     uint32_t line_count = (uint32_t)(area.height / app.atlas.cell_height) * 2 / 3;
     for (uint32_t line = 0; line < line_count; line += 1) CHECK(run("key Down"));
     CHECK(run("wait") && top_line() == 0 && caret_line() == line_count);
-    CHECK(run("key Option+Z\nwait") && caret_line() == line_count);
+    CHECK(run("key Option+Command+Z\nwait") && caret_line() == line_count);
     CHECK(top_line() > 0 && top_line() <= caret_line());
     app_end();
 }

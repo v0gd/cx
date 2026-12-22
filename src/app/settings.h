@@ -22,8 +22,8 @@ struct Settings {
     uint32_t tab_width;               // tab_width: cells between tab stops, 1 to TAB_WIDTH_LIMIT
     uint32_t indent_width;            // indent_width: cells per indentation level, 1 to TAB_WIDTH_LIMIT
     bool should_indent_with_spaces;   // indent_with_spaces
-    // detect_indentation: a document that already has indented lines keeps its own style (tabs, or
-    // spaces of the width it uses) instead of indent_with_spaces and indent_width.
+    // detect_indentation: a document that already has indented lines keeps its own style (tab
+    // characters, or spaces of the width it uses) instead of indent_with_spaces and indent_width.
     bool should_detect_indentation;
     bool should_wrap_lines;           // wrap_lines: soft line wrap at the edge of the viewport
     bool should_show_line_numbers;    // show_line_numbers

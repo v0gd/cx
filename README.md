@@ -83,7 +83,7 @@ cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failu
 | Command+Z, Shift+Command+Z | undo, redo |
 | Command+X, Command+C, Command+V | cut, copy, paste |
 | **View** | |
-| Option+Z | toggle soft line wrap |
+| Option+Command+Z | toggle soft line wrap |
 | Command+=, Command+-, Command+0 | font size up, down, back to the theme's |
 | Command+, | open the settings file |
 

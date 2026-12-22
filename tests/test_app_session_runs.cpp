@@ -102,7 +102,7 @@ static void run_random_steps(uint32_t step_count) {
         case 14: append_step(&script, "key Command+3", 1); break;
         case 15: append_step(&script, "key Command+B", 1); break;
         case 16: append_step(&script, random_below(2) == 0 ? "key Command+=" : "key Command+-", 1); break;
-        default: append_step(&script, random_below(4) == 0 ? "key Option+Z" : "key Shift+Left", 1); break;
+        default: append_step(&script, random_below(4) == 0 ? "key Option+Command+Z" : "key Shift+Left", 1); break;
         }
         if (random_below(4) == 0) append_step(&script, "wait", 1);
     }
@@ -199,7 +199,7 @@ static void test_restored_frames() {
             "key Command+1\nkey Control+Tab\nmove 600 300\nscroll 0 -533\nkey PageDown\nkey Shift+Down\nkey Shift+Right\n"
             "key Command+2\nkey Control+Tab\nkey Down\nkey Down\nkey Option+Command+Down\nkey Option+Command+Down\n"
             "key Command+=\nkey Command+=\nwait"));
-        if (round == 1) CHECK(run("key Command+B\nkey Option+Z\nwait"));
+        if (round == 1) CHECK(run("key Command+B\nkey Option+Command+Z\nwait"));
         status_line_set_message(&app, MessageKind::Information, {});
         save_frame(round == 0 ? "session_before_quit_dark" : "session_before_quit_light");
         String pixels_before = copy_frame_pixels();
