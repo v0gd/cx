@@ -623,7 +623,8 @@ void app_run_frame(App *app, const PlatformEvent *events, uint32_t event_count) 
     uint64_t events_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     app_handle_events(app, events, event_count);
     uint64_t update_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-    if (jobs_take_finished(app) > 0) app->is_draw_needed = true;
+    jobs_take_finished(app);
+    if (app->jobs.taken_changed_count > 0) app->is_draw_needed = true;
     app->is_input_held = false;
     app->is_work_outstanding = false;
     app->next_due_nanoseconds = UINT64_MAX;

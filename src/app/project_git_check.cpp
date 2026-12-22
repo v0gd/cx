@@ -134,8 +134,9 @@ void project_git_handle_base_check(App *app, uint32_t job_index) {
             project_git_reopen(app, project_index);
         } else {
             // A branch may be made or switched to without another commit: nothing to resolve.
+            bool is_head_shown = memcmp(&git->head, &result->head, sizeof(ProjectGitHead)) == 0;
             git->head = result->head;
-            app->is_draw_needed = true;
+            if (is_head_shown && !is_changed) job_set_unchanged(app, job_index);
             if (git->base_state == ProjectGitBaseState::Resolving) {
                 // The resolve job that runs may have read HEAD before this job did: its result is
                 // compared with the repository once more.

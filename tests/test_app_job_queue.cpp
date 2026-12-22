@@ -606,6 +606,126 @@ static void test_finish_wakes_waiting_worker() {
     test_pool_destroy(&pool);
 }
 
+// As test_pool_start_job, for a background job.
+static uint32_t test_pool_start_background_job(TestPool *pool, uint32_t lane, TestJob job) {
+    uint32_t job_index = job_queue_allocate(&pool->queue);
+    ASSERT(job_index != INVALID_INDEX && pool->record_count < pool->record_capacity);
+    uint32_t record_index = pool->record_count;
+    pool->record_count += 1;
+    pool->records[record_index].job_index = job_index;
+    pool->records[record_index].lane = lane;
+    job.record_index = record_index;
+    pool->jobs[job_index] = job;
+    job_queue_set_background(&pool->queue, job_index);
+    job_queue_start(&pool->queue, job_index, lane);
+    return record_index;
+}
+
+// Four workers of which two run background jobs: of six background jobs that do not end, two run
+// and four wait, and the jobs started after them run at once, all of them, on the other workers.
+// Then the background jobs run two at a time in the order they were started.
+static void test_background_jobs_leave_workers() {
+    constexpr uint32_t BACKGROUND_COUNT = 6;
+    constexpr uint32_t OTHER_COUNT = 40;
+    TestPool pool;
+    test_pool_create(&pool, BACKGROUND_COUNT + OTHER_COUNT);
+    job_queue_set_background_limit(&pool.queue, 2);
+    test_pool_start_workers(&pool, 4);
+    for (uint32_t count = 0; count < BACKGROUND_COUNT; count += 1) {
+        TestJob job = test_job_gated(1, 0, 1);
+        job.sleep_microseconds = 300;
+        CHECK(test_pool_start_background_job(&pool, JOB_LANE_NONE, job) == count);
+    }
+    CHECK(test_counter_wait(&pool, 1, 2));
+    CHECK(test_queue_wait_for_waiting_workers(&pool.queue, 2));
+    CHECK(pool.counters[1].load() == 2 && job_queue_unfinished_count(&pool.queue) == BACKGROUND_COUNT);
+    CHECK(pool.records[0].run_count == 1 && pool.records[1].run_count == 1);
+
+    for (uint32_t count = 0; count < OTHER_COUNT; count += 1) {
+        TestJob job = TEST_JOB_EMPTY;
+        job.spin_count = count % 5;
+        // Some belong to a lane of their own, which orders them and nothing else.
+        test_pool_start_job(&pool, count % 4 == 0 ? 9 : JOB_LANE_NONE, job);
+    }
+    for (uint32_t count = 0; count < OTHER_COUNT; count += 1) CHECK(test_pool_wait_and_take_job(&pool) >= BACKGROUND_COUNT);
+    CHECK(test_queue_wait_for_waiting_workers(&pool.queue, 2));
+    CHECK(pool.counters[1].load() == 2 && job_queue_unfinished_count(&pool.queue) == BACKGROUND_COUNT);
+
+    pool.counters[0].store(1);
+    for (uint32_t count = 0; count < BACKGROUND_COUNT; count += 1) CHECK(test_pool_wait_and_take_job(&pool) < BACKGROUND_COUNT);
+    job_queue_close(&pool.queue);
+    test_pool_join_workers(&pool);
+    TestRecord *records = pool.records;
+    for (uint32_t record_index = 0; record_index < pool.record_count; record_index += 1) {
+        CHECK(records[record_index].run_count == 1 && records[record_index].take_count == 1 && !records[record_index].has_timed_out);
+    }
+    for (uint32_t record_index = BACKGROUND_COUNT; record_index < pool.record_count; record_index += 1) {
+        CHECK(records[record_index].worker_index != records[0].worker_index);
+        CHECK(records[record_index].worker_index != records[1].worker_index);
+        CHECK(records[record_index].end_time < records[0].end_time && records[record_index].end_time < records[1].end_time);
+    }
+    for (uint32_t record_index = 0; record_index < BACKGROUND_COUNT; record_index += 1) {
+        uint32_t running_count = 0;
+        for (uint32_t other_index = 0; other_index < BACKGROUND_COUNT; other_index += 1) {
+            bool is_running = records[other_index].begin_time < records[record_index].begin_time &&
+                              records[record_index].begin_time < records[other_index].end_time;
+            running_count += is_running ? 1 : 0;
+        }
+        CHECK(running_count <= 1);
+        // A job begins only after all but one of the jobs started before it ended.
+        uint32_t ended_count = 0;
+        for (uint32_t other_index = 0; other_index < record_index; other_index += 1) {
+            ended_count += records[other_index].end_time < records[record_index].begin_time ? 1 : 0;
+        }
+        CHECK(record_index < 2 || ended_count + 1 >= record_index);
+    }
+    test_pool_destroy(&pool);
+}
+
+// A worker that becomes free takes a job that is no background job first, although a background
+// job was started before it and may run.
+static void test_background_job_runs_after_others() {
+    TestPool pool;
+    test_pool_create(&pool, 4);
+    job_queue_set_background_limit(&pool.queue, 2);
+    test_pool_start_workers(&pool, 2);
+    uint32_t running_background = test_pool_start_background_job(&pool, JOB_LANE_NONE, test_job_gated(1, 0, 1));
+    uint32_t running_other = test_pool_start_job(&pool, JOB_LANE_NONE, test_job_gated(1, 2, 1));
+    CHECK(test_counter_wait(&pool, 1, 2));
+    uint32_t waiting_background = test_pool_start_background_job(&pool, JOB_LANE_NONE, TEST_JOB_EMPTY);
+    uint32_t waiting_other = test_pool_start_job(&pool, JOB_LANE_NONE, TEST_JOB_EMPTY);
+    pool.counters[2].store(1);
+    CHECK(test_pool_wait_and_take_job(&pool) == running_other);
+    CHECK(test_pool_wait_and_take_job(&pool) == waiting_other);
+    CHECK(test_pool_wait_and_take_job(&pool) == waiting_background);
+    pool.counters[0].store(1);
+    CHECK(test_pool_wait_and_take_job(&pool) == running_background);
+    job_queue_close(&pool.queue);
+    test_pool_join_workers(&pool);
+    CHECK(pool.records[waiting_other].end_time < pool.records[waiting_background].begin_time);
+    test_pool_destroy(&pool);
+}
+
+// The limit is changed while background jobs wait for it: they run without another start.
+static void test_background_limit_raised() {
+    TestPool pool;
+    test_pool_create(&pool, 3);
+    job_queue_set_background_limit(&pool.queue, 0);
+    test_pool_start_workers(&pool, 3);
+    for (uint32_t count = 0; count < 3; count += 1) test_pool_start_background_job(&pool, JOB_LANE_NONE, test_job_gated(1, 0, 1));
+    // A limit of 0 is taken as 1.
+    CHECK(test_counter_wait(&pool, 1, 1));
+    CHECK(test_queue_wait_for_waiting_workers(&pool.queue, 2));
+    CHECK(pool.counters[1].load() == 1);
+    job_queue_set_background_limit(&pool.queue, 3);
+    CHECK(test_counter_wait(&pool, 1, 3));
+    pool.counters[0].store(1);
+    for (uint32_t count = 0; count < 3; count += 1) CHECK(test_pool_wait_and_take_job(&pool) != INVALID_INDEX);
+    job_queue_close(&pool.queue);
+    test_pool_join_workers(&pool);
+    test_pool_destroy(&pool);
+}
+
 static void test_close_with_queued_jobs() {
     TestPool pool;
     test_pool_create(&pool, 4);
@@ -1067,6 +1187,9 @@ int32_t main() {
     test_lane_blocks_only_its_own_jobs();
     test_one_lane_with_many_workers();
     test_finish_wakes_waiting_worker();
+    test_background_jobs_leave_workers();
+    test_background_job_runs_after_others();
+    test_background_limit_raised();
     test_close_with_queued_jobs();
     test_close_with_running_job();
     test_close_while_workers_wait();

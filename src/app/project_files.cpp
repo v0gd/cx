@@ -2,8 +2,6 @@
 
 #include "app/app.h"
 
-// How long a build that found no free job or index waits before it tries again.
-constexpr uint64_t PROJECT_FILE_RETRY_NANOSECONDS = 50000000;
 // An index with an arena up to this size is unmapped on the main loop thread; one of 3.6 MB took 20 us.
 constexpr uint64_t PROJECT_FILE_INLINE_RELEASE_SIZE_LIMIT = 1ull << 20;
 constexpr uint32_t CHANGED_SLOT_COUNT = 2 * PROJECT_FILE_CHANGED_DIRECTORY_LIMIT;
@@ -40,6 +38,7 @@ static void pool_release(App *app, uint32_t pool_index) {
     ProjectFilesJobParameters *parameters = &app->jobs.items[job_index].project_files_parameters;
     parameters->index = &pool->items[pool_index];
     parameters->pool_index = pool_index;
+    job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
 }
 
@@ -290,6 +289,7 @@ static bool files_start_build(App *app, uint32_t project_index) {
     job->project_index = project_index;
     files->build_job_index = job_index;
     files_clear_changes(files);
+    job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
     return true;
 }
@@ -318,8 +318,8 @@ void project_files_update(App *app) {
                                files->first_change_nanoseconds + PROJECT_FILE_WAIT_NANOSECONDS_LIMIT);
         if (!files->should_build_at_once && now < due) {
             app_request_frame_at(app, due);
-        } else if (!files_start_build(app, project_index)) {
-            app_request_frame_at(app, now + PROJECT_FILE_RETRY_NANOSECONDS);
+        } else {
+            files_start_build(app, project_index);
         }
     }
 }

@@ -16,8 +16,6 @@ constexpr uint64_t QUICK_OPEN_ARENA_SIZE = QUICK_OPEN_MATCH_LIMIT * sizeof(Quick
 // ignored files" and a cell in front of it, and the cells a field has at least beside a note.
 constexpr uint32_t NOTE_CELL_COUNT = 38;
 constexpr uint32_t FIELD_CELL_COUNT_MINIMUM = 24;
-// How long a search that found no free job waits before it tries again.
-constexpr uint64_t SEARCH_RETRY_NANOSECONDS = 50000000;
 
 static_assert(PROJECT_TAB_LIMIT <= QUICK_OPEN_MATCH_LIMIT);
 static_assert(PROJECT_FILE_PATH_SIZE_LIMIT <= UINT16_MAX);
@@ -416,7 +414,7 @@ bool quick_open_handle_command(App *app, Command command) {
     return true;
 }
 
-// False when no job is free.
+// False when no job is free: the search stays wanted (app/job.h, job_allocate).
 static bool quick_open_start_search(App *app) {
     QuickOpen *quick_open = &app->quick_open;
     uint32_t job_index = job_allocate(app, (uint8_t)QuickOpenJobKind::Search);
@@ -469,7 +467,7 @@ void quick_open_update(App *app) {
     const ProjectFileIndex *index = project_files_index(app, quick_open->project_index);
     if (index->generation != quick_open->searched_index_generation) quick_open->is_search_wanted = true;
     if (!quick_open->is_search_wanted || quick_open->has_job || index->generation == 0) return;
-    if (!quick_open_start_search(app)) app_request_frame_at(app, app_time_nanoseconds(app) + SEARCH_RETRY_NANOSECONDS);
+    quick_open_start_search(app);
 }
 
 void quick_open_execute_job(Job *job) {

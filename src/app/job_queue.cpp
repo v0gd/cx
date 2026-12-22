@@ -29,6 +29,7 @@ void job_queue_create(JobQueue *queue) {
     ASSERT(mutex_result == 0);
     int32_t condition_result = pthread_cond_init(&queue->job_became_runnable, nullptr);
     ASSERT(condition_result == 0);
+    queue->background_limit = JOB_LIMIT;
     queue->is_created = true;
 }
 
@@ -56,12 +57,30 @@ uint32_t job_queue_allocate(JobQueue *queue) {
     for (uint32_t job_index = 0; job_index < JOB_LIMIT; job_index += 1) {
         if (queue->states[job_index] == JobState::Free) {
             queue->states[job_index] = JobState::Preparing;
+            queue->is_background[job_index] = false;
             allocated_index = job_index;
             break;
         }
     }
     job_queue_unlock(queue);
     return allocated_index;
+}
+
+void job_queue_set_background_limit(JobQueue *queue, uint32_t background_limit) {
+    job_queue_lock(queue);
+    queue->background_limit = maximum<uint32_t>(background_limit, 1);
+    // Background jobs that waited for the old limit may run now.
+    int32_t result = pthread_cond_broadcast(&queue->job_became_runnable);
+    ASSERT(result == 0);
+    job_queue_unlock(queue);
+}
+
+void job_queue_set_background(JobQueue *queue, uint32_t job_index) {
+    ASSERT(job_index < JOB_LIMIT);
+    job_queue_lock(queue);
+    ASSERT(queue->states[job_index] == JobState::Preparing);
+    queue->is_background[job_index] = true;
+    job_queue_unlock(queue);
 }
 
 void job_queue_start(JobQueue *queue, uint32_t job_index, uint32_t lane) {
@@ -132,14 +151,20 @@ uint32_t job_queue_wait(JobQueue *queue) {
     job_queue_lock(queue);
     uint32_t runnable_index = INVALID_INDEX;
     while (!queue->is_closed) {
+        uint32_t background_index = INVALID_INDEX;
+        bool has_background_room = queue->running_background_count < queue->background_limit;
         for (uint32_t job_index = 0; job_index < JOB_LIMIT; job_index += 1) {
             if (queue->states[job_index] != JobState::Queued || queue->is_blocked[job_index]) continue;
-            if (runnable_index == INVALID_INDEX || queue->start_sequences[job_index] < queue->start_sequences[runnable_index]) {
-                runnable_index = job_index;
+            if (queue->is_background[job_index] && !has_background_room) continue;
+            uint32_t *earliest_index = queue->is_background[job_index] ? &background_index : &runnable_index;
+            if (*earliest_index == INVALID_INDEX || queue->start_sequences[job_index] < queue->start_sequences[*earliest_index]) {
+                *earliest_index = job_index;
             }
         }
+        if (runnable_index == INVALID_INDEX) runnable_index = background_index;
         if (runnable_index != INVALID_INDEX) {
             queue->states[runnable_index] = JobState::Running;
+            queue->running_background_count += queue->is_background[runnable_index] ? 1 : 0;
             break;
         }
         queue->waiting_worker_count += 1;
@@ -158,6 +183,11 @@ void job_queue_finish(JobQueue *queue, uint32_t job_index) {
     queue->states[job_index] = JobState::Finished;
     queue->finish_sequences[job_index] = queue->next_sequence;
     queue->next_sequence += 1;
+    if (queue->is_background[job_index]) {
+        // A background job that waited for the limit may run now; a worker that finds none sleeps again.
+        queue->running_background_count -= 1;
+        job_queue_wake_one_worker(queue);
+    }
     uint32_t lane = queue->lanes[job_index];
     if (lane != JOB_LANE_NONE) {
         uint32_t next_index = INVALID_INDEX;

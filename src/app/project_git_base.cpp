@@ -79,6 +79,7 @@ static void project_git_start_resolving(App *app, uint32_t project_index) {
     project_git_repository_add_job(app, git->repository_index);
     git->base_state = ProjectGitBaseState::Resolving;
     git->resolve_job_index = job_index;
+    job_set_background(app, job_index);
     job_start(app, job_index, project_git_lane(git->repository_index, ProjectGitCalls::Long));
 }
 

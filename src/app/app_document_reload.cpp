@@ -84,6 +84,7 @@ static bool app_document_start_reload(App *app, uint32_t document_index, bool is
     entry->load_job_index = job_index;
     entry->job_count += 1;
     entry->is_reload_forced = is_forced;
+    if (entry->identity.size > FILE_MEMORY_LOAD_SIZE_LIMIT) job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
     app->is_draw_needed = true;
     return true;
@@ -310,6 +311,7 @@ void app_documents_update_reload(App *app) {
         app->waiting_disposal_count -= 1;
         app->jobs.items[job_index].document_dispose_parameters = app->waiting_disposals[app->waiting_disposal_count];
         app->waiting_disposals[app->waiting_disposal_count] = {};
+        job_set_background(app, job_index);
         job_start(app, job_index, JOB_LANE_NONE);
     }
     bool is_check_due = false;

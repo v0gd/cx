@@ -304,7 +304,7 @@ static void test_texture_growth() {
     uint32_t kept_update_count = 0;
     uint64_t wrong_pixel_count = 0;
     uint64_t wrong_texel_count = 0;
-    while (atlas.coverage.height < 4 * GLYPH_ATLAS_HEIGHT_MINIMUM && cluster_count < 20000) {
+    while (atlas.coverage.height < 1024 && cluster_count < 20000) {
         uint32_t height_before = atlas.coverage.height;
         scene_begin();
         // What the frame before showed, and some more.
@@ -344,7 +344,7 @@ static uint32_t emoji_fill(uint32_t first, uint32_t limit) {
 static void test_discard_and_full_atlas() {
     platform_begin();
     glyph_atlas_create(&atlas, {}, FONT_SIZE_MAXIMUM, GLYPH_ATLAS_SCALE_FACTOR_MAXIMUM, 1.0f);
-    constexpr uint32_t KEPT_HEIGHT = 8 * GLYPH_ATLAS_HEIGHT_MINIMUM;
+    constexpr uint32_t KEPT_HEIGHT = 2048;
 
     // Ideographs until the coverage texture is KEPT_HEIGHT high and used far beyond half of that.
     scene_begin();

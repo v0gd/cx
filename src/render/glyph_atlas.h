@@ -38,7 +38,10 @@ constexpr uint32_t GLYPH_ATLAS_COVERAGE_WIDTH = 8192;        // one byte per tex
 constexpr uint32_t GLYPH_ATLAS_COVERAGE_HEIGHT_LIMIT = 8192;
 constexpr uint32_t GLYPH_ATLAS_COLOR_WIDTH = 2048;           // four bytes per texel
 constexpr uint32_t GLYPH_ATLAS_COLOR_HEIGHT_LIMIT = 2048;
-constexpr uint32_t GLYPH_ATLAS_HEIGHT_MINIMUM = 256;
+// The rows both textures start with: a megabyte in memory and as much on the GPU. Source text in
+// the colors of a theme needs fewer (printable ASCII in the four styles at 13 points and scale 2
+// takes 28 rows for a smoothing level, of which a theme uses what its colors differ in).
+constexpr uint32_t GLYPH_ATLAS_HEIGHT_MINIMUM = 64;
 constexpr uint32_t GLYPH_ATLAS_CLUSTER_LIMIT = 1u << 16;
 constexpr uint32_t GLYPH_ATLAS_CLUSTER_SIZE_LIMIT = 64;      // bytes: CLUSTER_SIZE_LIMIT (text/unicode.h)
 // Clusters that may share a key. Chance gives two clusters one key about once in 2^64 pairs; only

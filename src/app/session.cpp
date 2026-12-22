@@ -247,10 +247,7 @@ static void session_report_left_out_tabs(App *app, uint32_t left_out_tab_count) 
 static void session_start_write(App *app) {
     Session *session = &app->session;
     uint32_t job_index = job_allocate(app, (uint8_t)SessionJobKind::Write);
-    if (job_index == INVALID_INDEX) {
-        session->write_due_nanoseconds = app_time_nanoseconds(app) + SESSION_WRITE_DELAY_NANOSECONDS;
-        return;
-    }
+    if (job_index == INVALID_INDEX) return;
     Job *job = &app->jobs.items[job_index];
     session->is_write_requested = false;
     if (!session_content_gather(app, &job->arena, &job->session_parameters.content)) {
@@ -372,10 +369,11 @@ void session_update(App *app) {
     if (!session->is_write_requested || session->write_job_index != INVALID_INDEX) return;
     if (app_time_nanoseconds(app) >= session->write_due_nanoseconds) {
         session_start_write(app);
+    } else if (!app->is_headless) {
+        // In a headless run the delay is no timer: it would let every `wait` step of a script move
+        // the time on by a second.
+        app_request_frame_at(app, session->write_due_nanoseconds);
     }
-    // In a headless run the delay is no timer: it would let every `wait` step of a script move
-    // the time on by a second.
-    if (session->is_write_requested && !app->is_headless) app_request_frame_at(app, session->write_due_nanoseconds);
 }
 
 void session_create(App *app) {

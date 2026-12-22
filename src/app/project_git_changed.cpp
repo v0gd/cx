@@ -179,6 +179,7 @@ static void project_git_changed_start_listing(App *app, uint32_t project_index) 
     app->git_tables.changed_lists[list_index].job_count += 1;
     git->is_list_wanted = false;
     git->list_job_index = job_index;
+    job_set_background(app, job_index);
     job_start(app, job_index, project_git_lane(git->repository_index, ProjectGitCalls::Long));
 }
 

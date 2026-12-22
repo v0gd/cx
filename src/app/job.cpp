@@ -124,7 +124,7 @@ void jobs_create(App *app) {
     Jobs *jobs = &app->jobs;
     job_queue_create(&jobs->queue);
     int64_t core_count = sysconf(_SC_NPROCESSORS_ONLN);
-    uint32_t wanted_count = (uint32_t)clamp<int64_t>(core_count - 2, 1, JOB_WORKER_LIMIT);
+    uint32_t wanted_count = (uint32_t)clamp<int64_t>(core_count - 2, JOB_FOREGROUND_WORKER_COUNT + 1, JOB_WORKER_LIMIT);
     for (uint32_t index = 0; index < wanted_count; index += 1) {
         if (pthread_create(&jobs->workers[jobs->worker_count], nullptr, job_worker_thread_entry, jobs) != 0) break;
         jobs->worker_count += 1;
@@ -132,6 +132,9 @@ void jobs_create(App *app) {
     // Without a worker no file could be loaded or saved; the OS refuses a thread only when the
     // process is out of resources, as it refuses memory (memory_reserve).
     ASSERT(jobs->worker_count > 0);
+    uint32_t background_count =
+        jobs->worker_count > JOB_FOREGROUND_WORKER_COUNT ? jobs->worker_count - JOB_FOREGROUND_WORKER_COUNT : 1;
+    job_queue_set_background_limit(&jobs->queue, background_count);
 }
 
 static void job_release(App *app, uint32_t job_index) {
@@ -175,6 +178,10 @@ uint32_t job_allocate(App *app, uint8_t kind) {
     return job_index;
 }
 
+void job_set_background(App *app, uint32_t job_index) {
+    job_queue_set_background(&app->jobs.queue, job_index);
+}
+
 void job_start(App *app, uint32_t job_index, uint32_t lane) {
     app->jobs.started_count += 1;
     job_queue_start(&app->jobs.queue, job_index, lane);
@@ -188,13 +195,19 @@ void job_request_cancel(App *app, uint32_t job_index) {
     app->jobs.items[job_index].control.is_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
+void job_set_unchanged(App *app, uint32_t job_index) {
+    app->jobs.items[job_index].is_unchanged = true;
+}
+
 uint32_t jobs_take_finished(App *app) {
     uint32_t taken_count = 0;
+    app->jobs.taken_changed_count = 0;
     for (;;) {
         uint32_t job_index = job_queue_take_finished(&app->jobs.queue);
         if (job_index == INVALID_INDEX) break;
         app->jobs.started_count -= 1;
         job_handle(app, job_index);
+        app->jobs.taken_changed_count += app->jobs.items[job_index].is_unchanged ? 0 : 1;
         job_release(app, job_index);
         taken_count += 1;
     }

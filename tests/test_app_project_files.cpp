@@ -1605,8 +1605,11 @@ static void test_app_index_pool_full() {
     for (uint32_t frame = 0; frame < 20; frame += 1) app_run_frame(&app, nullptr, 0);
     CHECK(project_files_is_building(&app, project_index) &&
           app.projects[project_index].files.build_job_index == INVALID_INDEX);
-    CHECK(app_wait_timeout_seconds(&app) > 0.0);
+    // Nothing is due because of it (app/job.h, job_allocate): the frame in which a job that was lent
+    // an index is taken gives the index back and starts the build.
+    CHECK(app_wait_timeout_seconds(&app) < 0.0);
     for (uint32_t index = 0; index < lent_count; index += 1) project_files_return_index(&app, lent[index]);
+    app_run_frame(&app, nullptr, 0);
     app_run_until_idle(&app);
     CHECK(app_index_equals_model(project_index, root, nullptr, 0) && pool_holder_count() == 1);
     app_end();

@@ -52,6 +52,10 @@ enum struct JobKind : uint8_t {
 
 constexpr uint64_t JOB_ARENA_SIZE = 256ull << 20;
 constexpr uint32_t JOB_WORKER_LIMIT = 8;
+// Worker threads that background jobs (app/job_queue.h) leave alone, so that a job the user waits
+// for at the keyboard (the load of a file that was opened, a search, the hunks of a tab) starts at
+// once however many projects are being listed.
+constexpr uint32_t JOB_FOREGROUND_WORKER_COUNT = 2;
 // The lanes of project_git, two per entry of its repository table, for the jobs that read a
 // GitRepository (app/project_git.h).
 constexpr uint32_t JOB_LANE_PROJECT_FIRST = 0;
@@ -127,6 +131,7 @@ struct Job {
     uint32_t document_index;
     uint32_t project_index;
     uint32_t tab_index;
+    bool is_unchanged;   // job_set_unchanged was called for it
 
     DocumentLoadParameters document_load_parameters;
     DocumentLoadResult document_load_result;
@@ -156,10 +161,13 @@ struct Jobs {
     uint32_t worker_count;
     // Jobs started and not yet taken; the main loop thread counts them.
     uint32_t started_count;
+    // Of the jobs the last jobs_take_finished took: those whose handler did not call job_set_unchanged.
+    uint32_t taken_changed_count;
 };
 
-// Starts the worker threads: the cores of the machine minus two, at least 1 and at most
-// JOB_WORKER_LIMIT.
+// Starts the worker threads: the cores of the machine minus two, at least
+// JOB_FOREGROUND_WORKER_COUNT + 1 and at most JOB_WORKER_LIMIT. All but JOB_FOREGROUND_WORKER_COUNT
+// of them run background jobs.
 void jobs_create(App *app);
 // Requests cancellation of every job but the saves, waits until every started job has run to its
 // end (a cancelled job that was still queued ends at its first look at its job control), ends the
@@ -170,9 +178,18 @@ void jobs_create(App *app);
 void jobs_destroy(App *app);
 
 // A Preparing job of `kind` with zero-filled control, parameters and results, an empty arena and
-// its three indices INVALID_INDEX; INVALID_INDEX when all JOB_LIMIT jobs are in use, in which case
-// the caller reports it or tries again in a later frame.
+// its three indices INVALID_INDEX; INVALID_INDEX when all JOB_LIMIT jobs are in use.
+//
+// Without a free job, what the user asked for by name (open, save, reload, replace all) is refused
+// with a message that says "too many jobs are running; try again". Everything else keeps what it
+// wants and tries again whenever its update runs: a job becomes free only in a frame that takes a
+// finished job, and that frame updates every part. Nobody asks for a frame or a time because of
+// a missing job.
 uint32_t job_allocate(App *app, uint8_t kind);
+// Makes a job that was allocated and is not started yet a background job (app/job_queue.h). For
+// work that grows with a project, a repository or a file beyond FILE_MEMORY_LOAD_SIZE_LIMIT, and
+// for work nobody waits for.
+void job_set_background(App *app, uint32_t job_index);
 // Hands the job to the worker threads. Jobs of one lane run one at a time in the order they were
 // started; JOB_LANE_NONE for a job that needs no order.
 void job_start(App *app, uint32_t job_index, uint32_t lane);
@@ -180,6 +197,9 @@ void job_start(App *app, uint32_t job_index, uint32_t lane);
 void job_discard(App *app, uint32_t job_index);
 // Asks a started job to stop early; it is still taken and handled like every other job.
 void job_request_cancel(App *app, uint32_t job_index);
+// For the handler of a job whose result changed nothing that is drawn (a periodic check that found
+// everything as it was): the frame that takes the job is not drawn because of it.
+void job_set_unchanged(App *app, uint32_t job_index);
 // Takes every finished job, calls the handler of its kind and releases it. Returns the number of
 // jobs taken. Called once per frame; O(JOB_LIMIT) per job taken.
 uint32_t jobs_take_finished(App *app);

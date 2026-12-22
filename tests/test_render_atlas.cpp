@@ -975,7 +975,11 @@ static void test_texture_growth() {
         }
     }
     CHECK(height_count >= 3);
-    for (uint32_t index = 1; index < height_count; index += 1) CHECK(heights[index] == heights[index - 1] * 2);
+    // The first shelf may take several doublings at once; after it every growth is one.
+    for (uint32_t index = 1; index < height_count; index += 1) {
+        uint32_t factor = heights[index] / heights[index - 1];
+        CHECK(heights[index] == heights[index - 1] * factor && (factor & (factor - 1)) == 0 && (factor == 2 || index == 1));
+    }
     CHECK(!atlas.is_full && !glyph_atlas_needs_another_frame(&atlas));
 
     // Growing keeps the content: every glyph is where it was and shows what it showed.
@@ -997,7 +1001,9 @@ static void test_texture_growth() {
     CHECK(atlas.color.height == GLYPH_ATLAS_HEIGHT_MINIMUM && atlas.color.shelf_height == 0);
     AtlasGlyph emoji = glyph_atlas_get(&atlas, string_literal("\xF0\x9F\x98\x80"), 2, FontStyle::Regular);
     CHECK(emoji.is_color && glyph_is_valid(&atlas, emoji, 2) && emoji.height > GLYPH_ATLAS_HEIGHT_MINIMUM);
-    CHECK(atlas.color.height == 2 * GLYPH_ATLAS_HEIGHT_MINIMUM && texture_is_valid(&atlas.color));
+    uint32_t emoji_texture_height = GLYPH_ATLAS_HEIGHT_MINIMUM;
+    while (emoji_texture_height < emoji.height) emoji_texture_height *= 2;
+    CHECK(atlas.color.height == emoji_texture_height && texture_is_valid(&atlas.color));
     array_destroy(&glyphs);
     glyph_atlas_destroy(&atlas);
 }

@@ -68,6 +68,7 @@ static bool app_document_start_save(App *app, uint32_t document_index) {
     job->document_index = document_index;
     entry->save_job_index = job_index;
     entry->job_count += 1;
+    if (entry->document.size > FILE_MEMORY_LOAD_SIZE_LIMIT) job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
     app->is_draw_needed = true;
     return true;

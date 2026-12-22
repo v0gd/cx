@@ -25,6 +25,12 @@
 // Preparing or Taken, one worker thread while it is Running, nobody in between. That is the whole
 // synchronization of job data; the queue's own members are guarded by its mutex.
 //
+// Background jobs. A job of long work that nobody waits for at the keyboard is marked with
+// job_queue_set_background before it is started. At most `background_limit` of them are Running
+// at a time, and a worker that is free takes the earliest job that is not one of them first: the
+// other jobs wait for each other only, never for a background job, as long as the limit is below
+// the number of worker threads.
+//
 // Every function is O(JOB_LIMIT) at worst; job_queue_wait is that each time it wakes up, which
 // happens when a job may have become runnable or the queue was closed.
 
@@ -47,7 +53,11 @@ struct JobQueue {
     uint32_t lanes[JOB_LIMIT];
     // A Queued job is blocked while a job of its lane that was started earlier is Queued or Running.
     bool is_blocked[JOB_LIMIT];
-    // Jobs are run in the order they were started and taken in the order they finished.
+    bool is_background[JOB_LIMIT];
+    uint32_t background_limit;           // JOB_LIMIT unless job_queue_set_background_limit says otherwise
+    uint32_t running_background_count;
+    // Among the jobs that are and those that are not background jobs: run in the order they were
+    // started. All jobs are taken in the order they finished.
     uint64_t start_sequences[JOB_LIMIT];
     uint64_t finish_sequences[JOB_LIMIT];
     uint64_t next_sequence;
@@ -64,6 +74,10 @@ void job_queue_destroy(JobQueue *queue);
 // Main loop thread. A Free job becomes Preparing; INVALID_INDEX when all JOB_LIMIT are in use, in
 // which case the caller tries again in a later frame.
 uint32_t job_queue_allocate(JobQueue *queue);
+// How many background jobs run at a time: at least 1.
+void job_queue_set_background_limit(JobQueue *queue, uint32_t background_limit);
+// Makes a Preparing job a background job.
+void job_queue_set_background(JobQueue *queue, uint32_t job_index);
 // Preparing becomes Queued. Jobs with the same `lane` run one at a time, in the order they were
 // started: a lane stands for something only one thread may use at a time, such as a GitRepository.
 // Jobs with JOB_LANE_NONE run whenever a worker is free.
@@ -85,8 +99,10 @@ uint32_t job_queue_unfinished_count(JobQueue *queue);
 // table entry belongs to the main loop thread again.
 void job_queue_close(JobQueue *queue);
 
-// Worker threads. Blocks until a Queued job may run (no Running job has its lane), makes the
-// earliest such job Running and returns it; INVALID_INDEX once the queue is closed.
+// Worker threads. Blocks until a Queued job may run (no Running job has its lane, and for a
+// background job fewer than background_limit of them are Running), makes the earliest such job
+// that is no background job Running, or else the earliest background job, and returns it;
+// INVALID_INDEX once the queue is closed.
 uint32_t job_queue_wait(JobQueue *queue);
 // Running becomes Finished.
 void job_queue_finish(JobQueue *queue, uint32_t job_index);

@@ -566,7 +566,8 @@ static void popup_enter(PopupState state) {
     app_run_frame(&app, nullptr, 0);
 }
 
-// Frees the jobs that popup_enter took for PopupState::Searching.
+// Frees the jobs that popup_enter took for PopupState::Searching and runs a frame, as the frame
+// that takes a finished job follows a free job in the application.
 static void job_table_free() {
     pthread_mutex_lock(&app.jobs.queue.mutex);
     uint32_t allocated[JOB_LIMIT];
@@ -578,6 +579,7 @@ static void job_table_free() {
     }
     pthread_mutex_unlock(&app.jobs.queue.mutex);
     for (uint32_t index = 0; index < allocated_count; index += 1) job_discard(&app, allocated[index]);
+    app_run_frame(&app, nullptr, 0);
 }
 
 // Every key of the key table, and the keys of the popup, in every state of the popup. The popup
@@ -711,7 +713,8 @@ static void test_keys_in_every_state() {
 }
 
 // The job table is full when a search is due: the popup says "searching" and keeps what it shows,
-// asks again every 50 ms, and searches as soon as a job is free. Return meanwhile waits for the rows.
+// asks for no frame (app/job.h, job_allocate), and searches as soon as a job is free. Return
+// meanwhile waits for the rows.
 static void test_job_table_full() {
     uint64_t seed = 0x70B5;
     tree_fill(&seed, 200);
@@ -722,16 +725,11 @@ static void test_job_table_full() {
     CHECK(popup()->is_open && !popup()->has_job && popup()->is_search_wanted && popup()->note == QuickOpenNote::Searching);
     CHECK(note_is_drawn(string_literal("searching")) && string_equals({popup()->row_pattern, 4}, string_literal("view")));
     uint32_t row_count = popup()->row_count;
-    uint64_t time = app_time_nanoseconds(&app);
     for (uint32_t frame = 0; frame < 200; frame += 1) {
-        // What is due next is the next look for a job, at most 50 ms away.
-        double timeout_seconds = app_wait_timeout_seconds(&app);
-        CHECK(timeout_seconds >= 0.0 && timeout_seconds <= 0.05);
-        app.headless_time_nanoseconds = maximum(app.headless_time_nanoseconds, app.next_due_nanoseconds);
         app_run_frame(&app, nullptr, 0);
+        CHECK(app_wait_timeout_seconds(&app) < 0.0);
         CHECK(!popup()->has_job && popup()->is_search_wanted && popup()->row_count == row_count);
     }
-    CHECK(app_time_nanoseconds(&app) - time >= 100 * 50000000ull);
     send_key(Key::Return, 0);
     CHECK(popup()->is_open && popup()->is_choice_waiting);
     job_table_free();

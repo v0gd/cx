@@ -144,6 +144,11 @@ uint32_t app_document_open(App *app, String resolved_path) {
     entry->load_job_index = job_index;
     entry->job_count = 1;
     job->document_index = document_index;
+    // One stat() of a path that whoever resolved it has just looked at.
+    FileIdentity identity = {};
+    bool is_large = file_identity_read(resolved_path, &identity) == FileResult::Ok &&
+                    identity.size > FILE_MEMORY_LOAD_SIZE_LIMIT;
+    if (is_large) job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
     app->is_draw_needed = true;
     return document_index;
@@ -210,6 +215,7 @@ void app_document_dispose(App *app, Document *document, FileContent *content) {
     uint32_t job_index = app->is_closing ? INVALID_INDEX : job_allocate(app, (uint8_t)JobKind::DocumentDispose);
     if (job_index != INVALID_INDEX) {
         app->jobs.items[job_index].document_dispose_parameters = {*document, *content};
+        job_set_background(app, job_index);
         job_start(app, job_index, JOB_LANE_NONE);
     } else if (!app->is_closing && app->waiting_disposal_count < APP_WAITING_DISPOSAL_LIMIT) {
         app->waiting_disposals[app->waiting_disposal_count] = {*document, *content};
