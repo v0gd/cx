@@ -28,8 +28,8 @@ cmake -S . -B build -G Ninja && cmake --build build
 build/cx.app/Contents/MacOS/cx <directory or file>...
 ```
 
-A directory opens as a project, a file as a tab. Started without arguments, cx restores the
-projects and tabs of the last run. `build/cx.app` is an ordinary application bundle.
+A directory opens as a project, a file as a tab; `file:12` or `file:12:5` opens the file at that
+line and column. Started without arguments, cx restores the projects and tabs of the last run. `build/cx.app` is an ordinary application bundle.
 
 Tests (every test runs twice: plain, and under Guard Malloc with each arena allocation as its own
 block):
@@ -59,6 +59,10 @@ cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failu
 | **Find** | |
 | Command+F, Option+Command+F | find; find and replace |
 | Command+G, Shift+Command+G | next and previous match |
+| Return, Shift+Return in the find strip | next and previous match |
+| Command+Return, Option+Command+Return | replace the selected match and go to the next; replace all |
+| Option+Command+C, Option+Command+W | toggle match case and whole word |
+| Tab, Escape in the find strip | move between pattern and replacement; close the strip |
 | Control+G | go to line (`line` or `line:column`) |
 | **Moving** (with Shift: extending the selection) | |
 | arrows, Option+Left/Right | by cluster and row; by word |
@@ -82,6 +86,12 @@ cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failu
 | Option+Z | toggle soft line wrap |
 | Command+=, Command+-, Command+0 | font size up, down, back to the theme's |
 | Command+, | open the settings file |
+
+In a popup (quick open, base picker, go to line), Up, Down, PageUp, PageDown, Command+Up and
+Command+Down move the selected row, Return takes it, and Escape or the key of the popup's command
+closes it. In the side panel, the arrows move the selected row and expand or collapse a directory,
+Return opens a file, and Escape gives the focus back to the editor. A question is answered with
+Return (the default button), Escape (the last button) or the first letter of a label.
 
 The key bindings are fixed.
 
