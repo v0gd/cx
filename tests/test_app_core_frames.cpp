@@ -187,6 +187,8 @@ static void test_batched_events() {
     for (uint32_t run_index = 0; run_index < 2; run_index += 1) {
         CHECK(test_file_write(path, numbered_lines(40)));
         app_begin(1000, 500, 1.0f, &path, 1);
+        // Without the side panel, which would list the frame that the first run saves beside the file.
+        CHECK(run("key Command+B\nwait") && !app.is_side_panel_visible);
         uint32_t event_count = session_events(events);
         CHECK(event_count <= app_event_capacity(&app));
         if (run_index == 0) {

@@ -42,10 +42,12 @@ static void stop_watch(uint32_t project_index) {
     app_run_until_idle(&app);
 }
 
+// The holders other than the side panel, which holds the index of the rows it shows.
 static uint32_t pool_holder_count() {
+    const ProjectFileIndexPool *pool = &app.project_file_indexes;
     uint32_t count = 0;
     for (uint32_t index = 0; index < PROJECT_FILE_INDEX_LIMIT; index += 1)
-        count += app.project_file_indexes.holder_counts[index];
+        count += pool->holder_counts[index] - side_panel_index_hold_count(&app, &pool->items[index]);
     return count;
 }
 

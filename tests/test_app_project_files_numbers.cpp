@@ -217,7 +217,9 @@ static void test_frames(String root) {
     app_run_until_idle(&app);
     holder_count = 0;
     for (uint32_t pool_index = 0; pool_index < PROJECT_FILE_INDEX_LIMIT; pool_index += 1) {
-        holder_count += app.project_file_indexes.holder_counts[pool_index];
+        // Without the side panel, which holds the index of the rows it shows.
+        holder_count += app.project_file_indexes.holder_counts[pool_index] -
+                        side_panel_index_hold_count(&app, &app.project_file_indexes.items[pool_index]);
     }
     CHECK(holder_count == 1 && app.jobs.started_count == 0);
     app_end();

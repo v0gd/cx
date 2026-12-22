@@ -613,7 +613,7 @@ static void test_pointer_and_scrolling() {
     begin_with_file("rows.txt", string_builder_string(&content), &path);
     // Without the focus the editor area takes neither text nor its commands, but a save is a save.
     app.focus = Focus::SidePanel;
-    CHECK(run("text lost\nkey Return\nkey Command+V\nkey Down\nkey Command+S\nwait"));
+    CHECK(run("text lost\nkey Delete\nkey Command+V\nkey Down\nkey Command+S\nwait"));
     CHECK(message_is("saved rows.txt") && !is_unsaved() && caret_offset() == 0 &&
           test_file_equals(path, string_builder_string(&content)));
     CHECK(run_at_cell("move", 3, 4, "") && app.pointer_shape == PointerShape::TextBeam);
