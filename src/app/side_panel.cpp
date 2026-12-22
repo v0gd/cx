@@ -139,6 +139,8 @@ static void tree_destroy(App *app, SidePanelTree *tree) {
     path_set_destroy(&tree->toggled);
     array_destroy(&tree->rows[0]);
     array_destroy(&tree->rows[1]);
+    array_destroy(&tree->derived_children);
+    array_destroy(&tree->derived_merged);
     *tree = {};
 }
 
@@ -375,6 +377,10 @@ static uint64_t tree_source_generation(const App *app, uint32_t project_index, S
 static void tree_stop_deriving(App *app, SidePanelTree *tree) {
     tree_return_index(app, &tree->derived_index);
     side_panel_changes_return_list(app, &tree->derived_changes);
+    array_clear(&tree->derived_children);
+    array_clear(&tree->derived_merged);
+    array_release_unused(&tree->derived_children);
+    array_release_unused(&tree->derived_merged);
     tree->is_deriving = false;
 }
 
@@ -403,8 +409,6 @@ static void tree_show_derived_rows(App *app, SidePanelTree *tree, SidePanelTreeK
     array_clear(&tree->rows[tree->shown_list]);
     array_release_unused(&tree->rows[tree->shown_list]);
     tree->shown_list = 1 - tree->shown_list;
-    // Rows of another index may have another selected row and another one at the top.
-    if (tree->shown_generation != tree->derived_generation) session_request_write(app);
     tree->shown_generation = tree->derived_generation;
     tree->shown_change_count = tree->derived_change_count;
     tree->has_shown_rows = true;
@@ -412,23 +416,31 @@ static void tree_show_derived_rows(App *app, SidePanelTree *tree, SidePanelTreeK
     tree->toggled.use_stamp += 1;
     tree->row_to_show = INVALID_INDEX;
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(tree);
-    // Before the first index there is nothing to find a row in: what the session named waits.
+    // Before the first index there is nothing to find a row in, and an index that its build left
+    // incomplete may get the row yet: what is not found waits.
+    bool is_source_complete =
+        tree->shown_generation != 0 && (tree->shown_index == nullptr || tree->shown_index->is_complete);
     bool has_selected = tree->selected.path_size > 0 || tree->selected.kind != SidePanelRowKind::Item;
     if (has_selected && tree->shown_generation != 0) {
         uint32_t found_row = tree_find_reference(tree, kind, &tree->selected);
         uint32_t near_row = rows->count > 0 ? minimum(tree->selected_row, (uint32_t)rows->count - 1) : INVALID_INDEX;
+        if (tree->selected_row == INVALID_INDEX) near_row = INVALID_INDEX;
         if (found_row != INVALID_INDEX) {
             tree->selected_row = found_row;
+        } else if (is_source_complete) {
+            tree_select_row(tree, kind, near_row);
         } else {
-            tree_select_row(tree, kind, tree->selected_row != INVALID_INDEX ? near_row : INVALID_INDEX);
+            tree->selected_row = near_row;
         }
     } else if (!has_selected) {
-        tree->selected_row = INVALID_INDEX;
+        // A row whose path no reference holds is not found again: the row at its number follows it.
+        uint32_t near_row = rows->count > 0 ? minimum(tree->selected_row, (uint32_t)rows->count - 1) : INVALID_INDEX;
+        tree_select_row(tree, kind, tree->selected_row != INVALID_INDEX ? near_row : INVALID_INDEX);
     }
     if (tree->has_top && tree->shown_generation != 0) {
         uint32_t top_row = tree_find_reference(tree, kind, &tree->top);
         if (top_row != INVALID_INDEX) tree->scroll_y = (double)top_row * app->ui.metrics.row_height + tree->top_offset;
-        tree->has_top = false;
+        tree->has_top = top_row == INVALID_INDEX && !is_source_complete;
     }
     app->is_draw_needed = true;
 }
@@ -457,6 +469,23 @@ static bool tree_are_rows_current(const App *app, uint32_t project_index, SidePa
            tree->shown_change_count == tree->toggled.change_count;
 }
 
+// Requests a write of the session when the text the panel keeps there is another one than the
+// last time this ran. Rows of another source may have another selected row and another one at
+// the top, but mostly have not, and a request pushes the write off: a source that changes more
+// often than the session waits would keep what the user did from being written.
+static void panel_request_session_write(App *app, uint32_t project_index) {
+    SidePanel *panel = &app->projects[project_index].side_panel;
+    uint64_t used_size = app->frame_arena.used_size;
+    StringBuilder text = string_builder_create(SESSION_PART_TEXT_SIZE_LIMIT, &app->frame_arena);
+    side_panel_append_session_text(app, project_index, &text);
+    uint64_t text_hash = hash_bytes(text.data, text.size);
+    bool is_known = text.data != nullptr && panel->has_session_text_hash && text_hash == panel->session_text_hash;
+    arena_rewind(&app->frame_arena, used_size);
+    panel->session_text_hash = text_hash;
+    panel->has_session_text_hash = text.data != nullptr;
+    if (!is_known) session_request_write(app);
+}
+
 // Brings the rows of a tree up to its source and its set: one step of deriving, and the handover
 // when the step completed them.
 static void tree_update_rows(App *app, uint32_t project_index, SidePanelTreeKind kind) {
@@ -466,7 +495,9 @@ static void tree_update_rows(App *app, uint32_t project_index, SidePanelTreeKind
     uint64_t change_count = tree->toggled.change_count;
     bool is_current =
         tree->has_shown_rows && tree->shown_generation == generation && tree->shown_change_count == change_count;
-    if (tree->is_deriving && tree->derived_change_count != change_count) tree_stop_deriving(app, tree);
+    // Rows that are derived for a source that was taken away again are not wanted either.
+    bool is_derived_wanted = !is_current && tree->derived_change_count == change_count;
+    if (tree->is_deriving && !is_derived_wanted) tree_stop_deriving(app, tree);
     if (is_current) return;
     if (!tree->is_deriving) {
         if (kind == SidePanelTreeKind::Changes) {
@@ -487,7 +518,9 @@ static void tree_update_rows(App *app, uint32_t project_index, SidePanelTreeKind
         app_request_frame(app);
         return;
     }
+    uint64_t previous_generation = tree->shown_generation;
     tree_show_derived_rows(app, tree, kind);
+    if (tree->shown_generation != previous_generation) panel_request_session_write(app, project_index);
     if (is_cut && !tree->is_row_limit_reported) {
         status_line_set_message(
             app, MessageKind::Warning,
@@ -506,21 +539,19 @@ static SidePanelTree *panel_files_tree(SidePanel *panel) {
     return &panel->trees[(uint32_t)SidePanelTreeKind::Files];
 }
 
-// The tab that the session left active in the project when it opened the tabs it kept: that tab
-// stood there before, so it is no reason to leave the place in the list that the session
-// restored, while a tab that the command line or the user chose since is one. INVALID_INDEX when
-// the session restored no tab of the project or that tab was closed. Asked only before the first
-// update, while the session opens tabs and in the update after it opened the last one, when what
-// it noted about them is still true. A slot that was never used names no project: a project in
-// use has a generation above 0.
-static uint32_t panel_restored_tab(const App *app, uint32_t project_index) {
-    const Session *session = &app->session;
-    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT; slot += 1) {
-        if (session->restore_project_indices[slot] != project_index) continue;
-        if (session->restore_project_generations[slot] != app->projects[project_index].generation) continue;
-        return session->restore_active_tab_indices[slot];
+// Whether the command line named the file `resolved_path`. A few system calls for each of at
+// most APP_ARGUMENT_PATH_LIMIT paths: asked once, for the tab a restored panel finds active.
+static bool panel_is_argument_file(App *app, String resolved_path) {
+    Arena *arena = &app->frame_arena;
+    bool is_named = false;
+    for (uint32_t index = 0; index < app->options.path_count && !is_named; index += 1) {
+        uint64_t used_size = arena->used_size;
+        String argument_path = {};
+        is_named = file_path_resolve(app->options.paths[index], arena, &argument_path) == FileResult::Ok &&
+                   string_equals(argument_path, resolved_path);
+        arena_rewind(arena, used_size);
     }
-    return INVALID_INDEX;
+    return is_named;
 }
 
 // Follows the active tab: finds the entry of its file and, when another file became active,
@@ -534,19 +565,21 @@ static void files_update_active_file(App *app, uint32_t project_index) {
     String directory = project_path(app, project_index);
     bool is_inside = path.size > directory.size && path_is_inside(directory, path);
     String relative_path = is_inside ? path_relative_to(directory, path) : String{};
-    uint64_t path_hash = is_inside ? (hash_bytes(path.data, path.size) | 1) : 0;
-    if (path_hash != panel->active_path_hash) {
-        panel->active_path_hash = path_hash;
-        bool is_restoring = app->session.is_restore_running || panel->was_session_restoring;
-        uint32_t restored_tab =
-            panel->is_view_restored || is_restoring ? panel_restored_tab(app, project_index) : INVALID_INDEX;
-        bool is_restored = panel->is_view_restored ? restored_tab == INVALID_INDEX || restored_tab == tab_index
-                                                   : is_restoring && restored_tab == tab_index;
+    String active_path = is_inside ? path : String{};
+    bool is_restore_running = false;
+    uint32_t restored_tab = session_restored_active_tab(app, project_index, &is_restore_running);
+    if (!string_equals(active_path, {panel->active_path, panel->active_path_size})) {
+        if (active_path.size > 0) memcpy(panel->active_path, active_path.data, active_path.size);
+        panel->active_path_size = (uint32_t)active_path.size;
+        // The tab the session left active stood there before: it is no reason to leave the place
+        // the session restored, unless the command line asked for its file.
+        bool is_restoring = panel->is_view_restored || is_restore_running || panel->was_session_restoring;
+        bool is_restored = is_inside && is_restoring && restored_tab == tab_index && !panel_is_argument_file(app, path);
         panel->should_show_active_file = is_inside && !is_restored;
         panel->active_item_generation = UINT64_MAX;
     }
     panel->is_view_restored = false;
-    panel->was_session_restoring = app->session.is_restore_running;
+    panel->was_session_restoring = is_restore_running;
     if (!tree->has_shown_rows) return;
     if (panel->active_item_generation != tree->shown_generation) {
         panel->active_item_generation = tree->shown_generation;
@@ -578,13 +611,10 @@ static void files_update_active_file(App *app, uint32_t project_index) {
 
 // Takes back the path that the status line shows for the row under the pointer.
 static void panel_clear_hover_message(App *app, SidePanel *panel) {
-    if (panel->hover_message_hash == 0) return;
-    String message = status_line_message(app);
-    bool is_shown = app->status_line.message_kind == MessageKind::Information &&
-                    (hash_bytes(message.data, message.size) | 1) == panel->hover_message_hash;
+    if (panel->hover_message_sequence == 0) return;
+    bool is_shown = app->status_line.message_sequence == panel->hover_message_sequence;
     if (is_shown) status_line_set_message(app, MessageKind::Information, {});
-    panel->hover_message_hash = 0;
-    panel->hover_path_hash = 0;
+    panel->hover_message_sequence = 0;
 }
 
 void side_panel_create(App *app, uint32_t project_index) {
@@ -595,6 +625,9 @@ void side_panel_create(App *app, uint32_t project_index) {
     panel->active_item = INVALID_INDEX;
     panel->active_item_generation = UINT64_MAX;
     for (uint32_t kind = 0; kind < TREE_COUNT; kind += 1) tree_create(&panel->trees[kind]);
+    SidePanelTree *changes = &panel->trees[(uint32_t)SidePanelTreeKind::Changes];
+    changes->derived_children = array_create<SidePanelChild>(GIT_CHANGED_FILE_LIMIT + SIDE_PANEL_DEPTH_LIMIT + 1);
+    changes->derived_merged = array_create<SidePanelChild>(GIT_CHANGED_FILE_LIMIT + SIDE_PANEL_DEPTH_LIMIT + 1);
 }
 
 void side_panel_destroy(App *app, uint32_t project_index) {
@@ -786,8 +819,11 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
         file_result_append_message(&message, result);
         status_line_end_message(app, &message);
     } else if ((identity.mode & S_IFMT) == S_IFDIR) {
+        uint32_t item_index = side_panel_tree_shown_rows(tree)->items[row_index].item_index;
+        bool is_link = tree->shown_index->entries[item_index].kind == ProjectFileKind::SymbolicLink;
         side_panel_report_path(app, string_literal("cannot open "), relative_path,
-                               string_literal(": it is a symbolic link to a directory"));
+                               is_link ? string_literal(": it is a symbolic link to a directory")
+                                       : string_literal(": it is a directory now"));
     } else if (tab_open(app, project_index, resolved_path) != INVALID_INDEX) {
         editing_end_composition(app);
         app->focus = Focus::EditorArea;
@@ -894,6 +930,7 @@ bool side_panel_handle_key(App *app, const PlatformEvent *event) {
     if (row_count > 0 && tree->is_created) {
         wanted_row = clamp<int64_t>(wanted_row, 0, row_count - 1);
         if (wanted_row != selected_row) tree_select_row(tree, panel->shown_tree, (uint32_t)wanted_row);
+        tree->has_top = false;
     }
     tree->should_show_selected_row = true;
     panel->should_show_active_file = false;
@@ -990,18 +1027,24 @@ static void panel_draw_line(App *app, Rectangle list, String text) {
                   FontStyle::Regular, (uint32_t)minimum(cell_count, 4096.0f));
 }
 
-// Shows `text`, which speaks about the row under the pointer, in the status line: once per row
-// and only where no warning or error stands.
-static void panel_set_hover_message(App *app, SidePanel *panel, String text) {
-    uint64_t text_hash = text.size > 0 ? (hash_bytes(text.data, text.size) | 1) : 0;
-    if (text_hash == panel->hover_path_hash) return;
+// Shows `text`, which speaks about the row `row_index` of the shown rows of `tree`, the one under
+// the pointer, in the status line: once for as long as that row is under the pointer, and only
+// where no warning or error stands. INVALID_INDEX takes the text back.
+static void panel_set_hover_message(App *app, SidePanel *panel, const SidePanelTree *tree, uint32_t row_index, String text) {
+    bool has_text = row_index != INVALID_INDEX && text.size > 0;
+    bool is_shown = panel->hover_message_sequence != 0 && panel->hover_row == row_index &&
+                    panel->hover_tree == panel->shown_tree && panel->hover_generation == tree->shown_generation &&
+                    panel->hover_change_count == tree->shown_change_count;
+    if (has_text && is_shown) return;
     panel_clear_hover_message(app, panel);
     StatusLine *status_line = &app->status_line;
-    if (text_hash == 0 || (status_line->message_size > 0 && status_line->message_kind != MessageKind::Information)) return;
+    if (!has_text || (status_line->message_size > 0 && status_line->message_kind != MessageKind::Information)) return;
     status_line_set_message(app, MessageKind::Information, text);
-    String shown = status_line_message(app);
-    panel->hover_path_hash = text_hash;
-    panel->hover_message_hash = hash_bytes(shown.data, shown.size) | 1;
+    panel->hover_message_sequence = status_line->message_sequence;
+    panel->hover_row = row_index;
+    panel->hover_tree = panel->shown_tree;
+    panel->hover_generation = tree->shown_generation;
+    panel->hover_change_count = tree->shown_change_count;
 }
 
 // Scrolls so that a row is in view: by as little as it takes, or to the middle of the list.
@@ -1075,6 +1118,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         tree->scroll_y -= (double)delta_y;
         tree->should_show_selected_row = false;
         tree->row_to_show = INVALID_INDEX;
+        tree->has_top = false;
         panel->should_show_active_file = false;
     }
     if (tree->should_show_selected_row && tree->selected_row < rows->count) {
@@ -1097,6 +1141,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         if (ui_scrollbar(ui, ui_id(string_literal("side panel scrollbar"), list_id), track, list_height / content_height,
                          &scroll_fraction)) {
             tree->scroll_y = scroll_fraction * scroll_limit;
+            tree->has_top = false;
             panel->should_show_active_file = false;
             app->is_draw_needed = true;
         }
@@ -1148,7 +1193,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         if (tree_row_path(tree, kind, hovered_row, hover_bytes, sizeof(hover_bytes), &path_size))
             hover_text.size = path_size;
     }
-    panel_set_hover_message(app, panel, string_builder_string(&hover_text));
+    panel_set_hover_message(app, panel, tree, hovered_row, string_builder_string(&hover_text));
 
     if (rows->count == 0 && kind == SidePanelTreeKind::Changes) {
         panel_draw_line(app, list, changes_state_text(app, project_index, tree));
@@ -1299,12 +1344,21 @@ static SessionTreeKeys session_tree_keys(SidePanelTreeKind kind) {
     return {string_literal("files.selected"), string_literal("files.top"), string_literal("files.expanded")};
 }
 
+// Appends the line that names the row of `reference`, when it is one of an item.
+static void session_append_row(StringBuilder *text, String key, SidePanelTreeKind kind, SidePanelRowReference reference) {
+    if (reference.kind != SidePanelRowKind::Item || reference.path_size == 0) return;
+    bool is_changes_directory = kind == SidePanelTreeKind::Changes && reference.is_directory;
+    if (is_changes_directory && reference.path_size < sizeof(reference.path)) {
+        reference.path[reference.path_size] = '/';
+        reference.path_size += 1;
+    }
+    session_append_path(text, key, {reference.path, reference.path_size});
+}
+
 static void session_append_tree_rows(const App *app, const SidePanelTree *tree, SidePanelTreeKind kind,
                                      StringBuilder *text) {
     SessionTreeKeys keys = session_tree_keys(kind);
-    if (tree->selected.kind == SidePanelRowKind::Item && tree->selected.path_size > 0) {
-        session_append_path(text, keys.selected, {tree->selected.path, tree->selected.path_size});
-    }
+    session_append_row(text, keys.selected, kind, tree->selected);
     SidePanelRowReference top = {};
     double row_height = app->ui.metrics.row_height;
     if (tree->has_top) {
@@ -1314,8 +1368,7 @@ static void session_append_tree_rows(const App *app, const SidePanelTree *tree, 
         if (top_row < (double)side_panel_tree_shown_rows(tree)->count)
             tree_set_reference(tree, kind, (uint32_t)top_row, &top);
     }
-    if (top.kind == SidePanelRowKind::Item && top.path_size > 0)
-        session_append_path(text, keys.top, {top.path, top.path_size});
+    session_append_row(text, keys.top, kind, top);
 }
 
 // The directories whose rows are shown first: they are what the user sees come back. A line that

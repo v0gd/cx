@@ -717,6 +717,71 @@ static void test_index_replaced_every_frame() {
     app_end();
 }
 
+// An index of `file_count` files in an expanded directory and `extra_count` files behind it.
+static void install_changing_index(uint32_t file_count, uint32_t extra_count) {
+    MadeIndex made;
+    made_index_begin(&made, 2 + file_count + extra_count, (uint64_t)(2 + file_count + extra_count) * 16);
+    uint32_t directory = made_index_add(&made, 0, string_literal("directory"), ProjectFileKind::Directory);
+    uint8_t name[16];
+    for (uint32_t file = 0; file < file_count; file += 1) {
+        made_index_add(&made, directory, numbered_name(name, "file", file, 4, ".cpp"), ProjectFileKind::File);
+    }
+    for (uint32_t file = 0; file < extra_count; file += 1) {
+        made_index_add(&made, 0, numbered_name(name, "made", file, 4, ".o"), ProjectFileKind::File);
+    }
+    made_index_install(&made);
+}
+
+// The index changes ten times a second for a minute, as it does while a build writes files into
+// the project. The panel asks the session to write only when the text it keeps there is another
+// one, so the write of what the user did is not pushed off until the index rests, and no write
+// is prepared for rows that stand where they stood.
+static void test_session_requests_while_index_changes() {
+    begin_made_project("requests", 900, 600, 1.0f);
+    constexpr uint32_t FILE_COUNT = 200;
+    constexpr uint32_t CHANGE_COUNT = 600;
+    constexpr uint64_t CHANGE_NANOSECONDS = 100000000;
+    install_changing_index(FILE_COUNT, 0);
+    CHECK(side_panel_path_set_insert(&files_tree()->toggled, string_literal("directory")));
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    for (uint32_t press = 0; press < 60; press += 1) press_key(Key::Down, 0);
+    CHECK(files_tree()->selected_row == 60 && files_tree()->scroll_y > 0.0);
+    double scroll_y = files_tree()->scroll_y;
+    Session *session = &app.session;
+    CHECK(session->is_created && session->is_write_requested);
+
+    uint32_t request_count = 0;
+    uint32_t write_count = 0;
+    uint32_t handover_count = 0;
+    uint64_t shown_generation = files_tree()->shown_generation;
+    bool was_writing = false;
+    for (uint32_t change = 1; change <= CHANGE_COUNT; change += 1) {
+        // In the middle of the minute the selected file and the one at the top are removed.
+        bool is_removal = change == CHANGE_COUNT / 2;
+        if (is_removal) CHECK(!session->is_write_requested);
+        install_changing_index(change >= CHANGE_COUNT / 2 ? 20 : FILE_COUNT, change);
+        app.headless_time_nanoseconds += CHANGE_NANOSECONDS;
+        bool was_requested = session->is_write_requested;
+        for (uint32_t frame = 0; frame < 8; frame += 1) {
+            app_run_frame(&app, nullptr, 0);
+            bool is_writing = session->write_job_index != INVALID_INDEX;
+            write_count += is_writing && !was_writing ? 1 : 0;
+            was_writing = is_writing;
+        }
+        request_count += session->is_write_requested && !was_requested ? 1 : 0;
+        handover_count += files_tree()->shown_generation != shown_generation ? 1 : 0;
+        shown_generation = files_tree()->shown_generation;
+        if (is_removal) CHECK(session->is_write_requested && files_tree()->selected_row == 60);
+    }
+    CHECK(handover_count == CHANGE_COUNT && panel_row_count() == 1 + 20 + CHANGE_COUNT);
+    CHECK(files_tree()->scroll_y <= scroll_y);
+    // The write of the user's keys and the write after the removal, each a second after its request.
+    CHECK(request_count == 1 && write_count == 2 && !session->is_write_requested);
+    printf("an index that changes %u times in a minute: %u handovers, %u requests to write the session, %u writes\n",
+           CHANGE_COUNT, handover_count, request_count, write_count);
+    app_end();
+}
+
 int main() {
     app_tests_begin();
     test_git_environment_set(files.user_directory);
@@ -728,6 +793,7 @@ int main() {
     test_names();
     test_long_paths();
     test_index_replaced_every_frame();
+    test_session_requests_while_index_changes();
     test_files_end(&files);
     return test_finish("app_side_panel_limits");
 }

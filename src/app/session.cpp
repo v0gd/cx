@@ -203,11 +203,23 @@ void session_forget_tab(App *app, uint32_t tab_index) {
     *state = {};
     if (session->followed_tab_index == tab_index) session->followed_tab_index = INVALID_INDEX;
     // Another tab may get this index: it is not the one the restoring left active.
-    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT && session->is_restore_running; slot += 1) {
+    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT; slot += 1) {
         if (session->restore_active_tab_indices[slot] == tab_index) {
             session->restore_active_tab_indices[slot] = INVALID_INDEX;
         }
     }
+}
+
+uint32_t session_restored_active_tab(const App *app, uint32_t project_index, bool *is_restore_running) {
+    const Session *session = &app->session;
+    *is_restore_running = session->is_restore_running;
+    // A slot that was never used names no project: a project in use has a generation above 0.
+    for (uint32_t slot = 0; slot < SESSION_PROJECT_LIMIT; slot += 1) {
+        if (session->restore_project_indices[slot] != project_index) continue;
+        if (session->restore_project_generations[slot] != app->projects[project_index].generation) continue;
+        return session->restore_active_tab_indices[slot];
+    }
+    return INVALID_INDEX;
 }
 
 static void session_set_written_text(Session *session, String text) {

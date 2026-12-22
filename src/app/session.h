@@ -342,6 +342,12 @@ void session_request_write(App *app);
 // The tab is being closed: what the session knows about it is void. The core calls this from
 // tab_destroy.
 void session_forget_tab(App *app, uint32_t tab_index);
+// The tab that restoring the session left active in the project; INVALID_INDEX when it left none
+// there (the session kept no tab of the project, or none of them is opened yet) and after that
+// tab was closed. `is_restore_running` gets whether tabs of the session still wait to be opened.
+// For the side panel, which stays where its text of the session put it while the active tab is
+// this one. O(SESSION_PROJECT_LIMIT).
+uint32_t session_restored_active_tab(const App *app, uint32_t project_index, bool *is_restore_running);
 // As the functions of the same names in app/project_files.h. The update costs nothing while
 // nothing is due. A write that is due copies what the session keeps and the text the file holds
 // into the arena of its job on the main loop thread, O(projects + tabs + size of their paths and

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/app_document.h"
 #include "app/command.h"
 #include "app/job_kind.h"
 #include "app/project_files.h"
@@ -44,9 +45,11 @@ struct Job;
 // the user expands them, defers Command::ChooseBase when the base button is pressed, and calls
 // session_request_write when what the session keeps of it changed without an event of the user:
 // when it went to the active tab's file, and when rows of another source took the place of the
-// shown ones. It reads, and never writes, what the session notes about the tabs it restores
-// (Session.restore_active_tab_indices), to tell the tab the session left active from one that
-// the command line or the user chose.
+// shown ones and the text it keeps is not the one of the last such time (told by a hash of the
+// text, at the cost of side_panel_append_session_text), so that an index that changes many times
+// a second does not push the write of the session off. Of the session it reads nothing but
+// session_restored_active_tab, to tell the tab the session left active from one that the command
+// line or the user chose.
 //
 // Pointer. A press on a directory row expands or collapses it and gives the panel the keyboard
 // focus; a press on a file row opens the file in a tab and gives the focus to the editor area. A
@@ -56,7 +59,7 @@ struct Job;
 // directory, and for a changed file what its marker means, unless it shows a warning or an error.
 //
 // Keys, while the panel has the focus (Focus::SidePanel), each without a modifier: Up and Down
-// move the selected row, PageUp and PageDown by the rows that fit, Home and End to the ends; Right
+// move the selected row, PageUp and PageDown by one row less than fit, Home and End to the ends; Right
 // expands a directory or goes to its first row; Left collapses it or goes to the row of its
 // directory; Return opens a file (the focus goes to the editor area) or toggles a directory;
 // Escape gives the focus back to the editor area. Every other key is left to the key table, and
@@ -81,20 +84,30 @@ struct Job;
 // not the shown one of the shown panel of the active project derives nothing and gives up rows
 // that are out of date, with what they hold.
 //
-// Rows stand in the order of their items, so the row of an item is found by bisection, and each
-// row knows the row of its directory. Drawing takes the rows in view from ui_list_layout.
+// The order of the rows is one for both trees, so that a file stands in the changes tree where
+// it stands in the files tree. It is the order of a ProjectFileIndex (app/project_files.h): in
+// every directory the directories first and the files behind them, each group by its names
+// without regard to the case of ASCII letters, a name in front of a longer one that begins with
+// it, and names that differ in nothing else by their bytes. The rows of the files tree stand as
+// their items do; the list of changed files is in the order of the bytes of its paths, and its
+// rows are sorted. In both trees the row of a path is found by bisection, and each row knows the
+// row of its directory. Drawing takes the rows in view from ui_list_layout.
 //
-// The changes tree. The list is in the order of the bytes of its paths, and the rows keep that
-// order: files and directories of a directory are mixed as their names sort. A directory is found
-// where the next path has a "/": the files below it follow one another, and its row stands for
-// the longest path that all of them begin with and that ends where a directory does, so a chain
-// of directories that hold nothing else is one row ("src/app/"). Such a row is collapsed when
-// the set holds any directory of its chain: collapsing puts in the path of the whole chain,
-// expanding takes out every directory of it, and a chain that grows or parts in a later list
-// stays as the user left it. A directory whose path is longer than PROJECT_FILE_PATH_SIZE_LIMIT,
-// or that lies deeper than SIDE_PANEL_DEPTH_LIMIT, is no row: the files below it are rows of the
-// last directory above that is one, with the rest of their paths as names. An untracked directory
-// that the list holds as a whole is a row like a file, with a "/" behind its name.
+// The changes tree. The changed files below a directory follow one another in the list, and a
+// directory is found where the next path has a "/". What a directory holds is collected in the
+// order of the list, sorted into the order of the rows, and given its rows; a directory among
+// them that is expanded is done in the same way before the row behind it. The row of a directory
+// stands for the longest path that all changed files below it begin with and that ends where a
+// directory does, so a chain of directories that hold nothing else is one row ("src/app/"). Such
+// a row is collapsed when the set holds any directory of its chain: collapsing puts in the path
+// of the whole chain, expanding takes out every directory of it, and a chain that grows or parts
+// in a later list stays as the user left it. A directory whose path is longer than
+// PROJECT_FILE_PATH_SIZE_LIMIT, or that lies deeper than SIDE_PANEL_DEPTH_LIMIT, is no row: the
+// files below it are rows of the last directory above that is one, with the rest of their paths
+// as names, which says where they are, and in the order of those paths name by name. An
+// untracked directory that the list holds as a whole is a row like a file, with a "/" behind its
+// name, and stands among the directories. A file of the base in whose place a directory is now
+// has its row among the files, and the directory its own.
 //
 // What stands in the list of the changes tree in place of rows, in a dim line: "looking for a
 // repository", "no repository", "the repository cannot be read", "no base to compare with",
@@ -115,16 +128,31 @@ struct Job;
 //                        bisection between the last two (O(log2(files below it)) comparisons of
 //                        one name), one comparison of the paths of its first and last file, and
 //                        one look into the set per directory of its chain when the set holds
-//                        anything; every step, look and 64 bytes read are counted by the budget,
-//                        and a collapsed directory is one row however much lies below it. A step
-//                        takes 0.5 to 1.3 ms, whatever the entries are; an index of a million
-//                        entries with every directory expanded has its rows after 5 steps, a
-//                        directory of 100 thousand files after one, a list of 100 thousand
-//                        changed files after 2 and one of a million after 17. Rows taking the
-//                        place of others: three paths and three searches (project_file_index_find
-//                        or a bisection of the list) and three bisections of the rows. Showing
-//                        the active tab's file: one project_file_index_find and one insert into
-//                        the set per directory above it, at most PROJECT_FILE_DEPTH_LIMIT.
+//                        anything. Sorting the n things a directory holds is a merge sort that
+//                        passes over runs that are in order: n - 1 comparisons when the list has
+//                        the names in the order of the rows, as it has names without capital
+//                        letters, and O(n log2 n) at worst. A comparison is one of two numbers
+//                        (SidePanelChild.order_key) and reads the two names only when they agree
+//                        in the seven bytes behind what all names of the directory begin with
+//                        and one of them has a capital letter, or is a directory's and goes on
+//                        with a byte in front of "/", or is longer than 256 bytes. Every step,
+//                        look, comparison, thing moved and 64 bytes read are counted by the
+//                        budget, and a collapsed directory is one row however much lies below
+//                        it. A step takes 0.5 to 1.4 ms, whatever the entries are; an index of a
+//                        million entries with every directory expanded has its rows after 5
+//                        steps, a directory of 100 thousand files after one, a list of 100
+//                        thousand changed files after 3, one of a million in a million and a
+//                        half directories (2 million rows) after 58. The worst list for the sort
+//                        is one directory of names that differ in the case of their letters
+//                        first and stand in the order of the rows as far from the order of the
+//                        list as can be: 2^18 of them have their rows after 375 steps, a million
+//                        after 1,740, half a minute of frames during which the rows of the list
+//                        before stay, and a step of the last merges, whose names lie anywhere in
+//                        56 MB, takes up to 2.7 ms. Rows taking the place of others: three paths
+//                        and three searches (project_file_index_find and a bisection of the rows,
+//                        or a bisection of the rows by their paths). Showing the active tab's
+//                        file: one project_file_index_find and one insert into the set per
+//                        directory above it, at most PROJECT_FILE_DEPTH_LIMIT.
 //   side_panel_draw      O(rows in view), each one path of at most PROJECT_FILE_PATH_SIZE_LIMIT
 //                        bytes (GIT_PATH_SIZE_LIMIT for a changed file) and the cells of the
 //                        panel's width. Nothing depends on the size of the tree: 11 us with 66
@@ -142,20 +170,36 @@ struct Job;
 //   a key                O(1) and a bisection. Return on a changed file whose rows are older
 //                        than the list that is shown: one bisection of that list by its path.
 //
+// What happens to a row that is gone. When rows take the place of others and the selected row is
+// in them no more, the row that stands at its number is the selected one (the last row, when
+// there are fewer), so that the keys go on where they were; when the row at the top of the list
+// is gone, the list stays scrolled as far as it was. A changed file whose path is longer than
+// PROJECT_FILE_PATH_SIZE_LIMIT has no path to be found by, and the row at its number follows it
+// in the same way. A press on a row whose file is gone, or is a directory by now, opens nothing,
+// and the status line says why. A symbolic link is a file row: a press opens the file it leads
+// to, wherever that is, and one that leads to a directory or nowhere opens nothing ("cannot open
+// <path>: it is a symbolic link to a directory").
+//
 // Limits. A tree has at most SIDE_PANEL_ROW_LIMIT rows. That is more than an index at its limits
 // can give; a list of changed files at its limit (GIT_CHANGED_FILE_LIMIT) can need more, five
 // rows for every two files when each file has two directories of its own, and then the rows end
 // at the limit and the status line says once that not all changed files are shown. Each row is
 // 12 bytes, and the two lists of a tree reserve address space for that many and use memory for
 // the rows there are (12 MB for a million; the list that is not shown is emptied when its rows
-// are replaced). The set of toggled directories holds SIDE_PANEL_TOGGLED_PATH_LIMIT paths and
-// SIDE_PANEL_TOGGLED_TEXT_SIZE_LIMIT bytes; when it is full, the paths that the rows shown last
-// did not use (directories that are gone, or lie inside a collapsed one) are dropped, and when
-// that makes no room the toggle is refused with a message in the status line. Indentation is
-// SIDE_PANEL_INDENT_CELL_COUNT cells per level until it would take more than half of the cells of
-// a row or leave fewer than SIDE_PANEL_NAME_CELL_MINIMUM for the name: rows deeper than that all
-// start at the same cell, and the path in the status line tells them apart. A name that does not
-// fit is cut and ends in "…"; a note or a mark behind a name is left out when it does not fit.
+// are replaced). While the rows of the changes tree are derived, what the open directories hold
+// takes 16 bytes per changed file, and as much again while a merge runs (32 MB for a list at its
+// limit, given back when the rows are complete). The set of toggled directories holds
+// SIDE_PANEL_TOGGLED_PATH_LIMIT paths and SIDE_PANEL_TOGGLED_TEXT_SIZE_LIMIT bytes; when it is
+// full, the paths that the rows shown last did not use (directories that are gone, or lie inside
+// a collapsed one) are dropped without a word, so that such a directory is as it starts when it
+// is next seen, and when that makes no room the toggle is refused with a message in the status
+// line ("cannot expand <path>: too many directories are expanded; collapse one first"). Every
+// path of the set is one press of the user or a directory above a file the panel went to.
+// Indentation is SIDE_PANEL_INDENT_CELL_COUNT cells per level until it would take more than half
+// of the cells of a row or leave fewer than SIDE_PANEL_NAME_CELL_MINIMUM for the name: rows
+// deeper than that all start at the same cell, and the path in the status line tells them
+// apart. A name that does not fit is cut and ends in "…"; a note or a mark behind a name is left
+// out when it does not fit.
 // An index goes PROJECT_FILE_DEPTH_LIMIT directories deep and says "more entries not shown" below
 // the deepest; a directory whose entries are in no index says why in a row of its own: "listing",
 // "cannot be read" or "more entries not shown". The Changes button keeps the room its number
@@ -170,10 +214,14 @@ constexpr uint64_t SIDE_PANEL_TOGGLED_TEXT_SIZE_LIMIT = 4ull << 20;
 // SIDE_PANEL_CHANGED_FILE_COST, since its path is read, and 1 more for every
 // SIDE_PANEL_PATH_BYTES_PER_ENTRY bytes of its name; a directory of it besides that 1 for every
 // step of the search for its end, SIDE_PANEL_DIRECTORY_COST for every look into the set, and 1
-// for every SIDE_PANEL_PATH_BYTES_PER_ENTRY bytes compared or hashed.
+// for every SIDE_PANEL_PATH_BYTES_PER_ENTRY bytes compared or hashed. Sorting what a directory of
+// the changes tree holds counts 1 for every comparison and for every thing a merge moves, and
+// SIDE_PANEL_NAME_COMPARISON_COST more for a comparison that reads two names, which lie anywhere
+// in the list.
 constexpr uint32_t SIDE_PANEL_ROW_BUDGET = 1u << 18;
 constexpr uint32_t SIDE_PANEL_DIRECTORY_COST = 4;
 constexpr uint32_t SIDE_PANEL_CHANGED_FILE_COST = 4;
+constexpr uint32_t SIDE_PANEL_NAME_COMPARISON_COST = 20;
 constexpr uint32_t SIDE_PANEL_PATH_BYTES_PER_ENTRY = 64;
 constexpr uint32_t SIDE_PANEL_INDENT_CELL_COUNT = 2;
 constexpr uint32_t SIDE_PANEL_NAME_CELL_MINIMUM = 8;
@@ -204,14 +252,15 @@ enum struct SidePanelRowKind : uint8_t {
     MoreEntries,   // behind the entries of a directory, or at the end of the tree: a limit left entries out
 };
 
-// 12 bytes. Rows stand in ascending order of item_index, an Item in front of the other rows that
-// carry its number.
+// 12 bytes. The rows of the files tree stand in ascending order of item_index, an Item in front
+// of the other rows that carry its number; those of the changes tree stand in the order of the
+// rows (see "The order of the rows"), which is not that of the list.
 struct SidePanelRow {
     // An Item: its number in the source. Files: the entry in the ProjectFileIndex the rows were
     // derived from. Changes: the changed file in the list the rows were derived from, and for a
-    // directory the first changed file below it, so the rows of the directories above a file
-    // stand in front of its row with the same number. Any other row: the number of the last item
-    // in front of it; the directory it speaks about is the one of parent_row.
+    // directory the changed file below it that the list has first. Any other row: Files: the
+    // number of the last item in front of it; Changes: the last changed file of the list. The
+    // directory such a row speaks about is the one of parent_row.
     uint32_t item_index;
     uint32_t parent_row;   // the row of the directory the row lies in; INVALID_INDEX at depth 0
     // Changes, a directory: the size of its path relative to the project directory, which is the
@@ -266,6 +315,27 @@ struct SidePanelRowReference {
     uint8_t path[PROJECT_FILE_PATH_SIZE_LIMIT];
 };
 
+// Changes, while rows are derived: one thing an open directory holds, which becomes a row.
+struct SidePanelChild {
+    uint32_t first_item;   // the changed file, or of a directory the first one below it in the list
+    uint32_t end_item;     // one behind the last changed file below it
+    // What decides the order of most rows without a look at a path: bit 63 is clear for a
+    // directory, and bits 62 to 7 are the seven bytes of the name, with ASCII letters in lower
+    // case, behind what all names of the directory begin with. Names that agree in all of that
+    // are compared, unless bit 1 is clear for both: then they stand as the list has them. Bit 0:
+    // the row is that of a directory.
+    uint64_t order_key;
+};
+
+// What deriving the rows of the changes tree does next for the deepest open directory.
+enum struct SidePanelDeriveStep : uint8_t {
+    Collect,    // finds what the directory holds, in the order of the list
+    Sort,       // brings that into the order of the rows: looks for the next two runs to merge
+    Merge,      // merges two runs into derived_merged
+    CopyBack,   // and puts the result where the runs stood
+    Emit,       // makes the rows
+};
+
 // One tree of one project.
 struct SidePanelTree {
     bool is_created;
@@ -293,14 +363,33 @@ struct SidePanelTree {
     uint32_t derived_next_item;
     // The directories that are open on the way down to derived_next_item, by depth; index 0 is
     // the project directory. Files: the entry of each and the size of its path in derived_path.
-    // Changes: one behind the last changed file below each, and where in a path relative to the
-    // project directory the names of what lies in it begin.
+    // Changes: where in derived_children the things it holds begin, one behind the last changed
+    // file below each, where in a path relative to the project directory the names of what lies
+    // in it begin, and which of its things gets the next row.
     uint32_t derived_open_items[SIDE_PANEL_DEPTH_LIMIT + 1];
     uint32_t derived_open_end_items[SIDE_PANEL_DEPTH_LIMIT + 1];
     uint32_t derived_open_rows[SIDE_PANEL_DEPTH_LIMIT + 1];
     uint16_t derived_path_sizes[SIDE_PANEL_DEPTH_LIMIT + 1];
+    uint32_t derived_next_children[SIDE_PANEL_DEPTH_LIMIT + 1];
     uint32_t derived_open_count;
     uint8_t derived_path[PROJECT_FILE_PATH_SIZE_LIMIT];
+    // Changes: what the open directories hold, the things of each behind those of the one above
+    // it; never more than the list has changed files and SIDE_PANEL_DEPTH_LIMIT + 1, since all
+    // that a deeper directory holds lies in one thing of the directory above. derived_merged is
+    // the room of a merge. Both are empty while no rows are derived.
+    Array<SidePanelChild> derived_children;
+    Array<SidePanelChild> derived_merged;
+    SidePanelDeriveStep derived_step;
+    // Collect: where in their paths the names of the deepest open directory part; the keys of
+    // its things begin there.
+    uint32_t derived_key_offset;
+    // Sort, Merge, CopyBack: the size of the runs that are merged, where among the things of the
+    // directory the two runs begin, the next thing of each run, and how much was put back.
+    uint32_t derived_sort_width;
+    uint32_t derived_sort_position;
+    uint32_t derived_sort_left;
+    uint32_t derived_sort_right;
+    uint32_t derived_sort_copied;
     // The shown rows end before the index does, at SIDE_PANEL_ROW_LIMIT or at an entry that is
     // not what the contract of the index says; said once in the status line.
     bool is_row_limit_reported;
@@ -326,14 +415,18 @@ struct SidePanel {
     SidePanelTree trees[(uint32_t)SidePanelTreeKind::Count];
     uint32_t row_budget;   // SIDE_PANEL_ROW_BUDGET unless a test changes it
 
-    // The hash of the path of the active tab's file; 0 when it has none inside the project. When
-    // it changes, the files tree expands and scrolls to the row of the file, as soon as an index
+    // The path of the active tab's file; empty when it has none inside the project. When it
+    // changes, the files tree expands and scrolls to the row of the file, as soon as an index
     // holds it and unless the user scrolled or moved the selected row meanwhile.
-    uint64_t active_path_hash;
+    uint8_t active_path[APP_PATH_SIZE_LIMIT];
+    uint32_t active_path_size;
     bool should_show_active_file;
+    // The hash of the text the session keeps, as it was when rows of another source were last shown.
+    uint64_t session_text_hash;
+    bool has_session_text_hash;
     bool is_view_restored;   // side_panel_restore_session_text ran and no update since
-    // Session.is_restore_running at the last update: the tab the session leaves active while it
-    // opens its tabs over several frames is not gone to either.
+    // Tabs of the session still waited to be opened at the last update: the tab the session
+    // leaves active while it opens its tabs over several frames is not gone to either.
     bool was_session_restoring;
     // The entry of that file in the index of the shown rows of the files tree, which has
     // active_item_generation; INVALID_INDEX when it has none.
@@ -345,10 +438,13 @@ struct SidePanel {
     uint64_t seen_changes_generation;
 
     uint32_t page_row_count;        // rows that fit into the list as it was drawn last
-    // The row under the pointer whose path the status line was given: the hash of the path and of
-    // the message it became; both 0 while there is none.
-    uint64_t hover_path_hash;
-    uint64_t hover_message_hash;
+    // The row under the pointer whose path the status line was given: StatusLine.message_sequence
+    // of that message, 0 while there is none, and which row of which rows it is.
+    uint32_t hover_message_sequence;
+    uint32_t hover_row;
+    SidePanelTreeKind hover_tree;
+    uint64_t hover_generation;
+    uint64_t hover_change_count;
     uint64_t derive_step_count;     // steps of deriving rows so far, for tests and measurements
 };
 
@@ -399,8 +495,8 @@ bool side_panel_changed_file_count(const App *app, uint32_t project_index, uint6
 //     tree = changes                 when the changes tree is the one shown
 //     files.selected = <path>        the selected row of each tree
 //     files.top = <path>             the row at the top of its list
-//     changes.selected = <path>
-//     changes.top = <path>
+//     changes.selected = <path>      the row of a directory of the changes tree with a "/" behind
+//     changes.top = <path>           its path, which tells it from a file of the base at that path
 //     files.expanded = <path>        one line per directory of each set, the lines of the tree
 //     changes.collapsed = <path>     that is shown first, and of each set first the directories
 //                                    whose rows are shown, then the others: as many whole lines
@@ -415,15 +511,18 @@ bool side_panel_changed_file_count(const App *app, uint32_t project_index, uint6
 // that any file name fits on a line; a row whose path is longer than PROJECT_FILE_PATH_SIZE_LIMIT
 // (a changed file can have one) is not kept. Appending is O(SIDE_PANEL_TOGGLED_PATH_LIMIT + what
 // is written). Restoring takes every line it understands and passes over the others,
-// O(text.size); the rows a text names are looked for when the first rows of their tree are
-// there, and a panel that was restored shows what the session had: it does not go to the tab the
-// session leaves active, also not when the session opens its tabs over several frames, but it
-// does go to a file that the command line opened on top of the session. An ignored directory
-// comes back collapsed: its entries are listed when the user asks for them, by expanding it.
+// O(text.size); the rows a text names are looked for in the first rows of their tree, and in
+// those that follow until an index is complete (the first index of a large project is not), and
+// a panel that was restored shows what the session had: it does not go to the tab the session
+// leaves active, also not when the session opens its tabs over several frames, but it does go
+// to a file that the command line names, also when that file is the one the session left active
+// (to see that, the paths of the command line are resolved once, at most APP_ARGUMENT_PATH_LIMIT
+// of them). An ignored directory comes back collapsed: its entries are listed when the user asks
+// for them, by expanding it.
 
 // As project_files_create and project_files_destroy (app/project_files.h). Create reserves the
-// address space of both trees, for each 48 MB for the rows and 8 MB for the set, of which only
-// what the project needs is touched. Destroy gives back the index and the lists the trees hold,
+// address space of both trees, for each 48 MB for the rows and 8 MB for the set, and 32 MB for
+// sorting the rows of the changes tree, of which only what the project needs is touched. Destroy gives back the index and the lists the trees hold,
 // so it runs while project_files and project_git of the project still exist.
 void side_panel_create(App *app, uint32_t project_index);
 void side_panel_destroy(App *app, uint32_t project_index);

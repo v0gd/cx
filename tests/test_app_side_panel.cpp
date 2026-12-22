@@ -597,6 +597,34 @@ static void test_session_with_many_tabs() {
     app_begin_again(1400, 700, 2.0f, &argument, 1);
     CHECK(active_file_is("file_100.txt") && app.projects[app.active_project_index].tab_count == 4);
     CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_100.txt"));
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    press_key(Key::Home, 0);
+    press_key(Key::Escape, 0);
+    app_end();
+    // The directory of the project on the command line names no file: the panel stays.
+    app_begin_again(1400, 700, 2.0f, &resolved, 1);
+    CHECK(active_file_is("file_100.txt") && app.projects[app.active_project_index].tab_count == 4);
+    CHECK(panel_equals_model() && files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    app_end();
+    // The file of the command line is the one the session left active: the user asked for it, and
+    // the panel goes to it although no other tab became the active one.
+    app_begin_again(1400, 700, 2.0f, &argument, 1);
+    CHECK(active_file_is("file_100.txt") && app.projects[app.active_project_index].tab_count == 4);
+    CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_100.txt"));
+    // A session that kept the panel and no tab of the project: the file of the command line is
+    // the only tab, and the panel goes to it.
+    while (app.projects[app.active_project_index].tab_count > 0) {
+        CHECK(tab_close(&app, app.projects[app.active_project_index].tab_indices[0]));
+    }
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    press_key(Key::Home, 0);
+    press_key(Key::Escape, 0);
+    CHECK(files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    app_end();
+    argument = join(resolved, "many/file_150.txt");
+    app_begin_again(1400, 700, 2.0f, &argument, 1);
+    CHECK(active_file_is("file_150.txt") && app.projects[app.active_project_index].tab_count == 1);
+    CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_150.txt"));
     app_end();
 }
 
@@ -842,6 +870,24 @@ static void test_hover_and_long_names() {
     send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
     app_run_until_idle(&app);
     CHECK(status_shows("saved"));
+    // Also not one of another part that says the same as the panel did.
+    send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
+    app_run_until_idle(&app);
+    CHECK(status_shows("empty"));
+    status_line_set_message(&app, MessageKind::Information, string_literal("empty"));
+    send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
+    app_run_until_idle(&app);
+    CHECK(status_shows("empty"));
+    status_line_set_message(&app, MessageKind::Information, {});
+
+    // The row under a pointer that rests gets another file: the status line follows.
+    send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
+    app_run_until_idle(&app);
+    CHECK(status_shows("empty"));
+    make_directory("an earlier directory");
+    project_files_rebuild(&app, app.active_project_index);
+    app_run_until_idle(&app);
+    CHECK(row_of("an earlier directory") == 0 && status_shows("an earlier directory"));
     app_end();
 }
 
@@ -1267,6 +1313,49 @@ static void test_rows_for_what_is_left_out() {
 
 // Each project has its own panel; the panel of a project that is not shown gives up rows that
 // are out of date, with the index they hold, and derives them again when it is shown.
+// The rows a session names are looked for until an index is complete: the first index of a large
+// project is one that its build left incomplete, and the rows may arrive with the next.
+static void test_session_with_incomplete_index() {
+    begin_project("incomplete", 1400, 500, 2.0f);
+    stop_watch();
+    for (uint32_t pass = 0; pass < 2; pass += 1) {
+        bool is_complete = pass == 1;
+        MadeIndex made;
+        made_index_begin(&made, 256, 8192);
+        uint32_t deep = made_index_add(&made, 0, literal_name("deep"), ProjectFileKind::Directory);
+        made.entries[deep].is_listed = is_complete;
+        for (uint32_t index = 0; is_complete && index < 100; index += 1) {
+            char name[32];
+            snprintf(name, sizeof(name), "file_%03u.txt", index);
+            made_index_add(&made, deep, literal_name(name), ProjectFileKind::File);
+        }
+        made_index_add(&made, 0, literal_name("top.txt"), ProjectFileKind::File);
+        made.index.is_complete = is_complete;
+        made_index_install(&made);
+        if (pass == 0) {
+            read_session(string_literal("files.selected = deep/file_050.txt\nfiles.top = deep/file_040.txt\n"
+                                        "files.expanded = deep\n"));
+        }
+        run_idle();
+        CHECK(!side_panel_is_deriving(&app, app.active_project_index));
+        if (!is_complete) {
+            CHECK(panel_row_count() == 4 && files_tree()->selected_row == INVALID_INDEX);
+            String waiting = written_session(&files.arena);
+            CHECK(string_starts_with(waiting,
+                                     string_literal("files.selected = deep/file_050.txt\nfiles.top = deep/file_040.txt\n")));
+        }
+    }
+    CHECK(panel_row_count() == 102 && selected_is("deep/file_050.txt"));
+    CHECK(files_tree()->scroll_y == 41.0 * app.ui.metrics.row_height);
+
+    // A row that is not there in a complete index is given up, and so is a place the user left.
+    read_session(string_literal("files.selected = deep/gone.txt\nfiles.top = deep/gone.txt\n"));
+    run_idle();
+    CHECK(files_tree()->selected_row == INVALID_INDEX && !files_tree()->has_top);
+    CHECK(files_tree()->scroll_y == 41.0 * app.ui.metrics.row_height);
+    app_end();
+}
+
 static void test_several_projects() {
     make_project("first");
     make_directory("many");
@@ -1376,6 +1465,7 @@ int main() {
     test_pictures();
     test_real_project_pictures();
     test_rows_for_what_is_left_out();
+    test_session_with_incomplete_index();
     test_several_projects();
     test_files_end(&files);
     return test_finish("app_side_panel");

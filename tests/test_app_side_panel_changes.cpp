@@ -177,10 +177,11 @@ static void test_changes_tree() {
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     CHECK(panel()->shown_tree == SidePanelTreeKind::Changes && app.focus == Focus::SidePanel);
     CHECK(changes_equal_model() && changes_model_row_count == 12);
-    CHECK(changes_row("README.md") == 0 && changes_row("docs/deep/er") == 1 && changes_row("docs/deep/er/notes.md") == 2);
-    CHECK(changes_row("generated/") == 3 && changes_row("src") == 4 && changes_row("src/app") == 5);
-    CHECK(changes_row("src/main.cpp") == 9 && changes_row("tests") == 10 && changes_row("tests/test_app.cpp") == 11);
-    CHECK(changes_selected_is("README.md"));
+    // The order of the files tree: directories first, an untracked directory among them, then the files.
+    CHECK(changes_row("docs/deep/er") == 0 && changes_row("docs/deep/er/notes.md") == 1 && changes_row("generated/") == 2);
+    CHECK(changes_row("src") == 3 && changes_row("src/app") == 4 && changes_row("src/base") == 6);
+    CHECK(changes_row("src/main.cpp") == 8 && changes_row("tests") == 9 && changes_row("tests/test_app.cpp") == 10);
+    CHECK(changes_row("README.md") == 11 && changes_selected_is("docs/deep/er"));
     CHECK(button_has_label(changes_button_rectangle(), "Changes 7") &&
           button_has_label(base_button_rectangle(), "base: HEAD"));
 
@@ -215,6 +216,8 @@ static void test_changes_tree() {
     toggle_in_model("docs/deep/er");
     CHECK(changes_equal_model() && changes_model_row_count == 11 && changes_selected_is("docs/deep/er"));
     press_key(Key::End, 0);
+    CHECK(changes_selected_is("README.md"));
+    press_key(Key::Up, 0);
     CHECK(changes_selected_is("tests/test_app.cpp"));
     press_key(Key::Up, 0);
     press_key(Key::Up, 0);
@@ -227,11 +230,11 @@ static void test_changes_tree() {
     toggle_in_model("src/app");
     CHECK(changes_equal_model() && changes_model_row_count == 12);
     press_key(Key::PageDown, 0);
-    CHECK(changes_selected_is("tests/test_app.cpp"));
-    press_key(Key::PageUp, 0);
     CHECK(changes_selected_is("README.md"));
-    press_key(Key::End, 0);
+    press_key(Key::PageUp, 0);
+    CHECK(changes_selected_is("docs/deep/er"));
     press_key(Key::Home, 0);
+    press_key(Key::End, 0);
     CHECK(changes_selected_is("README.md") && changes_equal_model());
 
     // Return and a press open a file; its row is marked while its tab is the active one.
@@ -370,7 +373,7 @@ static void test_session() {
     const char *const saved_text = "tree = changes\n"
                                    "files.selected = src/app/app.h\n"
                                    "changes.selected = many/file_29.txt\n"
-                                   "changes.top = many/file_22.txt\n"
+                                   "changes.top = many/file_23.txt\n"
                                    "changes.collapsed = src/app\n"
                                    "changes.collapsed = docs/deep/er\n"
                                    "files.expanded = src\n"
@@ -471,7 +474,7 @@ static void test_several_projects() {
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     model_reset();
     refresh_changes();
-    CHECK(changes_equal_model() && changes_model_row_count == 12 && changes_selected_is("README.md"));
+    CHECK(changes_equal_model() && changes_model_row_count == 12 && changes_selected_is("docs/deep/er"));
     CHECK(button_has_label(changes_button_rectangle(), "Changes 7") && used_list_count() == 2);
     press_row(changes_row("docs/deep/er"));
     toggle_in_model("docs/deep/er");

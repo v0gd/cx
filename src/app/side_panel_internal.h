@@ -47,9 +47,9 @@ bool side_panel_changes_derive_rows(SidePanelTree *tree, uint32_t budget, bool *
 // As side_panel_row_path, for a shown row.
 bool side_panel_changes_row_path(const SidePanelTree *tree, uint32_t row_index, uint8_t *path, uint64_t path_capacity,
                                  uint64_t *path_size);
-// The shown row that `reference` names, or INVALID_INDEX: one bisection of the list and one of
-// the rows, twice when a file and a directory are both looked for, and at most
-// SIDE_PANEL_DEPTH_LIMIT rows that carry the number of one item.
+// The shown row that `reference` names, or INVALID_INDEX: one bisection of the rows, which
+// compares paths in the order of the rows, and a second one for the row of the other kind (a
+// file's or a directory's) when the one that is meant is not there.
 uint32_t side_panel_changes_find_reference(const SidePanelTree *tree, const SidePanelRowReference *reference);
 // `active_path` is the path of the active tab's file as the list spells it (relative to the work
 // tree); empty when it has none there.

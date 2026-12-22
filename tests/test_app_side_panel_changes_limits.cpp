@@ -52,6 +52,33 @@ static void drop_shown_list() {
     app.is_draw_needed = true;
 }
 
+// A list that is taken away while its rows are derived: the panel gives the list back and stops,
+// it does not hold it until another list arrives.
+static void test_list_dropped_while_deriving() {
+    begin_made_changes("dropped", 1600, 800, 2.0f);
+    drop_shown_list();
+    run_idle();
+    CHECK(list_says("listing changed files") && !side_panel_is_deriving(&app, app.active_project_index));
+    MadeList made;
+    made_list_begin(&made, 400, 400 * 16);
+    for (uint32_t index = 0; index < 400; index += 1) {
+        char path[16];
+        snprintf(path, sizeof(path), "file-%04u.cpp", index);
+        made_list_add(&made, string_from_c_string(path), GitChangeKind::Modified);
+    }
+    panel()->row_budget = 64;
+    made_list_install(&made);
+    app_run_frame(&app, nullptr, 0);
+    CHECK(side_panel_is_deriving(&app, app.active_project_index) && made.list->job_count == 1);
+    drop_shown_list();
+    CHECK(made.list->is_used && made.list->is_released);
+    for (uint32_t frame = 0; frame < 4; frame += 1) app_run_frame(&app, nullptr, 0);
+    CHECK(!side_panel_is_deriving(&app, app.active_project_index) && !made.list->is_used);
+    CHECK(list_says("listing changed files") && panel_row_count() == 0);
+    panel()->row_budget = SIDE_PANEL_ROW_BUDGET;
+    app_end();
+}
+
 // The lines that stand for no rows, the row of a list that was cut, and the note of a file that
 // was not read.
 static void test_states() {
@@ -59,7 +86,6 @@ static void test_states() {
     app.side_panel_cell_count = 40;
     CHECK(changes_equal_model() && list_says("no changed files"));
     CHECK(button_has_label(changes_button_rectangle(), "Changes 0"));
-    ProjectGit *git = &app.projects[app.active_project_index].git;
 
     // The first list is not there yet.
     drop_shown_list();
@@ -70,19 +96,8 @@ static void test_states() {
     press_key(Key::Return, 0);
     press_key(Key::End, 0);
     CHECK(changes_tree()->selected_row == INVALID_INDEX && app.focus == Focus::SidePanel);
-    // No base: the button still opens the picker that chooses another one.
-    ProjectGitBaseState base_state = git->base_state;
-    git->base_state = ProjectGitBaseState::Failed;
-    frame_milliseconds(nullptr);
-    CHECK(list_says("no base to compare with") && base_button_rectangle().height > 0.0f);
-    git->base_state = base_state;
-    git->repository_state = ProjectGitRepositoryState::Opening;
-    frame_milliseconds(nullptr);
-    CHECK(list_says("looking for a repository") && base_button_rectangle().height == 0.0f);
-    git->repository_state = ProjectGitRepositoryState::Unreadable;
-    frame_milliseconds(nullptr);
-    CHECK(list_says("the repository cannot be read") && base_button_rectangle().height == 0.0f);
-    git->repository_state = ProjectGitRepositoryState::Open;
+    // What the tree says of a repository that is looked for, cannot be read or has no base is
+    // tested with repositories in those states (test_app_side_panel_repository.cpp, and below).
 
     MadeList made;
     made_list_begin(&made, 8, 256);
@@ -149,9 +164,10 @@ static void test_states() {
     made_list_add(&made, string_literal("A.md"), GitChangeKind::Removed);
     made_list_add(&made, string_literal("README.md"), GitChangeKind::Modified);
     made_list_install(&made);
-    // No frame between the new list and the presses: the rows are still those of the list before.
+    // No frame between the new list and the presses: the rows are still those of the list
+    // before, in which README.md is the last one.
     PlatformEvent events[2] = {};
-    events[0] = key_event(Key::Home, 0);
+    events[0] = key_event(Key::End, 0);
     events[1] = key_event(Key::Return, 0);
     app_run_frame(&app, events, 2);
     CHECK(active_file_is("README.md") && app.focus == Focus::EditorArea);
@@ -314,13 +330,13 @@ static void test_list_replaced_every_frame() {
     double scroll_y = changes_tree()->scroll_y;
     static uint8_t path[8192];
     for (uint32_t frame = 0; frame < FRAME_COUNT; frame += 1) {
-        // Every list has one more file in front, so every row is one further down than before,
-        // and every file another kind of change.
+        // Every list has one more untracked directory in front, so every row is one further
+        // down than before, and every file another kind of change.
         uint64_t start = thread_nanoseconds();
         made_list_begin(&made, CHANGE_COUNT + FRAME_COUNT, (uint64_t)(CHANGE_COUNT + FRAME_COUNT) * 20);
         for (uint32_t file = 0; file <= frame; file += 1) {
             uint8_t name[16];
-            made_list_add(&made, numbered_name(name, "a", file, 4, ""), GitChangeKind::Untracked);
+            made_list_add(&made, numbered_name(name, "a", file, 4, "/"), GitChangeKind::Untracked, true);
         }
         made_list_add_tree(&made, DIRECTORY_COUNT, SUBDIRECTORY_COUNT, FILE_COUNT, frame + 1);
         made_list_install(&made);
@@ -386,29 +402,35 @@ static String filled_path(uint8_t *buffer, uint64_t size, uint8_t first, uint8_t
 // Changed files whose names are a kilobyte long, are no UTF-8 or hold a newline, and paths that
 // are longer than any path of a project: rows as the model has them, cut to their cells, with
 // escapes for what is no text; and nothing of it breaks the status line or the session.
-static void test_names() {
-    begin_made_changes("names", 1200, 1000, 1.0f);
+static const uint8_t INVALID_NAME_BYTES[] = {'z', 0xFF, 0xFE, '-', 0xC3, '/', 0xE2, 0x82, '.', 't', 'x', 't'};
+
+static void made_list_add_names(MadeList *made) {
     static uint8_t buffer[8192];
-    MadeList made;
-    made_list_begin(&made, 32, 1 << 16);
     // In the order of the bytes: control characters, then letters, then bytes that are no UTF-8.
-    made_list_add(&made, string_literal("\x01one\ttab"), GitChangeKind::Untracked);
+    made_list_add(made, string_literal("\x01one\ttab"), GitChangeKind::Untracked);
     // Three directories of a kilobyte: the chain ends where a path of a project does.
     String deep = filled_path(buffer, 3009, 'A', 'x');
     buffer[1000] = '/';
     buffer[2001] = '/';
     buffer[3002] = '/';
-    made_list_add(&made, deep, GitChangeKind::Modified);
+    made_list_add(made, deep, GitChangeKind::Modified);
     // As long as a path of git may be.
     String longest = filled_path(buffer, 4096, 'B', 'y');
     buffer[2048] = '/';
-    made_list_add(&made, longest, GitChangeKind::Removed);
-    made_list_add(&made, filled_path(buffer, 1000, 'K', 'k'), GitChangeKind::Added);
-    made_list_add(&made, string_literal("new\nline/in\rside.txt"), GitChangeKind::Modified, false, true);
-    made_list_add(&made, string_literal("new\nline/other \n.txt"), GitChangeKind::Conflicted);
-    made_list_add(&made, string_literal("percent % and space/"), GitChangeKind::Untracked, true);
-    const uint8_t invalid_bytes[] = {'z', 0xFF, 0xFE, '-', 0xC3, '/', 0xE2, 0x82, '.', 't', 'x', 't'};
-    made_list_add(&made, {invalid_bytes, sizeof(invalid_bytes)}, GitChangeKind::Modified);
+    made_list_add(made, longest, GitChangeKind::Removed);
+    made_list_add(made, filled_path(buffer, 1000, 'K', 'k'), GitChangeKind::Added);
+    made_list_add(made, string_literal("new\nline/in\rside.txt"), GitChangeKind::Modified, false, true);
+    made_list_add(made, string_literal("new\nline/other \n.txt"), GitChangeKind::Conflicted);
+    made_list_add(made, string_literal("percent % and space/"), GitChangeKind::Untracked, true);
+    made_list_add(made, {INVALID_NAME_BYTES, sizeof(INVALID_NAME_BYTES)}, GitChangeKind::Modified);
+}
+
+static void test_names() {
+    begin_made_changes("names", 1200, 1000, 1.0f);
+    const uint8_t *invalid_bytes = INVALID_NAME_BYTES;
+    MadeList made;
+    made_list_begin(&made, 32, 1 << 16);
+    made_list_add_names(&made);
     made_list_install(&made);
     model_read_made_list(&made);
     FrameTimes times = run_until_rows_are_current(nullptr);
@@ -418,8 +440,12 @@ static void test_names() {
     CHECK(changes_model_row_count == 12);
     uint32_t row_count = 0;
     const SidePanelRow *rows = changes_rows(&row_count);
-    CHECK(rows[1].is_directory && rows[1].path_size == 2001 && !rows[2].is_directory && rows[2].parent_row == 1);
-    CHECK(rows[3].is_directory && rows[3].path_size == 2048 && !rows[4].is_directory);
+    CHECK(rows[0].is_directory && rows[0].path_size == 2001 && !rows[1].is_directory && rows[1].parent_row == 0);
+    CHECK(rows[2].is_directory && rows[2].path_size == 2048 && !rows[3].is_directory);
+    // The directories stand first, the untracked one among them, then the files: K behind the
+    // control character although the list has it in front of "new".
+    CHECK(rows[4].is_directory && rows[7].item_index == 6 && rows[8].is_directory && rows[10].item_index == 0);
+    CHECK(rows[11].item_index == 3);
 
     // Every key and every row under the pointer, each row opened and each directory collapsed and
     // expanded: messages at most, never a tab of a file that is not there, never a crash.
@@ -433,9 +459,9 @@ static void test_names() {
         longest_milliseconds = maximum(longest_milliseconds, frame_milliseconds(&move));
         longest_milliseconds = maximum(longest_milliseconds, frame_milliseconds(nullptr));
         CHECK(status_line_message(&app).size > 0);
+        // The status line takes any bytes; what it draws of them is its own matter.
+        if (row == 9) CHECK(message_starts_with("z\xFF\xFE-\xC3/\xE2\x82.txt: modified"));
     }
-    // The status line takes any bytes; what it draws of them is its own matter.
-    CHECK(message_starts_with("z\xFF\xFE-\xC3/\xE2\x82.txt: modified"));
     press_key(Key::Home, 0);
     for (uint32_t row = 0; row < row_count; row += 1) {
         PlatformEvent keys[3] = {key_event(Key::Return, 0), key_event(Key::Return, 0), key_event(Key::Down, 0)};
@@ -456,11 +482,11 @@ static void test_names() {
 
     // The session takes what fits a path of a project, as text of one line each, and gives it back.
     press_key(Key::Home, 0);
-    for (uint32_t row = 0; row < 6; row += 1) press_key(Key::Down, 0);
+    for (uint32_t row = 0; row < 4; row += 1) press_key(Key::Down, 0);
     press_key(Key::Left, 0);
     model_expand(string_literal("new\nline"));
-    press_key(Key::End, 0);
-    press_key(Key::Left, 0);
+    press_key(Key::Down, 0);
+    press_key(Key::Down, 0);
     press_key(Key::Left, 0);
     model_expand({invalid_bytes, 5});
     CHECK(changes_equal_model() && changes_model_row_count == 9);
@@ -471,12 +497,26 @@ static void test_names() {
     CHECK(!session.is_truncated && string_find_byte(text, '\n', 0) != INVALID_OFFSET);
     CHECK(string_find(text, string_literal("changes.collapsed = new%0Aline\n"), 0) != INVALID_OFFSET);
     CHECK(string_find(text, string_literal("changes.collapsed = z%FF%FE-%C3\n"), 0) != INVALID_OFFSET);
-    CHECK(string_find(text, string_literal("changes.selected = z%FF%FE-%C3\n"), 0) != INVALID_OFFSET);
+    CHECK(string_find(text, string_literal("changes.selected = z%FF%FE-%C3/\n"), 0) != INVALID_OFFSET);
     for (uint64_t offset = 0; offset < text.size; offset += 1) CHECK(text.data[offset] == '\n' || text.data[offset] >= 0x20);
     press_key(Key::Right, 0);
     press_key(Key::Home, 0);
     side_panel_restore_session_text(&app, app.active_project_index, text);
-    CHECK(changes_equal_model() && changes_model_row_count == 9 && changes_tree()->selected_row == 8);
+    CHECK(changes_equal_model() && changes_model_row_count == 9 && changes_tree()->selected_row == 6);
+
+    // A changed file whose path is longer than a path of a project is not found again by its
+    // path: the row at its number is the selected one in the rows of the list that follows.
+    press_key(Key::Home, 0);
+    for (uint32_t row = 0; row < 3; row += 1) press_key(Key::Down, 0);
+    rows = changes_rows(&row_count);
+    CHECK(changes_tree()->selected_row == 3 && rows[3].item_index == 2 && !rows[3].is_directory);
+    made_list_begin(&made, 32, 1 << 16);
+    made_list_add_names(&made);
+    made_list_install(&made);
+    run_until_rows_are_current(nullptr);
+    CHECK(changes_tree()->selected_row == 3);
+    press_key(Key::Up, 0);
+    CHECK(changes_tree()->selected_row == 2);
     app_end();
 }
 
@@ -839,6 +879,169 @@ static void test_collapsed_set_full() {
     app_end();
 }
 
+// A full set makes room by dropping the directories that the rows shown last had no use for.
+// Those inside a collapsed directory are among them: when that directory is expanded again,
+// they are expanded, as directories are that the user never touched.
+static void test_collapsed_set_packed() {
+    begin_made_changes("set-packed", 900, 1300, 1.0f);
+    constexpr uint32_t INNER_COUNT = SIDE_PANEL_TOGGLED_PATH_LIMIT - 1;
+    MadeList made;
+    made_list_begin(&made, INNER_COUNT + 2, (uint64_t)(INNER_COUNT + 2) * 24);
+    uint8_t path[32];
+    for (uint32_t directory = 0; directory < INNER_COUNT; directory += 1) {
+        made_list_add(&made, numbered_name(path, "outer/d", directory, 6, "/f"), GitChangeKind::Modified);
+    }
+    made_list_add(&made, string_literal("z/a/f"), GitChangeKind::Modified);
+    made_list_add(&made, string_literal("z/b/f"), GitChangeKind::Modified);
+    made_list_install(&made);
+    for (uint32_t directory = 0; directory < INNER_COUNT; directory += 1) {
+        CHECK(side_panel_path_set_insert(&changes_tree()->toggled, numbered_name(path, "outer/d", directory, 6, "")));
+    }
+    run_until_rows_are_current(nullptr);
+    uint32_t row_count = 0;
+    const SidePanelRow *rows = changes_rows(&row_count);
+    CHECK(row_count == INNER_COUNT + 6 && rows[0].is_expanded && !rows[1].is_expanded && !rows[INNER_COUNT].is_expanded);
+    // The directory around them is collapsed, which fills the set.
+    press_key(Key::Home, 0);
+    PlatformEvent left = key_event(Key::Left, 0);
+    run_until_rows_are_current(&left);
+    CHECK(panel_row_count() == 6 && changes_tree()->toggled.path_count == SIDE_PANEL_TOGGLED_PATH_LIMIT);
+    // One more: the set drops what the six rows did not use, and has room.
+    press_key(Key::Down, 0);
+    run_until_rows_are_current(&left);
+    CHECK(panel_row_count() == 2 && message_is("") && changes_tree()->toggled.path_count == 2);
+    press_key(Key::Home, 0);
+    PlatformEvent right = key_event(Key::Right, 0);
+    run_until_rows_are_current(&right);
+    rows = changes_rows(&row_count);
+    CHECK(row_count == 2 * INNER_COUNT + 2 && rows[0].is_expanded && rows[1].is_expanded && !rows[2].is_directory);
+    CHECK(rows[2 * INNER_COUNT - 1].is_expanded && !rows[2 * INNER_COUNT + 1].is_expanded);
+    app_end();
+}
+
+// The order of the rows is the one of the files tree, whatever the order of the list: in every
+// directory the directories first, an untracked one that is listed as a whole among them, then
+// the files, each group by its names without regard to the case of ASCII letters and then by
+// their bytes. And every row is found again in the rows of the next list.
+static void test_order_of_rows() {
+    begin_made_changes("order", 900, 1300, 1.0f);
+    struct OrderItem {
+        const char *path;
+        bool is_directory;
+    };
+    // In the order of the bytes, as git lists them.
+    const OrderItem ITEMS[] = {{"B.txt", false},  {"Zeta/one", false}, {"a", false},        {"a-b", false},
+                               {"a.txt", false},  {"a/x", false},      {"alpha/", true},    {"b.txt", false},
+                               {"beta/B", false}, {"beta/a", false},   {"beta/b/c", false}, {"zeta/two", false}};
+    constexpr uint32_t ITEM_COUNT = sizeof(ITEMS) / sizeof(ITEMS[0]);
+    struct OrderRow {
+        uint32_t item_index;
+        bool is_directory;
+        uint8_t depth;
+    };
+    // "a" is a directory and, further down, a file that the base had in its place.
+    const OrderRow ROWS[] = {{5, true, 0},  {5, false, 1}, {6, false, 0}, {8, true, 0},  {10, true, 1}, {10, false, 2},
+                             {9, false, 1}, {8, false, 1}, {1, true, 0},  {1, false, 1}, {11, true, 0}, {11, false, 1},
+                             {2, false, 0}, {3, false, 0}, {4, false, 0}, {0, false, 0}, {7, false, 0}};
+    constexpr uint32_t ROW_COUNT = sizeof(ROWS) / sizeof(ROWS[0]);
+    MadeList made;
+    // Each row is selected in turn, and is the selected one in the rows of a list that has one
+    // more directory in front, where the row at its number is another one, and of the list
+    // without it again.
+    for (uint32_t round = 0; round < 3 * ROW_COUNT; round += 1) {
+        bool has_directory_in_front = round % 3 == 1;
+        uint32_t selected_row = round / 3;
+        made_list_begin(&made, ITEM_COUNT + 1, 256);
+        if (has_directory_in_front) made_list_add(&made, string_literal("0/"), GitChangeKind::Untracked, true);
+        for (uint32_t item = 0; item < ITEM_COUNT; item += 1) {
+            GitChangeKind kind = item == 2 ? GitChangeKind::Removed : GitChangeKind::Untracked;
+            made_list_add(&made, string_from_c_string(ITEMS[item].path), kind, ITEMS[item].is_directory);
+        }
+        made_list_install(&made);
+        run_until_rows_are_current(nullptr);
+        uint32_t row_count = 0;
+        const SidePanelRow *rows = changes_rows(&row_count);
+        CHECK(row_count == ROW_COUNT + (has_directory_in_front ? 1 : 0));
+        if (round == 0) {
+            model_read_made_list(&made);
+            CHECK(changes_equal_model() && drawn_changes_equal_model());
+            for (uint32_t row = 0; row < ROW_COUNT && row < row_count; row += 1) {
+                CHECK(rows[row].item_index == ROWS[row].item_index && rows[row].is_directory == ROWS[row].is_directory &&
+                      rows[row].depth == ROWS[row].depth);
+            }
+        }
+        if (round % 3 == 0) {
+            press_key(Key::Home, 0);
+            for (uint32_t down = 0; down < selected_row; down += 1) press_key(Key::Down, 0);
+        }
+        CHECK(changes_tree()->selected_row == selected_row + (has_directory_in_front ? 1 : 0));
+    }
+    // The file "a" and the directory "a" are two rows, and the session tells them apart.
+    static uint8_t session_bytes[SESSION_PART_TEXT_SIZE_LIMIT];
+    for (uint32_t row = 0; row < ROW_COUNT; row += 12) {
+        press_key(Key::Home, 0);
+        for (uint32_t step = 0; step < row; step += 1) press_key(Key::Down, 0);
+        StringBuilder session = {session_bytes, 0, sizeof(session_bytes), false};
+        side_panel_append_session_text(&app, app.active_project_index, &session);
+        press_key(Key::End, 0);
+        side_panel_restore_session_text(&app, app.active_project_index, string_builder_string(&session));
+        run_until_rows_are_current(nullptr);
+        CHECK(changes_tree()->selected_row == row);
+    }
+    app_end();
+}
+
+// The worst list for the order of the rows: a directory of 2^18 files whose names differ only in
+// the case of their letters as far as the list goes, and stand in the order of the rows as the
+// bits of their numbers read backwards, so that no two runs of a merge are in order. The rows
+// take the frames that many comparisons ask for, and no frame is longer for it.
+static void test_names_in_the_worst_order() {
+    begin_made_changes("worst-order", 900, 1300, 1.0f);
+    constexpr uint32_t BIT_COUNT = 18;
+    constexpr uint32_t FILE_COUNT = 1u << BIT_COUNT;
+    MadeList made;
+    made_list_begin(&made, FILE_COUNT, (uint64_t)FILE_COUNT * 32);
+    uint8_t path[32];
+    for (uint32_t file = 0; file < FILE_COUNT; file += 1) {
+        uint32_t reversed = 0;
+        for (uint32_t bit = 0; bit < BIT_COUNT; bit += 1) {
+            path[bit] = (file >> (BIT_COUNT - 1 - bit) & 1) != 0 ? 'n' : 'N';
+            reversed |= (file >> bit & 1) << (BIT_COUNT - 1 - bit);
+        }
+        for (uint32_t digit = 0; digit < 7; digit += 1) {
+            path[BIT_COUNT + digit] = (uint8_t)('0' + (reversed >> (3 * (6 - digit)) & 7));
+        }
+        made_list_add(&made, {path, BIT_COUNT + 7}, GitChangeKind::Modified);
+    }
+    made_list_install(&made);
+    uint64_t step_count = panel()->derive_step_count;
+    FrameTimes times = run_until_rows_are_current(nullptr);
+    uint64_t steps = panel()->derive_step_count - step_count;
+    uint32_t row_count = 0;
+    const SidePanelRow *rows = changes_rows(&row_count);
+    CHECK(row_count == FILE_COUNT && times.longest_milliseconds < FRAME_MILLISECOND_LIMIT);
+    bool is_in_order = true;
+    for (uint32_t row = 0; row < row_count && is_in_order; row += 1) {
+        uint32_t reversed = 0;
+        for (uint32_t bit = 0; bit < BIT_COUNT; bit += 1) reversed |= (row >> bit & 1) << (BIT_COUNT - 1 - bit);
+        is_in_order = rows[row].item_index == reversed && !rows[row].is_directory && rows[row].depth == 0;
+    }
+    CHECK(is_in_order);
+    // The budget counts every comparison that reads two names, of which a merge sort makes
+    // between n/2 log2 n and n log2 n, and every thing a merge moves: the steps are what that
+    // asks for, so no step does more than its budget.
+    uint64_t comparison_count = (uint64_t)FILE_COUNT * BIT_COUNT;
+    CHECK(steps >= comparison_count / 2 * (1 + SIDE_PANEL_NAME_COMPARISON_COST) / SIDE_PANEL_ROW_BUDGET);
+    CHECK(steps <= comparison_count * (3 + SIDE_PANEL_NAME_COMPARISON_COST) / SIDE_PANEL_ROW_BUDGET + 16);
+    PlatformEvent end = key_event(Key::End, 0);
+    double end_milliseconds = frame_milliseconds(&end);
+    CHECK(changes_tree()->selected_row == FILE_COUNT - 1 && end_milliseconds < FRAME_MILLISECOND_LIMIT);
+    printf("%u changed files of one directory in the worst order: rows after %llu steps, %.1f ms in all, longest frame "
+           "%.3f ms; frame after End %.3f ms\n",
+           FILE_COUNT, (unsigned long long)steps, times.total_milliseconds, times.longest_milliseconds, end_milliseconds);
+    app_end();
+}
+
 // Directories deeper than the tree goes, each with a file beside the next directory so that none
 // of them joins a chain: the tree ends at its depth and lists what lies deeper by the rest of its
 // path. And one chain of that many directories is one row.
@@ -869,8 +1072,11 @@ static void test_deep_changes() {
     CHECK(rows[SIDE_PANEL_DEPTH_LIMIT - 1].is_directory &&
           rows[SIDE_PANEL_DEPTH_LIMIT - 1].depth == SIDE_PANEL_DEPTH_LIMIT - 1);
     CHECK(!rows[SIDE_PANEL_DEPTH_LIMIT].is_directory && rows[SIDE_PANEL_DEPTH_LIMIT].depth == SIDE_PANEL_DEPTH_LIMIT);
-    CHECK(rows[row_count - 2].is_directory && rows[row_count - 2].path_size == 2 * LEVEL_COUNT - 1 &&
-          rows[row_count - 2].depth == 0);
+    // The chain stands behind the other directory and in front of the file "b".
+    CHECK(rows[row_count - 3].is_directory && rows[row_count - 3].path_size == 2 * LEVEL_COUNT - 1 &&
+          rows[row_count - 3].depth == 0);
+    CHECK(!rows[row_count - 1].is_directory && rows[row_count - 1].depth == 0 &&
+          rows[row_count - 1].item_index == LEVEL_COUNT - 1);
     double longest_milliseconds = times.longest_milliseconds;
     press_key(Key::End, 0);
     for (uint32_t step = 0; step < row_count; step += 16) {
@@ -1007,11 +1213,107 @@ static void test_random_lists() {
     app_end();
 }
 
+// Lists of names that the order of the rows and the order of the list disagree about: capital
+// letters, names that begin with other names, bytes that stand in front of "/", a file where a
+// directory of its name is. The rows are those of the model, which compares whole paths name by
+// name, and a row is found again in the rows of a list that follows.
+static void test_random_orders() {
+    begin_made_changes("orders", 1200, 1400, 1.0f);
+    app.side_panel_cell_count = 44;
+    constexpr uint32_t PATH_LIMIT = 64;
+    static uint8_t paths[PATH_LIMIT][64];
+    static String sorted[PATH_LIMIT];
+    static const char *const NAMES[20] = {"a",          "A",          "ab",        "aB",         "Ab",
+                                          "b",          "B",          "library",   "Library",    "library-old",
+                                          "library.d",  "libraryX",   "library x", "prefix_one", "prefix_One",
+                                          "prefix_two", "Prefix_two", "prefix_",   "~z",         "z"};
+    uint32_t found_count = 0;
+    for (uint32_t round = 0; round < 400; round += 1) {
+        random_state = 0xD1B54A32D192ED03ull * (round + 1);
+        uint32_t path_count = 1 + random_below(round % 2 == 0 ? PATH_LIMIT : 10);
+        uint32_t first_name = random_below(20);
+        uint32_t name_count = 2 + random_below(18);
+        uint32_t count = 0;
+        for (uint32_t index = 0; index < path_count; index += 1) {
+            uint32_t depth = 1 + random_below(4);
+            uint64_t size = 0;
+            for (uint32_t level = 0; level < depth; level += 1) {
+                const char *name = NAMES[(first_name + random_below(name_count)) % 20];
+                if (level > 0) paths[count][size++] = '/';
+                memcpy(paths[count] + size, name, strlen(name));
+                size += strlen(name);
+            }
+            // An untracked directory that is listed as a whole.
+            if (random_below(8) == 0) paths[count][size++] = '/';
+            String path = {paths[count], size};
+            uint32_t position = 0;
+            while (position < count && string_compare(sorted[position], path) < 0) position += 1;
+            if (position < count && string_equals(sorted[position], path)) continue;
+            memmove(&sorted[position + 1], &sorted[position], (count - position) * sizeof(String));
+            sorted[position] = path;
+            count += 1;
+        }
+        for (uint32_t list_round = 0; list_round < 2; list_round += 1) {
+            uint64_t kind_state = 0x2545F4914F6CDD1Dull * (round + 1);
+            MadeList made;
+            made_list_begin(&made, PATH_LIMIT + 1, PATH_LIMIT * 64);
+            // The second list has one more directory, which stands in front of every row.
+            if (list_round == 1) made_list_add(&made, string_literal("!/"), GitChangeKind::Untracked, true);
+            String whole_directory = {};
+            for (uint32_t index = 0; index < count; index += 1) {
+                String path = sorted[index];
+                kind_state = kind_state * 6364136223846793005ull + 1442695040888963407ull;
+                if (whole_directory.size > 0 && string_starts_with(path, whole_directory)) continue;
+                bool is_whole_directory = path.data[path.size - 1] == '/';
+                bool is_above = false;
+                for (uint32_t other = index + 1; other < count && !is_above && !is_whole_directory; other += 1) {
+                    is_above = sorted[other].size > path.size && sorted[other].data[path.size] == '/' &&
+                               string_starts_with(sorted[other], path);
+                }
+                // A file that the base has where a directory is now, or none at all.
+                if (is_above && (kind_state >> 40 & 1) != 0) continue;
+                GitChangeKind kind = is_above             ? GitChangeKind::Removed
+                                     : is_whole_directory ? GitChangeKind::Untracked
+                                                          : KINDS[(kind_state >> 33) % 5];
+                made_list_add(&made, path, kind, is_whole_directory);
+                if (is_whole_directory) whole_directory = path;
+            }
+            made_list_install(&made);
+            model_read_made_list(&made);
+            bool is_equal = changes_equal_model();
+            CHECK(is_equal);
+            if (!is_equal) {
+                fprintf(stderr, "round %u: %u changed files\n", round, made.list->count);
+                for (uint32_t index = 0; index < made.list->count; index += 1) {
+                    fprintf(stderr, "  %.*s\n", (int)made.list->items[index].path.size, made.list->items[index].path.data);
+                }
+                app_end();
+                return;
+            }
+            if (changes_model_row_count == 0) break;
+            if (list_round == 1) {
+                // The row that was selected is found by its path, one row further down.
+                CHECK(changes_tree()->selected_row == found_count % (changes_model_row_count - 1) + 1);
+                found_count += 1;
+                break;
+            }
+            uint32_t row = found_count % changes_model_row_count;
+            press_key(Key::Home, 0);
+            for (uint32_t down = 0; down < row; down += 1) press_key(Key::Down, 0);
+            CHECK(changes_tree()->selected_row == row);
+        }
+    }
+    CHECK(found_count > 300);
+    app_end();
+}
+
 int main() {
     app_tests_begin();
     test_git_environment_set(files.user_directory);
     test_states();
+    test_list_dropped_while_deriving();
     test_random_lists();
+    test_random_orders();
     test_many_changed_files();
     test_list_replaced_every_frame();
     test_names();
@@ -1020,7 +1322,10 @@ int main() {
     test_deep_changed_files();
     test_row_limit();
     test_collapsed_set_full();
+    test_collapsed_set_packed();
     test_deep_changes();
+    test_order_of_rows();
+    test_names_in_the_worst_order();
     test_files_end(&files);
     return test_finish("app_side_panel_changes_limits");
 }

@@ -34,8 +34,72 @@ static inline bool model_change_is_below(uint32_t index, String directory) {
     return path.size > directory.size + 1 && path.data[directory.size] == '/' && string_starts_with(path, directory);
 }
 
+// One thing a directory of the model holds: a changed file, or a directory with the changed
+// files [first, end) below it.
+struct ChangesModelChild {
+    uint32_t first;
+    uint32_t end;
+    bool is_directory_row;
+};
+
+constexpr uint32_t CHANGES_MODEL_CHILD_LIMIT = (1u << 20) + SIDE_PANEL_DEPTH_LIMIT + 1;
+static ChangesModelChild changes_model_children[CHANGES_MODEL_CHILD_LIMIT];
+static ChangesModelChild changes_model_merged[CHANGES_MODEL_CHILD_LIMIT];
+static uint32_t changes_model_child_count;
+
+// Whether the path `a` stands before `b` in the order of the rows, from `offset` on, where both
+// begin a name: name by name, a directory before a file, then without regard to the case of
+// ASCII letters, then by bytes. An untracked directory that is listed as a whole is a directory.
+static inline bool changes_model_stands_before(String a, String b, uint64_t offset) {
+    for (;;) {
+        uint64_t a_end = offset;
+        uint64_t b_end = offset;
+        while (a_end < a.size && a.data[a_end] != '/') a_end += 1;
+        while (b_end < b.size && b.data[b_end] != '/') b_end += 1;
+        bool a_is_directory = a_end < a.size;
+        bool b_is_directory = b_end < b.size;
+        if (a_is_directory != b_is_directory) return a_is_directory;
+        String a_name = string_slice(a, offset, a_end);
+        String b_name = string_slice(b, offset, b_end);
+        if (!string_equals(a_name, b_name)) {
+            for (uint64_t index = 0; index < a_name.size && index < b_name.size; index += 1) {
+                uint8_t a_byte = ascii_to_lower(a_name.data[index]);
+                uint8_t b_byte = ascii_to_lower(b_name.data[index]);
+                if (a_byte != b_byte) return a_byte < b_byte;
+            }
+            if (a_name.size != b_name.size) return a_name.size < b_name.size;
+            return string_compare(a_name, b_name) < 0;
+        }
+        if (!a_is_directory) return false;
+        offset = a_end + 1;
+    }
+}
+
+// Sorts the things [first, first + count) of changes_model_children by the paths of their first
+// changed files.
+static inline void changes_model_sort(uint32_t first, uint32_t count, uint64_t name_offset) {
+    if (count < 2) return;
+    uint32_t left_count = count / 2;
+    changes_model_sort(first, left_count, name_offset);
+    changes_model_sort(first + left_count, count - left_count, name_offset);
+    uint32_t left = first;
+    uint32_t right = first + left_count;
+    for (uint32_t index = 0; index < count; index += 1) {
+        bool is_right_next =
+            left == first + left_count ||
+            (right < first + count &&
+             changes_model_stands_before(model_changes[changes_model_children[right].first].path,
+                                         model_changes[changes_model_children[left].first].path, name_offset));
+        changes_model_merged[index] = changes_model_children[is_right_next ? right : left];
+        left += is_right_next ? 0 : 1;
+        right += is_right_next ? 1 : 0;
+    }
+    memcpy((void *)(changes_model_children + first), changes_model_merged, count * sizeof(ChangesModelChild));
+}
+
 static inline void changes_model_walk(uint32_t first, uint32_t end, uint64_t name_offset, uint32_t parent_row,
                                       uint32_t depth) {
+    uint32_t first_child = changes_model_child_count;
     uint32_t index = first;
     while (index < end) {
         String path = model_changes[index].path;
@@ -44,13 +108,30 @@ static inline void changes_model_walk(uint32_t first, uint32_t end, uint64_t nam
         while (slash < part_size && path.data[slash] != '/') slash += 1;
         // A directory whose path is no path of a project, or that lies deeper than the panel goes,
         // is no row: what lies below it is listed with the rest of its path as its name.
-        if (slash == part_size || slash > PROJECT_FILE_PATH_SIZE_LIMIT || depth >= SIDE_PANEL_DEPTH_LIMIT) {
+        bool is_directory_row = slash < part_size && slash <= PROJECT_FILE_PATH_SIZE_LIMIT && depth < SIDE_PANEL_DEPTH_LIMIT;
+        uint32_t group_end = index + 1;
+        while (is_directory_row && group_end < end && model_change_is_below(group_end, string_slice(path, 0, slash))) {
+            group_end += 1;
+        }
+        ASSERT(changes_model_child_count < CHANGES_MODEL_CHILD_LIMIT);
+        changes_model_children[changes_model_child_count] = {index, group_end, is_directory_row};
+        changes_model_child_count += 1;
+        index = group_end;
+    }
+    changes_model_sort(first_child, changes_model_child_count - first_child, name_offset);
+    uint32_t end_child = changes_model_child_count;
+    for (uint32_t child_index = first_child; child_index < end_child; child_index += 1) {
+        ChangesModelChild child = changes_model_children[child_index];
+        index = child.first;
+        String path = model_changes[index].path;
+        uint64_t part_size = path.size - (model_changes[index].is_directory ? 1 : 0);
+        if (!child.is_directory_row) {
             changes_model_add_row({index, parent_row, depth, SidePanelRowKind::Item, false, false, name_offset, 0});
-            index += 1;
             continue;
         }
-        uint32_t group_end = index + 1;
-        while (group_end < end && model_change_is_below(group_end, string_slice(path, 0, slash))) group_end += 1;
+        uint64_t slash = name_offset;
+        while (slash < part_size && path.data[slash] != '/') slash += 1;
+        uint32_t group_end = child.end;
         uint64_t size = slash;
         for (;;) {
             uint64_t next = size + 1;
@@ -71,8 +152,8 @@ static inline void changes_model_walk(uint32_t first, uint32_t end, uint64_t nam
         uint32_t row = changes_model_add_row(
             {index, parent_row, depth, SidePanelRowKind::Item, true, !is_collapsed, name_offset, size});
         if (!is_collapsed) changes_model_walk(index, group_end, size + 1, row, depth + 1);
-        index = group_end;
     }
+    changes_model_child_count = first_child;
 }
 
 // A list that was cut at a limit says so in a last row; only a list a test makes is one.
