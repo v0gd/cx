@@ -37,7 +37,7 @@ static bool input_rectangle_is(const char *name, float cell) {
     const UiMetrics *metrics = &app.ui.metrics;
     Rectangle field = {};
     if (!item_rectangle(ui_id(string_from_c_string(name), 0), &field)) return false;
-    Rectangle told = strip()->text_input_rectangle;
+    Rectangle told = app.text_input_rectangle;
     float x = floorf(field.x + metrics->border + metrics->padding_x) + cell * metrics->cell_width;
     bool is_expected = told.x == x && told.y >= field.y && told.y + told.height <= field.y + field.height &&
                        told.height == metrics->cell_height && told.width == metrics->cell_width;
@@ -48,7 +48,8 @@ static bool input_rectangle_is(const char *name, float cell) {
 }
 
 static bool input_rectangle_is_of_editor() {
-    return strip()->text_input_rectangle.height == 0.0f && app.editing.text_input_rectangle.height > 0.0f;
+    return app.editing.main_caret_rectangle.height > 0.0f &&
+           rectangles_are_equal(app.text_input_rectangle, app.editing.main_caret_rectangle);
 }
 
 static void compose(const char *text) {
@@ -78,7 +79,7 @@ static void test_input_method() {
     begin_in_project("method.txt", string_from_c_string(SAMPLE_TEXT), 900, 400);
     uint64_t state_id = active_entry()->document.state_id;
     CHECK(input_rectangle_is_of_editor());
-    Rectangle editor_caret = app.editing.text_input_rectangle;
+    Rectangle editor_caret = app.editing.main_caret_rectangle;
 
     CHECK(run("key Option+Command+F\ntext ni\nwait") && count_text_is("1 of 4") && input_rectangle_is("find pattern", 2.0f));
     // The uncommitted text is neither the pattern nor in the document, and the place the input
@@ -124,8 +125,9 @@ static void test_input_method() {
           input_rectangle_is("find pattern", 2.0f));
     compose("\xE3\x81\xAB");
     CHECK(run("key Command+P\nwait") && app.quick_open.is_open && app.focus == Focus::QuickOpen);
-    CHECK(composition_sizes_are(0, 0, 0) && strip()->text_input_rectangle.height == 0.0f && strip()->is_open);
-    CHECK(app.quick_open.text_input_rectangle.height > 0.0f);
+    CHECK(composition_sizes_are(0, 0, 0) && strip()->is_open);
+    CHECK(app.ui.text_input_rectangle.height > 0.0f &&
+          rectangles_are_equal(app.text_input_rectangle, app.ui.text_input_rectangle));
     // Quick open gives the keys to the editor area when it closes; the strip stays open.
     CHECK(run("key Escape\nwait") && !app.quick_open.is_open && app.focus == Focus::EditorArea && strip()->is_open);
     CHECK(input_rectangle_is_of_editor() && string_equals(pattern_text(), string_literal("ni")));
@@ -151,7 +153,7 @@ static void test_input_method() {
     type_text(string_literal("2"));
     CHECK(run("key Return\nwait") && !strip()->is_line_popup_open && composition_sizes_are(0, 0, 0));
     CHECK(selection_is(9, 9) && input_rectangle_is_of_editor());
-    CHECK(!rectangles_are_equal(app.editing.text_input_rectangle, editor_caret));
+    CHECK(!rectangles_are_equal(app.editing.main_caret_rectangle, editor_caret));
 
     // Escape in the strip with a composition in progress. A composition that begins over the
     // selected pattern has removed it, as typing would.

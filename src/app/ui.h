@@ -128,6 +128,11 @@ struct Ui {
     // The shape the controls under the pointer ask for; Arrow at the start of each frame. The
     // application passes it to the platform when it changed.
     PointerShape pointer_shape;
+    // Where the text field that has the focus puts text in: the cell at its caret, in front of a
+    // composition, as ui_text_field drew it. Zero size at the start of each frame and while no
+    // focused text field is drawn. The application passes it to the platform, so that every text
+    // field has the candidates of an input method beside it.
+    Rectangle text_input_rectangle;
     // Set by the application before it draws the controls: the carets of focused text fields are
     // drawn only while it is true, which is how they blink in step with the caret of the editor.
     bool is_caret_visible;
@@ -260,6 +265,10 @@ struct UiTextField {
     // Uncommitted text of an input method, shown underlined at the caret; not part of `bytes`.
     uint8_t composition[UI_TEXT_FIELD_COMPOSITION_SIZE_LIMIT];
     uint32_t composition_size;
+    // The part of it the input method works on, underlined twice as thick; the caret stands behind
+    // that part.
+    uint32_t composition_selection_offset;
+    uint32_t composition_selection_size;
     // Incremented whenever `bytes` changes, so that the caller notices a new pattern or filter.
     uint64_t text_generation;
 };
@@ -274,8 +283,12 @@ void ui_text_field_select_all(UiTextField *field);
 void ui_text_field_insert_text(UiTextField *field, String text);
 // The uncommitted text of an input method, cleaned up and cut like inserted text; empty text ends
 // the composition. A composition that begins removes the selected text, as it does everywhere on
-// macOS.
+// macOS. The input method works at the end of the text.
 void ui_text_field_set_composition(UiTextField *field, String text);
+// The same for a TextComposition event, which also says what part of the text the input method
+// works on: that part is kept, clamped into the text, while cleaning up and cutting left the text
+// as it was, and is the end of the text otherwise.
+void ui_text_field_set_composition_of_event(UiTextField *field, const PlatformEvent *event);
 // Editing keys of a text field: Left, Right, Home, End (with Shift extending the selection, with
 // Option by word, with Command to the ends), Backspace and Delete (with Option by word, Backspace
 // with Command to the start, Delete with Command to the end), Command+A. Without Shift, Left and
@@ -285,7 +298,8 @@ void ui_text_field_set_composition(UiTextField *field, String text);
 bool ui_text_field_handle_key(UiTextField *field, Key key, uint8_t modifiers);
 
 // Draws the field (input background, border in the accent color and a caret while focused,
-// `placeholder` in dim text while it holds neither text nor a composition) and lets the pointer
+// `placeholder` in dim text while it holds neither text nor a composition; a composition
+// underlined at the caret, as the editor area shows one) and lets the pointer
 // place the caret and select: a press places it (with Shift it extends the selection), a double
 // press selects a word, a triple press everything, a drag after a single press extends. Returns
 // true when it was pressed, which is when the caller gives it the focus. Asks for the TextBeam

@@ -164,8 +164,7 @@ static void find_strip_take_pattern_from_selection(App *app, const FindTarget *t
                             find_strip_search_origin(strip, target, FindStripSearchKind::First));
 }
 
-// Ends the composition of every field that does not have the keyboard focus, and gives the input
-// method back to the caret of the editor area when none of the fields has it.
+// Ends the composition of every field that does not have the keyboard focus.
 static void find_strip_follow_focus(App *app) {
     FindStrip *strip = &app->find_strip;
     UiTextField *focused_field = app->focus == Focus::FindStrip && (strip->is_open || strip->is_line_popup_open)
@@ -178,25 +177,6 @@ static void find_strip_follow_focus(App *app) {
         ui_text_field_set_composition(fields[index], {});
         app->is_draw_needed = true;
     }
-    if (focused_field != nullptr || strip->text_input_rectangle.height == 0.0f) return;
-    strip->text_input_rectangle = {};
-    Rectangle editor_caret = app->editing.text_input_rectangle;
-    if (editor_caret.height > 0.0f) platform_set_text_input_rectangle(editor_caret);
-}
-
-// Tells the platform where the caret of `field`, which has the keyboard focus and was drawn in
-// `rectangle`, stands in front of a composition.
-static void find_strip_tell_caret(App *app, Rectangle rectangle, const UiTextField *field) {
-    const UiMetrics *metrics = &app->ui.metrics;
-    uint32_t caret_cell = text_cell_count(string_slice(ui_text_field_text(field), 0, field->caret_offset));
-    float text_x = floorf(rectangle.x + metrics->border + metrics->padding_x);
-    float x = text_x + (float)(caret_cell - minimum(caret_cell, field->first_cell)) * metrics->cell_width;
-    float right = rectangle.x + rectangle.width - metrics->border - metrics->padding_x;
-    // Told in every frame: the editor area may have told its own caret since.
-    app->find_strip.text_input_rectangle = {minimum(x, maximum(right, text_x)),
-                                            floorf(rectangle.y + (rectangle.height - metrics->cell_height) / 2.0f),
-                                            metrics->cell_width, metrics->cell_height};
-    platform_set_text_input_rectangle(app->find_strip.text_input_rectangle);
 }
 
 static void find_strip_close_line_popup(App *app, Focus focus) {
@@ -393,24 +373,6 @@ static bool find_strip_parse_line(String text, uint64_t *line, uint64_t *column)
     return find_strip_parse_number(text, line) && *line > 0 && *column > 0;
 }
 
-// The offset of `column` (from 1) in the line `line_range`.
-static uint64_t find_strip_column_offset(const Document *document, LineRange line_range, uint64_t column) {
-    uint64_t content_size = line_range.content_end_offset - line_range.start_offset;
-    // A cluster that starts within the first SEGMENT_SIZE_LIMIT bytes is read whole.
-    uint8_t bytes[SEGMENT_SIZE_LIMIT + CLUSTER_SIZE_LIMIT + 8];
-    uint64_t read_size = minimum<uint64_t>(content_size, sizeof(bytes));
-    document_read(document, line_range.start_offset, bytes, read_size);
-    uint64_t offset = 0;
-    uint64_t cluster_count = 0;
-    while (cluster_count + 1 < column && offset < content_size && offset < SEGMENT_SIZE_LIMIT) {
-        offset += cluster_next(bytes + offset, read_size - offset).size;
-        cluster_count += 1;
-    }
-    // Behind the clusters that are counted the column is a byte, as in the status line.
-    if (cluster_count + 1 < column && offset < content_size) offset = maximum(column - 1, offset);
-    return line_range.start_offset + minimum(offset, content_size);
-}
-
 static void find_strip_go_to_line(App *app) {
     FindStrip *strip = &app->find_strip;
     FindTarget target;
@@ -425,9 +387,7 @@ static void find_strip_go_to_line(App *app) {
         return;
     }
     view_follow_document(target.view, target.document);
-    line = minimum(line, document_line_count(target.document)) - 1;
-    uint64_t offset = find_strip_column_offset(target.document, document_line_range(target.document, line), column);
-    find_strip_put_caret(&target, offset);
+    find_strip_put_caret(&target, status_line_place_offset(target.document, line, column));
     target.tab->should_center_caret = true;
     find_strip_close_line_popup(app, Focus::EditorArea);
 }
@@ -453,7 +413,7 @@ bool find_strip_handle_key(App *app, const PlatformEvent *event) {
     UiTextField *field = find_strip_focused_field(strip);
     app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     if (event->kind == PlatformEventKind::TextComposition) {
-        ui_text_field_set_composition(field, event->text);
+        ui_text_field_set_composition_of_event(field, event);
         return true;
     }
     status_line_dismiss_problem(app);
@@ -610,12 +570,6 @@ void find_strip_draw(App *app, Rectangle rectangle) {
             find_strip_button(app, "find replace all", &x, y, string_literal("Replace all"), replace_options);
     }
     draw_list_pop_clip(ui->draw_list);
-    if (app->focus == Focus::FindStrip && !strip->is_line_popup_open) {
-        bool is_pattern = strip->focused_field == FindStripField::Pattern;
-        Rectangle field_rectangle = pattern_rectangle;
-        if (!is_pattern) field_rectangle.y += metrics->row_height + gap;
-        find_strip_tell_caret(app, field_rectangle, find_strip_focused_field(strip));
-    }
 
     // The controls act when all of them are drawn: an action may close the strip or change the document.
     if (was_pattern_pressed || was_replacement_pressed) {
@@ -658,7 +612,6 @@ void find_strip_draw_popup(App *app, Rectangle) {
     Rectangle field_rectangle = {x, y + metrics->row_height, width, metrics->row_height};
     ui_text_field(ui, ui_id(string_literal("go to line field"), 0), field_rectangle, &strip->line_field, is_focused,
                   string_literal("line or line:column"));
-    if (app->focus == Focus::FindStrip) find_strip_tell_caret(app, field_rectangle, &strip->line_field);
     uint8_t note_bytes[64];
     StringBuilder note = {note_bytes, 0, sizeof(note_bytes), false};
     if (strip->is_line_refused) {

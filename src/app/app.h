@@ -126,12 +126,17 @@ struct App {
     uint64_t progress_drawn_nanoseconds;   // when the progress of running jobs was drawn last
     uint64_t syntax_drawn_nanoseconds;     // when the editor area was drawn last for new syntax states
     bool is_syntax_unfinished;             // the syntax pass of the active tab's document was unfinished last frame
-    // The caret blinks from the last time it moved or text was typed: visible for
-    // APP_CARET_BLINK_NANOSECONDS, hidden for as long, and so on. Always visible in a headless run
-    // and when the settings turn blinking off.
+    // The caret blinks from the last key, text, composition or press, whichever part took it, and
+    // from when the window got the focus: visible for APP_CARET_BLINK_NANOSECONDS, hidden for as
+    // long, and so on, in the editor area and in every text field alike. Always visible in a
+    // headless run and when the settings turn blinking off.
     uint64_t caret_blink_start_nanoseconds;
     bool is_caret_visible;
     PointerShape pointer_shape;       // what the platform was told last
+    // What the platform was told last (platform_set_text_input_rectangle): the caret of the text
+    // field that has the focus, in front of a composition (Ui.text_input_rectangle), and without
+    // such a field the main caret of the editor area (Editing.main_caret_rectangle).
+    Rectangle text_input_rectangle;
     // What the platform was told last: "<file name> - <project name>" of the active tab, the name
     // of the active project without a tab, "cx" without a project.
     uint8_t window_title[PLATFORM_TITLE_SIZE_LIMIT];

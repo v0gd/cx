@@ -100,6 +100,24 @@ static void status_line_add_progress_item(App *app, const AppDocument *entry) {
     status_line_add_item(app, string_builder_string(&text), ThemeColor::Text);
 }
 
+uint64_t status_line_place_offset(const Document *document, uint64_t line, uint64_t column) {
+    line = minimum(maximum<uint64_t>(line, 1), document_line_count(document)) - 1;
+    LineRange line_range = document_line_range(document, line);
+    uint64_t content_size = line_range.content_end_offset - line_range.start_offset;
+    // A cluster that starts within the first SEGMENT_SIZE_LIMIT bytes is read whole.
+    uint8_t bytes[SEGMENT_SIZE_LIMIT + CLUSTER_SIZE_LIMIT];
+    uint64_t read_size = minimum<uint64_t>(content_size, sizeof(bytes));
+    document_read(document, line_range.start_offset, bytes, read_size);
+    uint64_t offset = 0;
+    uint64_t cluster_count = 0;
+    while (cluster_count + 1 < column && offset < content_size && offset < SEGMENT_SIZE_LIMIT) {
+        offset += cluster_next(bytes + offset, read_size - offset).size;
+        cluster_count += 1;
+    }
+    if (cluster_count + 1 < column && offset < content_size) offset = maximum(column - 1, offset);
+    return line_range.start_offset + minimum(offset, content_size);
+}
+
 static void status_line_add_caret_items(App *app, const Tab *tab, const AppDocument *entry) {
     const Document *document = &entry->document;
     const View *view = &tab->view;
@@ -156,7 +174,11 @@ static void status_line_add_document_items(App *app, const AppDocument *entry) {
     if (entry->encoding == FileEncoding::Utf8 && entry->has_byte_order_mark) encoding = string_literal("UTF-8 BOM");
     status_line_add_item(app, encoding, ThemeColor::TextDim);
     bool is_line_feed = entry->line_terminator == LineTerminator::LineFeed;
-    status_line_add_item(app, is_line_feed ? string_literal("LF") : string_literal("CRLF"), ThemeColor::TextDim);
+    String line_terminator = is_line_feed ? string_literal("LF") : string_literal("CRLF");
+    if (entry->content.text.has_mixed_line_terminators) {
+        line_terminator = is_line_feed ? string_literal("LF and CRLF") : string_literal("CRLF and LF");
+    }
+    status_line_add_item(app, line_terminator, ThemeColor::TextDim);
     if (entry->should_indent_with_spaces) {
         string_builder_append_uint64(&text, entry->indent_width);
         string_builder_append(&text, entry->indent_width == 1 ? string_literal(" space") : string_literal(" spaces"));

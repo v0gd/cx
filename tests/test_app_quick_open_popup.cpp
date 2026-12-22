@@ -894,17 +894,16 @@ static void test_text_input_rectangle() {
     app_run_until_idle(&app);
     CHECK(run("text some text\nwait"));
     const UiMetrics *metrics = &app.ui.metrics;
-    Rectangle editor_caret = app.editing.text_input_rectangle;
-    CHECK(editor_caret.height > 0.0f && popup()->text_input_rectangle.height == 0.0f);
+    Rectangle editor_caret = app.editing.main_caret_rectangle;
+    CHECK(editor_caret.height > 0.0f && rectangle_equals(app.text_input_rectangle, editor_caret));
     open_popup();
     Rectangle field = field_rectangle();
-    Rectangle told = popup()->text_input_rectangle;
+    Rectangle told = app.text_input_rectangle;
     float text_x = floorf(field.x + metrics->border + metrics->padding_x);
     CHECK(told.x == text_x && told.y >= field.y && told.y + told.height <= field.y + field.height);
-    CHECK(told.height == metrics->cell_height && rectangle_equals(app.editing.text_input_rectangle, editor_caret));
+    CHECK(told.height == metrics->cell_height && rectangle_equals(app.editing.main_caret_rectangle, editor_caret));
     type_text(string_literal("vie"));
-    CHECK(popup()->text_input_rectangle.x == text_x + 3.0f * metrics->cell_width &&
-          popup()->text_input_rectangle.y == told.y);
+    CHECK(app.text_input_rectangle.x == text_x + 3.0f * metrics->cell_width && app.text_input_rectangle.y == told.y);
     // A composition stands at the caret: the place is where it begins, and the pattern is not
     // searched for it.
     PlatformEvent composition = {};
@@ -913,10 +912,10 @@ static void test_text_input_rectangle() {
     app_run_frame(&app, &composition, 1);
     app_run_until_idle(&app);
     CHECK(popup()->field.composition_size == 6 && popup()->pattern_size == 3 && popup()->row_offset_count == 3);
-    CHECK(popup()->text_input_rectangle.x == text_x + 3.0f * metrics->cell_width);
+    CHECK(app.text_input_rectangle.x == text_x + 3.0f * metrics->cell_width);
     send_key(Key::Left, 0);
     app_run_until_idle(&app);
-    CHECK(popup()->text_input_rectangle.x == text_x + 2.0f * metrics->cell_width);
+    CHECK(app.text_input_rectangle.x == text_x + 2.0f * metrics->cell_width);
     // Committed, it is part of the pattern.
     send_text(string_literal("\xE6\x97\xA5"));
     app_run_until_idle(&app);
@@ -929,20 +928,21 @@ static void test_text_input_rectangle() {
     uint64_t state_id = document_state_id();
     send_key(Key::Escape, 0);
     app_run_until_idle(&app);
-    CHECK(!popup()->is_open && popup()->field.composition_size == 0 && popup()->text_input_rectangle.height == 0.0f);
+    CHECK(!popup()->is_open && popup()->field.composition_size == 0);
     CHECK(document_state_id() == state_id && app.editing.composition_size == 0);
-    CHECK(rectangle_equals(app.editing.text_input_rectangle, editor_caret));
+    CHECK(rectangle_equals(app.editing.main_caret_rectangle, editor_caret) &&
+          rectangle_equals(app.text_input_rectangle, editor_caret));
     // A field that is longer than its room scrolls: the place stays inside the field.
     open_popup();
     uint8_t long_text[400];
     memset(long_text, 'w', sizeof(long_text));
     type_text({long_text, sizeof(long_text)});
     field = field_rectangle();
-    told = popup()->text_input_rectangle;
+    told = app.text_input_rectangle;
     CHECK(told.x >= field.x && told.x <= field.x + field.width && told.x > field.x + field.width / 2.0f);
     send_key(Key::Home, 0);
     app_run_until_idle(&app);
-    CHECK(popup()->text_input_rectangle.x == text_x);
+    CHECK(app.text_input_rectangle.x == text_x);
     send_key(Key::Escape, 0);
     app_run_until_idle(&app);
     app_end();
@@ -1145,18 +1145,23 @@ static void test_open_at_place() {
     CHECK(view->scroll.top_offset <= view->selections.items[0].caret_offset && app.editing.is_main_caret_shown);
     CHECK(view->selections.items[0].caret_offset == 42);
 
-    // A column counts clusters within the first segment of the line; behind that it is the end of
-    // what was counted, on a cluster boundary.
+    // A column counts clusters within the first segment of the line; behind that the number is a
+    // byte, as the status line shows it there, and one behind the end of the line is that end.
     open_popup();
     type_text(string_literal("long:1:101"));
     send_key(Key::Return, 0);
     app_run_until_idle(&app);
     CHECK(active_file_is("long.txt") && caret_is_at(200));
     open_popup();
+    type_text(string_literal(":1:10001"));
+    send_key(Key::Return, 0);
+    app_run_until_idle(&app);
+    CHECK(caret_is_at(10000) && status_has_item("line 1, byte 10001"));
+    open_popup();
     type_text(string_literal(":1:99999"));
     send_key(Key::Return, 0);
     app_run_until_idle(&app);
-    CHECK(caret_is_at(SEGMENT_SIZE_LIMIT));
+    CHECK(caret_is_at(long_size));
     open_popup();
     type_text(string_literal(":2:3"));
     send_key(Key::Return, 0);

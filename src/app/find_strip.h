@@ -141,14 +141,11 @@ enum struct Focus : uint8_t;
 //
 // Go to line (Command::GoToLine) is a popup with one text field that takes "line" or
 // "line:column", both counted from 1. Return puts the caret there and scrolls it to the middle
-// of the viewport; Escape or a press outside the popup closes it. A line behind the last one is
-// the last one. The column counts clusters, as the status line does; where the column lies
-// further into the line than SEGMENT_SIZE_LIMIT bytes it counts bytes instead, which is what the
-// status line shows there ("line 1, byte 1048577"), and a column behind the end of the line is the
-// end of the line. Text that is not one or two decimal numbers above 0, with spaces around them
-// or not, is refused: the popup stays open and says so. A number of any size is a number: one
-// that is too large for 64 bits is behind every line and every column. O(SEGMENT_SIZE_LIMIT) for
-// every input.
+// of the viewport; Escape or a press outside the popup closes it. The two numbers are what the
+// status line shows for a caret, also where it shows a byte (status_line_place_offset). Text that
+// is not one or two decimal numbers above 0, with spaces around them or not, is refused: the
+// popup stays open and says so. A number of any size is a number: one that is too large for 64
+// bits is behind every line and every column. O(SEGMENT_SIZE_LIMIT) for every input.
 //
 // State: FindStrip, one for the application (App.find_strip). Only this part writes it. Of the
 // core's state it writes App.focus (Focus::FindStrip and back), the view and the document of the
@@ -157,11 +154,8 @@ enum struct Focus : uint8_t;
 // (see the frame in app/app.h), and AppDocument.should_reload_after_save when a replacement is
 // refused because the document is at its piece limit or its added store has no room, which the
 // message then says: the next save is followed by a reload, as after a refused edit in the editor.
-// While one of its three fields has the keyboard focus it tells the platform in every drawn frame
-// where the caret of that field is (platform_set_text_input_rectangle), and when the focus has left
-// them, where the editor area last said its caret is (Editing.text_input_rectangle, which it only
-// reads). A composition of the input method in a field ends when the field loses the focus, in
-// whatever way: its text is not inserted.
+// A composition of the input method in one of its three fields ends when the field loses the
+// focus, in whatever way: its text is not inserted.
 
 constexpr uint64_t FIND_STRIP_RANGE_SIZE = 64 * 1024;
 constexpr uint64_t FIND_STRIP_BUDGET_NANOSECONDS = 1000000;
@@ -230,9 +224,6 @@ struct FindStrip {
     bool is_line_refused;    // the text of the line field was refused: the popup says so
     UiTextField line_field;
     Focus line_focus_before; // who gets the keys back when the popup closes
-    // Where the caret of the field with the keyboard focus is, as the platform was told; all zero
-    // while no field of this part has the focus.
-    Rectangle text_input_rectangle;
 
     // What the searches below were made for. When one of these differs from the active tab, its
     // document or the pattern, everything derived is dropped.

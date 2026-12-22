@@ -76,10 +76,6 @@ static void quick_open_close(App *app) {
     if (quick_open->has_job) job_request_cancel(app, quick_open->job_index);
     if (quick_open->field.composition_size > 0) platform_end_text_composition();
     ui_text_field_set_composition(&quick_open->field, {});
-    // The input method is back at the caret of the editor area, which tells only what changes.
-    Rectangle editor_caret = app->editing.text_input_rectangle;
-    if (editor_caret.height > 0.0f) platform_set_text_input_rectangle(editor_caret);
-    quick_open->text_input_rectangle = {};
     if (app->focus == Focus::QuickOpen) app->focus = Focus::EditorArea;
     app->is_draw_needed = true;
 }
@@ -215,21 +211,14 @@ static void quick_open_update_target(App *app) {
     if (!entry->is_loaded || app->editing.unfinished_tab_index == quick_open->target_tab_index) return;
     quick_open->has_target = false;
     const Document *document = &entry->document;
-    uint64_t line = minimum(maximum<uint64_t>(quick_open->target_line, 1), document_line_count(document)) - 1;
-    LineRange range = document_line_range(document, line);
-    uint64_t offset = range.start_offset;
-    if (quick_open->target_column > 1) {
-        uint8_t bytes[SEGMENT_SIZE_LIMIT];
-        uint64_t size = minimum<uint64_t>(range.content_end_offset - range.start_offset, SEGMENT_SIZE_LIMIT);
-        document_read(document, range.start_offset, bytes, size);
-        uint64_t offset_in_line = 0;
-        for (uint64_t cluster_count = 1; cluster_count < quick_open->target_column && offset_in_line < size;
-             cluster_count += 1) {
-            offset_in_line += cluster_next(bytes + offset_in_line, size - offset_in_line).size;
-        }
-        offset += offset_in_line;
-    }
+    uint64_t offset = status_line_place_offset(document, quick_open->target_line, quick_open->target_column);
     view_select_range(&tab->view, document, offset, offset);
+    // A byte inside a cluster has selected the cluster: the caret goes in front of it.
+    Selection selection = tab->view.selections.items[tab->view.main_selection_index];
+    if (selection.anchor_offset != selection.caret_offset) {
+        offset = minimum(selection.anchor_offset, selection.caret_offset);
+        view_select_range(&tab->view, document, offset, offset);
+    }
     tab->should_scroll_to_caret = true;
     app->is_draw_needed = true;
 }
@@ -343,14 +332,12 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
         quick_open_close(app);
         return true;
     }
-    // The caret of the field does not blink away under the typing.
-    app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     if (event->kind == PlatformEventKind::TextInput) {
         ui_text_field_insert_text(&quick_open->field, event->text);
         return true;
     }
     if (event->kind == PlatformEventKind::TextComposition) {
-        ui_text_field_set_composition(&quick_open->field, event->text);
+        ui_text_field_set_composition_of_event(&quick_open->field, event);
         return true;
     }
     if (event->kind != PlatformEventKind::KeyPress) return false;
@@ -415,7 +402,6 @@ bool quick_open_handle_command(App *app, Command command) {
     quick_open->should_show_selected_row = false;
     quick_open_list_tabs(app);
     app->focus = Focus::QuickOpen;
-    app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     app->is_draw_needed = true;
     return true;
 }
@@ -689,17 +675,6 @@ static void quick_open_append_note(const QuickOpen *quick_open, StringBuilder *t
     }
 }
 
-// Where the caret of the field stands in front of a composition, as ui_text_field has drawn it.
-static Rectangle field_caret_rectangle(const Ui *ui, Rectangle rectangle, const UiTextField *field) {
-    const UiMetrics *metrics = &ui->metrics;
-    uint32_t caret_cell = text_cell_count(string_slice(ui_text_field_text(field), 0, field->caret_offset));
-    float text_x = floorf(rectangle.x + metrics->border + metrics->padding_x);
-    float x = text_x + (float)(caret_cell - minimum(caret_cell, field->first_cell)) * metrics->cell_width;
-    float right = rectangle.x + rectangle.width - metrics->border - metrics->padding_x;
-    return {minimum(x, maximum(right, text_x)), floorf(rectangle.y + (rectangle.height - metrics->cell_height) / 2.0f),
-            metrics->cell_width, metrics->cell_height};
-}
-
 void quick_open_draw(App *app, Rectangle rectangle) {
     QuickOpen *quick_open = &app->quick_open;
     if (!quick_open->is_open) return;
@@ -745,11 +720,6 @@ void quick_open_draw(App *app, Rectangle rectangle) {
                        metrics->row_height};
     ui_text_field(ui, ui_id(string_literal("quick open field"), 0), field, &quick_open->field,
                   app->focus == Focus::QuickOpen, string_literal("open a file by a part of its path"));
-    if (app->focus == Focus::QuickOpen) {
-        // Told in every frame: the editor area below may have told its own caret since.
-        quick_open->text_input_rectangle = field_caret_rectangle(ui, field, &quick_open->field);
-        platform_set_text_input_rectangle(quick_open->text_input_rectangle);
-    }
     if (note_cell_count > 0 && note_cell_count < reserved_cell_count) {
         ui_text(ui, field.x + field.width + metrics->cell_width, field_y + metrics->padding_y,
                 string_builder_string(&note_text), ThemeColor::TextDim, FontStyle::Regular, note_cell_count);

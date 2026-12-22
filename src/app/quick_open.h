@@ -41,10 +41,9 @@ struct Job;
 // are the clipboard of the field. Every other key is the field's or does nothing: what lies below
 // a popup reacts to no key until the popup is dismissed, as it reacts to no press (ui_popup_begin).
 //
-// A text that ends in ":<line>" or ":<line>:<column>" opens the file at that place: the line
-// counts from 1 and a larger one is the last line; the column counts clusters from 1 as the status
-// line does, within the first SEGMENT_SIZE_LIMIT bytes of the line, and a larger one is the end of
-// the line; 0 counts as 1. The colon, the numbers and a suffix that is still being typed ("name:",
+// A text that ends in ":<line>" or ":<line>:<column>" opens the file at that place: the two
+// numbers are what the status line shows for a caret, also where it shows a byte
+// (status_line_place_offset). The colon, the numbers and a suffix that is still being typed ("name:",
 // "name:12:") are not part of the pattern; of more than two numbers the last two are the place
 // ("a:1:2:3" is the pattern "a:1"), and what else holds a colon is pattern ("a:b", ":x"). With an
 // empty pattern and a line the rows begin with the active tab, so that ":12" goes to line 12 of
@@ -102,12 +101,9 @@ struct Job;
 //
 // State: QuickOpen, one for the application (App.quick_open). Only this part writes it. Of the
 // core's state it writes App.focus (Focus::QuickOpen while the popup is open, Focus::EditorArea
-// when it closes, wherever the focus was before), App.caret_blink_start_nanoseconds with every
-// key it takes, and the selection and the scroll request of a tab it opened at a place (Tab.view,
-// Tab.should_scroll_to_caret). While it has the focus it tells the platform where the caret of
-// the field is (platform_set_text_input_rectangle), and when it closes, where the editor area
-// last said its caret is (Editing.text_input_rectangle, which it only reads); a composition of
-// the input method that is in progress then is ended. The popup closes by itself when another part
+// when it closes, wherever the focus was before), and the selection and the scroll request of a
+// tab it opened at a place (Tab.view, Tab.should_scroll_to_caret). A composition of the input
+// method that is in progress when it closes is ended. The popup closes by itself when another part
 // takes the focus, and when the project it was opened for is not the active one any more.
 
 // A longer pattern is not searched: the popup says so and shows no rows.
@@ -260,9 +256,6 @@ struct QuickOpen {
     bool should_show_selected_row;  // the selected row moved: the next frame scrolls it into view
     uint32_t visible_row_count;     // whole rows the popup had room for when it was drawn last
     QuickOpenNote note;             // as it was drawn last
-    // Where the platform was told that text is put in: the caret of the field as it was drawn
-    // last. All zero while the popup is closed.
-    Rectangle text_input_rectangle;
 
     // When each tab was shown last: a tab is shown while it is the active tab of the active
     // project. A tab that was never seen counts as 0, the oldest.

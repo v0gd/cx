@@ -5,6 +5,7 @@
 #include "base/base.h"
 #include "base/string.h"
 #include "render/draw.h"
+#include "text/document.h"
 
 struct App;
 
@@ -12,13 +13,20 @@ struct App;
 // or error color. Right, each item separated from the next by a border, for the active tab:
 //   - what project_git adds (project_git_add_status_items), also when there is no tab;
 //   - the progress of the job the user waits for: "loading 43%", "saving 80%";
-//   - line and column of the main caret, "line 12, column 5". The column counts the clusters in front
-//     of the caret; where the caret is more than SEGMENT_SIZE_LIMIT bytes into its line it counts
-//     bytes instead, "line 1, byte 1048577", so that a huge line costs nothing;
+//   - line and column of the main caret, "line 12, column 5", both counted from 1. The column is
+//     one more than the number of clusters in front of the caret in its line, whatever cells they
+//     occupy: a tab character, a wide cluster and an escape are one column each. Where the caret is
+//     more than SEGMENT_SIZE_LIMIT bytes into its line the bytes are counted instead, "line 1,
+//     byte 1048577", so that a huge line costs nothing. This is the one meaning of line and column
+//     in the application: what takes a place from the user takes these numbers
+//     (status_line_place_offset);
 //   - the number of selections when there is more than one, "3 selections";
 //   - the selected bytes when anything is selected, "120 bytes selected";
 //   - the encoding ("UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE"), the line terminator ("LF",
-//     "CRLF"), the indentation ("4 spaces", "tab characters") and the language.
+//     "CRLF"), the indentation ("4 spaces", "tab characters") and the language. The line
+//     terminator is the one that Return inserts and pasted text is given; a file that had both
+//     when it was loaded shows both, that one first ("CRLF and LF"), and its lines keep the
+//     line terminators they have.
 // The message comes first: it gets the room it needs, up to STATUS_MESSAGE_WIDTH_SHARE of the row.
 // Items that do not fit into the rest are left out, from the left.
 //
@@ -85,6 +93,16 @@ void status_line_add_button_item(App *app, String text, ThemeColor color, Comman
 // Continues the item added last with text in another color: the two are one item with one border,
 // kept or left out together. Does nothing when no item was added in this frame.
 void status_line_continue_item(App *app, String text, ThemeColor color);
+
+// The offset in `document` that the status line names with these two numbers, for the parts that
+// take a place from the user: go to line and quick open. `line` and `column` count from 1, and 0
+// counts as 1; a line behind the last one is the last one. The column counts the clusters that
+// start within the first SEGMENT_SIZE_LIMIT bytes of the line and is a byte behind them, so that
+// "line 12, column 5" and "line 1, byte 1048577" both lead back to where the caret was. A column
+// behind the end of the line is the end of the line, in front of its line terminator. A byte may
+// lie inside a cluster; view_select_range moves it outward.
+// O(SEGMENT_SIZE_LIMIT), plus what document_line_range costs.
+uint64_t status_line_place_offset(const Document *document, uint64_t line, uint64_t column);
 
 // Draws the status line into `rectangle`. O(cells of the row + selections of the active view),
 // plus at most SEGMENT_SIZE_LIMIT bytes of the caret's line for the column.

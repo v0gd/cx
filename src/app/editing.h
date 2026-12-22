@@ -39,7 +39,10 @@ struct Editing {
     uint32_t composition_selection_offset;
     uint32_t composition_selection_size;
     Arena clipboard_arena;
-    Rectangle text_input_rectangle;      // what the platform was told last
+    // Where the main caret of the active tab was drawn last, in front of a composition: what the
+    // input method is told while no text field has the focus (App.text_input_rectangle). It stays
+    // while the caret is outside the viewport.
+    Rectangle main_caret_rectangle;
     // When editing_draw drew an editor area last (app_time_nanoseconds); 0 before the first time.
     // The time since then is what a drag held outside the viewport scrolls by (app/editor_area.h).
     uint64_t editor_area_drawn_nanoseconds;

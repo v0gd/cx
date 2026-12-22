@@ -273,7 +273,7 @@ bool project_git_picker_handle_key(App *app, const PlatformEvent *event) {
         return true;
     }
     if (event->kind == PlatformEventKind::TextComposition) {
-        ui_text_field_set_composition(&picker->field, event->text);
+        ui_text_field_set_composition_of_event(&picker->field, event);
         return true;
     }
     if (event->kind != PlatformEventKind::KeyPress) return false;

@@ -338,10 +338,5 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
     if (result.needs_another_frame) app->is_draw_needed = true;
     Rectangle caret = result.main_caret_rectangle;
     app->editing.is_main_caret_shown = caret.height > 0.0f;
-    Rectangle *told = &app->editing.text_input_rectangle;
-    bool is_same = caret.x == told->x && caret.y == told->y && caret.width == told->width && caret.height == told->height;
-    if (!is_same && caret.height > 0.0f) {
-        *told = caret;
-        platform_set_text_input_rectangle(caret);
-    }
+    if (caret.height > 0.0f) app->editing.main_caret_rectangle = caret;
 }

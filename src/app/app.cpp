@@ -397,6 +397,7 @@ static void app_handle_window_event(App *app, const PlatformEvent *event) {
 // takes is a command of the key table or text for the editor area.
 static void app_handle_key(App *app, const PlatformEvent *event) {
     app->is_draw_needed = true;
+    app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     if (question_handle_key(app, event)) return;
     if (quick_open_handle_key(app, event)) return;
     if (project_git_handle_key(app, event)) return;
@@ -438,6 +439,7 @@ static bool app_handle_input_event(App *app, const PlatformEvent *event) {
     default:
         if (!ui_handle_event(&app->ui, event)) return false;
         app->has_frame_pointer_events = true;
+        if (event->kind == PlatformEventKind::PointerPress) app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
         if (event->kind == PlatformEventKind::PointerPress || event->kind == PlatformEventKind::PointerRelease ||
             event->kind == PlatformEventKind::Scroll ||
             (event->kind == PlatformEventKind::PointerMove && app->ui.pressed_item_id != 0)) {
@@ -498,6 +500,15 @@ static void app_draw(App *app) {
     if (app->ui.pointer_shape != app->pointer_shape) {
         app->pointer_shape = app->ui.pointer_shape;
         platform_set_pointer_shape(app->pointer_shape);
+    }
+    Rectangle text_input = app->ui.text_input_rectangle;
+    if (text_input.height <= 0.0f) text_input = app->editing.main_caret_rectangle;
+    Rectangle told = app->text_input_rectangle;
+    bool is_told = text_input.x == told.x && text_input.y == told.y && text_input.width == told.width &&
+                   text_input.height == told.height;
+    if (!is_told && text_input.height > 0.0f) {
+        app->text_input_rectangle = text_input;
+        platform_set_text_input_rectangle(text_input);
     }
     app->needs_another_frame = glyph_atlas_needs_another_frame(&app->atlas) || app->ui.needs_another_frame;
 }

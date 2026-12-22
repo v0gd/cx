@@ -78,6 +78,7 @@ void ui_begin_frame(Ui *ui, DrawList *draw_list, GlyphAtlas *atlas, const Theme 
     ui->pointer_event_count = 0;
     ui->scroll_target_count = 0;
     ui->pointer_shape = PointerShape::Arrow;
+    ui->text_input_rectangle = {};
     ui->needs_another_frame = false;
 }
 
@@ -629,10 +630,21 @@ void ui_text_field_set_composition(UiTextField *field, String text) {
     uint32_t size = text_clean_and_cut(text, UI_TEXT_FIELD_COMPOSITION_SIZE_LIMIT, bytes);
     memcpy(field->composition, bytes, size);
     field->composition_size = size;
+    field->composition_selection_offset = size;
+    field->composition_selection_size = 0;
     if (size > 0 && field->anchor_offset != field->caret_offset) {
         text_field_replace(field, minimum(field->anchor_offset, field->caret_offset),
                            maximum(field->anchor_offset, field->caret_offset), nullptr, 0);
     }
+}
+
+void ui_text_field_set_composition_of_event(UiTextField *field, const PlatformEvent *event) {
+    ui_text_field_set_composition(field, event->text);
+    uint32_t size = field->composition_size;
+    if (size != event->text.size || memcmp(field->composition, event->text.data, size) != 0) return;
+    field->composition_selection_offset = minimum(event->composition_selection_offset, size);
+    field->composition_selection_size =
+        minimum(event->composition_selection_size, size - field->composition_selection_offset);
 }
 
 static uint32_t text_field_cluster_end(const UiTextField *field, uint32_t offset) {
@@ -867,7 +879,13 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
     String composition = {field->composition, field->composition_size};
     uint32_t composition_cell_count = text_cell_count(composition);
     uint32_t caret_text_cell = text_field_cells_before(field, field->caret_offset);
-    uint32_t caret_cell = caret_text_cell + composition_cell_count;
+    uint32_t composition_end_cell = caret_text_cell + composition_cell_count;
+    // The part of a composition that the input method works on, and the caret behind it.
+    uint32_t worked_start_offset = minimum(field->composition_selection_offset, field->composition_size);
+    uint32_t worked_end_offset = minimum(worked_start_offset + field->composition_selection_size, field->composition_size);
+    uint32_t worked_start_cell = caret_text_cell + text_cell_count(string_slice(composition, 0, worked_start_offset));
+    uint32_t worked_end_cell = caret_text_cell + text_cell_count(string_slice(composition, 0, worked_end_offset));
+    uint32_t caret_cell = composition.size > 0 ? minimum(worked_end_cell, composition_end_cell) : caret_text_cell;
     uint32_t total_cell_count = text_cell_count(text) + composition_cell_count;
     uint32_t first_cell =
         minimum(field->first_cell, total_cell_count > visible_cell_count ? total_cell_count - visible_cell_count : 0);
@@ -880,7 +898,7 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
     if (field->anchor_offset != field->caret_offset) {
         uint32_t anchor_cell = text_field_cells_before(field, field->anchor_offset) +
                                (field->anchor_offset > field->caret_offset ? composition_cell_count : 0);
-        uint32_t selected_caret_cell = field->anchor_offset > field->caret_offset ? caret_text_cell : caret_cell;
+        uint32_t selected_caret_cell = field->anchor_offset > field->caret_offset ? caret_text_cell : composition_end_cell;
         text_field_draw_cells(ui, minimum(anchor_cell, selected_caret_cell), maximum(anchor_cell, selected_caret_cell),
                               first_cell, visible_cell_count, text_x, text_y, metrics.cell_height,
                               is_focused ? ThemeColor::SelectionBackground : ThemeColor::SelectionBackgroundUnfocused);
@@ -897,10 +915,18 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
         }
         text_field_draw_run(ui, composition, caret_text_cell, first_cell, visible_cell_count, text_x, text_y,
                             ThemeColor::Text);
-        text_field_draw_run(ui, {field->bytes + field->caret_offset, field->size - field->caret_offset}, caret_cell,
-                            first_cell, visible_cell_count, text_x, text_y, ThemeColor::Text);
-        text_field_draw_cells(ui, caret_text_cell, caret_cell, first_cell, visible_cell_count, text_x,
-                              text_y + ui->atlas->underline_offset, ui->atlas->stroke_thickness, ThemeColor::Text);
+        text_field_draw_run(ui, {field->bytes + field->caret_offset, field->size - field->caret_offset},
+                            composition_end_cell, first_cell, visible_cell_count, text_x, text_y, ThemeColor::Text);
+        float thickness = maximum(ui->atlas->stroke_thickness, 1.0f);
+        text_field_draw_cells(ui, caret_text_cell, composition_end_cell, first_cell, visible_cell_count, text_x,
+                              text_y + ui->atlas->underline_offset, thickness, ThemeColor::Text);
+        text_field_draw_cells(ui, worked_start_cell, worked_end_cell, first_cell, visible_cell_count, text_x,
+                              text_y + ui->atlas->underline_offset, 2.0f * thickness, ThemeColor::Text);
+    }
+    if (is_focused) {
+        uint32_t input_cell = minimum(caret_text_cell - minimum(caret_text_cell, first_cell), visible_cell_count);
+        ui->text_input_rectangle = {text_x + (float)input_cell * metrics.cell_width, text_y, metrics.cell_width,
+                                    metrics.cell_height};
     }
     if (is_focused && ui->is_caret_visible) {
         draw_list_add_rectangle(
