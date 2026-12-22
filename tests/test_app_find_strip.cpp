@@ -297,7 +297,9 @@ static void test_replace_all_joined() {
 // Runs frames until the job of a replace all was taken and the first of its edits are in.
 static void run_frames_until_applying() {
     uint32_t frame_count = 0;
-    while (strip()->replace_state == FindStripReplaceState::Searching && frame_count < 100000) {
+    while ((strip()->replace_state == FindStripReplaceState::Searching ||
+            (strip()->replace_state == FindStripReplaceState::Applying && strip()->replace_applied_edit_count == 0)) &&
+           frame_count < 100000) {
         CHECK(platform_wait_events(nullptr, 0, 0.001) == 0);
         app_run_frame(&app, nullptr, 0);
         frame_count += 1;
@@ -425,6 +427,8 @@ static void test_go_to_line() {
     CHECK(run("key Control+G\ntext 7:900\nkey Return\nwait") && caret_is(6, 10));
     CHECK(run("key Control+G\ntext 1\nkey Return\nwait") && caret_is(0, 0) && active_view()->scroll.top_offset == 0);
     CHECK(run("key Control+G\ntext 123456789012\nkey Return\nwait") && caret_is(LINE_COUNT - 1, 0));
+    CHECK(run("key Control+G\ntext 1\nkey Return\nwait") && caret_is(0, 0));
+    CHECK(run("key Control+G\ntext 99999999999999999999999\nkey Return\nwait") && caret_is(LINE_COUNT - 1, 0));
     // In the long line: clusters as far as the status line counts them, bytes behind that.
     CHECK(run("key Control+G\ntext 999:4001\nkey Return\nwait") && caret_is(LINE_COUNT - 2, 8000) &&
           status_has_item("line 999, column 4001"));
@@ -437,7 +441,7 @@ static void test_go_to_line() {
           caret_is(LINE_COUNT - 2, 2 * (SEGMENT_SIZE_LIMIT + 100)));
 
     // What is not a line is refused in the popup, which stays open until Escape.
-    const char *refused[] = {"0", "x", "12:", ":3", "1:0", "1:2:3", "-4", "1.5", "99999999999999999999999"};
+    const char *refused[] = {"0", "x", "12:", ":3", "1:0", "1:2:3", "-4", "1.5"};
     CHECK(run("key Control+G\nkey Return\nwait") && line_note_is(true));
     for (const char *line : refused) {
         set_field_text(string_from_c_string(line));

@@ -3,6 +3,7 @@
 #include "app/command.h"
 #include "app/find_replace.h"
 #include "app/job_kind.h"
+#include "app/status_line.h"
 #include "app/ui.h"
 #include "base/base.h"
 #include "base/memory.h"
@@ -27,12 +28,16 @@ enum struct Focus : uint8_t;
 // match is selected, or one that overlaps a counted one), "no matches", "more than 9999",
 // "searching" and, while a replace all works, "replacing 43%"; it is empty without a pattern and
 // while no tab with a loaded document is active, in which case the strip stays open and its
-// buttons say in the status line that there is no document.
+// buttons say in the status line that there is no document. In a strip that is too narrow for all
+// of this the count gives up its cells first, then the two fields shrink to 8 cells, and what
+// still does not fit is cut off at the right; the keys do everything the cut controls did.
 //
 // Keys while a field of the strip has the keyboard focus (Focus::FindStrip): Return and
 // Shift+Return go to the next and the previous match, Command+Return replaces the selected match,
 // Option+Command+Return replaces all, a Tab key and Shift with it move between the two fields,
-// Command+X, C and V cut, copy and paste in the field, Escape closes the strip and gives the
+// Command+X, C and V cut, copy and paste in the field (a field holds one line, so the line
+// terminators and tab characters of a pasted text become spaces, and a message says so, since
+// the pattern then is not the text that was copied), Escape closes the strip and gives the
 // focus back to the editor area (while a replace all searches, Escape cancels that instead).
 // The other keys edit the field (ui_text_field_handle_key); a key with Command or Control that
 // the field does not take is left to the key table.
@@ -51,7 +56,9 @@ enum struct Focus : uint8_t;
 // also where that divides a cluster or the two bytes of a line terminator: replacing "e" in
 // "e" + U+0301 leaves the accent on the replacement, as every byte-wise search and replace does.
 //   - A changed pattern or option selects the first match that starts at or behind the start of
-//     the main selection, and when there is none behind it, the first of the document.
+//     the main selection, and when there is none behind it, the first of the document. Text typed
+//     or pasted over the pattern and a pattern taken from the selection count as changed, also
+//     when the text is the same: a selection that is a match becomes the selected match.
 //   - Next: the first match that starts at or behind the end of the selected match, or, when the
 //     main selection is not a match this part selected, at or behind its end. Previous: the last
 //     match that ends at or in front of the start of the selected match or of the main selection.
@@ -73,37 +80,64 @@ enum struct Focus : uint8_t;
 // count stops at FIND_STRIP_COUNT_LIMIT matches, and each of its matches costs one more call of
 // the search, which prepares the pattern (4 microseconds for the longest a field holds). While
 // a search runs the window is drawn every FIND_STRIP_PROGRESS_INTERVAL_NANOSECONDS, so the other
-// frames cost little more than the budget. Measured on an M3 Max
-// (tests/test_app_find_strip_limits.cpp): a frame passes 15 MB of ordinary text, and 0.25 MB of
-// the slowest text a document in few pieces can have (a whole word that is a candidate at every
-// offset); a key press in the pattern field of a document of 1 GB whose only match is at its end
-// shows the match after 60 ms and 60 frames, and after 5 s for that slowest text; the longest
-// update took 1.7 ms. Drawing the strip costs O(its cells), handling a key
+// frames cost little more than the budget. While nothing is searched, counted or replaced the
+// strip asks for no frame, open or closed. Measured on an M3 Max
+// (tests/test_app_find_strip_limits.cpp with CX_MEASURE_FULL=1): a frame passes 16 MB of ordinary
+// text forward and 8 MB backward, and 0.25 MB of the slowest text a document in few pieces can
+// have (a whole word that is a candidate at every offset); a key press in the pattern field of a
+// document of 1 GB whose only match is at its end shows the match after 60 ms and 60 frames,
+// Previous from the start of that document after 120 ms, a pattern without a match says so
+// after 60 to 330 ms, and that slowest text takes 5 s; the longest update took 1.3 ms of
+// processor time. Drawing the strip costs O(its cells), handling a key
 // O(UI_TEXT_FIELD_SIZE_LIMIT).
 //
 // Replace all is a job on a snapshot of the document (app/find_replace.h), so that ten million
-// matches do not become ten million pieces; making the snapshot costs the main loop thread
-// O(pieces of the document). While the job searches, the document stays editable, Escape in the
+// matches do not become ten million pieces: whatever the number of matches and wherever they
+// lie, it has at most FIND_REPLACE_EDIT_CAPACITY edits (FIND_REPLACE_EDIT_LIMIT and those that
+// the size of an edit's text adds), which leave at most two pieces each, or it is refused as a
+// whole because their text would be larger than FIND_REPLACE_TEXT_SIZE_LIMIT. Making the snapshot
+// costs the main loop thread O(pieces of the document): 5 ms at DOCUMENT_PIECE_LIMIT. While the
+// job searches, the document stays editable, Escape in the
 // strip cancels the job, and so does a document that is about to be closed or reloaded. The
 // edits are applied only if the document still has the state id of the snapshot and has room for
 // them, counted as two pieces for each edit; otherwise a message says that nothing was replaced.
 // They go in from the last edit to the first, in one undo group, over several frames: per frame
 // at most FIND_STRIP_APPLIED_SIZE bytes of inserted text and FIND_STRIP_APPLIED_EDIT_LIMIT edits,
-// with App.is_input_held set and the progress in the status line. Between these frames the
-// document has only some of its matches replaced, and nobody holds it: each frame checks that it
-// is still the document with the state id the frame before left, and when it was closed or
-// reloaded meanwhile, a message says so and the rest is dropped. When the document refuses the
-// first of the calls nothing has changed, and a message says so. When it refuses a later one,
-// the whole undo group is reverted in steps of VIEW_UNDO_STEP_EDIT_LIMIT edits per frame and what
-// could be redone is discarded, so that no state of the document that an undo or redo reaches
-// has only some of the matches replaced. The edits and their text, up to
+// with App.is_input_held set and the progress in the status line. The frame that takes the job
+// and the one after it only hold the input (FIND_STRIP_HELD_FRAME_COUNT): what the input before
+// the hold set off (a press on a control acts when its frame is drawn, an answer to a question
+// in the update after that, the save of a document without a file at the end of that frame) is
+// over before the first edit goes in, and it sees the document as the snapshot had it. Between
+// the frames that put edits in the document has only some of its matches replaced, and nobody
+// holds it: each frame checks that it is still the document with the state id the frame before
+// left. No input arrives then, so nothing saves or edits it; what can happen is that the document
+// goes away as a whole, closed or replaced by a reload that was asked for before, and then a
+// message says so and the rest is dropped. Keys that were typed during the hold are handled when
+// it ends, and each of them would take a warning or an error away that it was not an answer to:
+// a replace all that ends with one shows it again once they are handled, unless another message
+// has come since.
+//
+// The room that was checked is all the calls need: an edit adds at most two pieces, the added
+// store takes the text of all edits, and the undo history makes room for a group of this size by
+// forgetting older groups, so with the state id unchanged no call is refused. Should the
+// document refuse the first of the calls all the same, nothing has changed, and a message says
+// so; should it refuse a later one, the whole undo group is reverted in steps of
+// VIEW_UNDO_STEP_EDIT_LIMIT edits per frame and what could be redone is discarded
+// (document_discard_redo), so that no state of the document that an undo or redo reaches has only
+// some of the matches replaced. The edits and their text, up to
 // FIND_REPLACE_TEXT_SIZE_LIMIT bytes, are given back to the system by a job (Release). A
-// document that is read-only refuses Replace and Replace all with a message. Measured as above,
-// from the press to the last frame: 60 thousand matches 9 ms (12 thousand edits in 6 frames);
-// ten million matches in 1 GB 0.6 s, of which the job takes 0.43 s and about 240 frames put in
-// about 950 edits; a gigabyte of matches of one byte 12 s, nearly all of it the job. The update
-// of a frame that puts edits in took 0.3 to 0.9 ms on average and 2.3 ms at most, on a machine
-// that was busy with other work.
+// document that is read-only refuses Replace and Replace all with a message.
+//
+// The update of a frame that puts edits in copies at most FIND_STRIP_APPLIED_SIZE bytes into the
+// added store and replaces the pieces its edits cover, which can be every piece of the document:
+// its worst case is FIND_STRIP_APPLYING_UPDATE_NANOSECONDS, of which 14 ms were measured for the
+// edits that replace a million pieces and 1 ms for 4 MB of text; where the document has few
+// pieces it took 0.3 to 0.9 ms on average and 2.6 ms at most. Measured as above, from the press
+// to the last frame: 60 thousand matches 10 ms (12 thousand edits in 6 frames); ten million
+// matches in 1 GB 0.7 s, of which the job takes 0.5 s and about 240 frames put in about 950
+// edits; a thousand clusters of ten thousand matches in 1 GB 0.3 s and a thousand edits; a
+// gigabyte of matches of one byte 12 s, nearly all of it the job, which the strip shows in
+// percent and Escape cancels.
 //
 // Go to line (Command::GoToLine) is a popup with one text field that takes "line" or
 // "line:column", both counted from 1. Return puts the caret there and scrolls it to the middle
@@ -111,8 +145,10 @@ enum struct Focus : uint8_t;
 // the last one. The column counts clusters, as the status line does; where the column lies
 // further into the line than SEGMENT_SIZE_LIMIT bytes it counts bytes instead, which is what the
 // status line shows there ("line 1, byte 1048577"), and a column behind the end of the line is the
-// end of the line. Text that is not one or two decimal numbers above 0 is refused: the popup
-// stays open and says so. O(SEGMENT_SIZE_LIMIT) for every input.
+// end of the line. Text that is not one or two decimal numbers above 0, with spaces around them
+// or not, is refused: the popup stays open and says so. A number of any size is a number: one
+// that is too large for 64 bits is behind every line and every column. O(SEGMENT_SIZE_LIMIT) for
+// every input.
 //
 // State: FindStrip, one for the application (App.find_strip). Only this part writes it. Of the
 // core's state it writes App.focus (Focus::FindStrip and back), the view and the document of the
@@ -121,6 +157,11 @@ enum struct Focus : uint8_t;
 // (see the frame in app/app.h), and AppDocument.should_reload_after_save when a replacement is
 // refused because the document is at its piece limit or its added store has no room, which the
 // message then says: the next save is followed by a reload, as after a refused edit in the editor.
+// While one of its three fields has the keyboard focus it tells the platform in every drawn frame
+// where the caret of that field is (platform_set_text_input_rectangle), and when the focus has left
+// them, where the editor area last said its caret is (Editing.text_input_rectangle, which it only
+// reads). A composition of the input method in a field ends when the field loses the focus, in
+// whatever way: its text is not inserted.
 
 constexpr uint64_t FIND_STRIP_RANGE_SIZE = 64 * 1024;
 constexpr uint64_t FIND_STRIP_BUDGET_NANOSECONDS = 1000000;
@@ -128,6 +169,10 @@ constexpr uint64_t FIND_STRIP_HEADLESS_STEP_SIZE = 16ull << 20;
 constexpr uint32_t FIND_STRIP_COUNT_LIMIT = 9999;
 constexpr uint64_t FIND_STRIP_APPLIED_SIZE = 4ull << 20;
 constexpr uint32_t FIND_STRIP_APPLIED_EDIT_LIMIT = 2048;
+constexpr uint32_t FIND_STRIP_HELD_FRAME_COUNT = 2;
+// The worst case of an update that puts edits of a replace all in, as processor time on the
+// machine the numbers above are from.
+constexpr uint64_t FIND_STRIP_APPLYING_UPDATE_NANOSECONDS = 25000000;
 // How often the strip and the status line are drawn anew while a search or a replace all runs.
 constexpr uint64_t FIND_STRIP_PROGRESS_INTERVAL_NANOSECONDS = 100000000;
 constexpr uint32_t FIND_STRIP_LINE_FIELD_CELL_COUNT = 32;
@@ -185,6 +230,9 @@ struct FindStrip {
     bool is_line_refused;    // the text of the line field was refused: the popup says so
     UiTextField line_field;
     Focus line_focus_before; // who gets the keys back when the popup closes
+    // Where the caret of the field with the keyboard focus is, as the platform was told; all zero
+    // while no field of this part has the focus.
+    Rectangle text_input_rectangle;
 
     // What the searches below were made for. When one of these differs from the active tab, its
     // document or the pattern, everything derived is dropped.
@@ -227,8 +275,15 @@ struct FindStrip {
     DocumentEdit *replace_edits;
     uint32_t replace_edit_count;
     uint32_t replace_applied_edit_count;   // edits [edit_count - applied, edit_count) are in the document
+    uint32_t replace_held_frame_count;     // frames of Applying that held the input and put no edit in
     uint64_t replace_match_count;
     uint64_t replace_undo_group;
+    // The warning or error that ended a replace all while input still waited: `waiting_problem_size`
+    // bytes, 0 for none, and the StatusLine.message_sequence it had.
+    uint8_t waiting_problem[STATUS_MESSAGE_SIZE_LIMIT];
+    uint32_t waiting_problem_size;
+    uint32_t waiting_problem_sequence;
+    MessageKind waiting_problem_kind;
     uint64_t progress_drawn_nanoseconds;
 };
 

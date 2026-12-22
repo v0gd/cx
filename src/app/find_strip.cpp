@@ -164,14 +164,48 @@ static void find_strip_take_pattern_from_selection(App *app, const FindTarget *t
                             find_strip_search_origin(strip, target, FindStripSearchKind::First));
 }
 
+// Ends the composition of every field that does not have the keyboard focus, and gives the input
+// method back to the caret of the editor area when none of the fields has it.
+static void find_strip_follow_focus(App *app) {
+    FindStrip *strip = &app->find_strip;
+    UiTextField *focused_field = app->focus == Focus::FindStrip && (strip->is_open || strip->is_line_popup_open)
+                                     ? find_strip_focused_field(strip)
+                                     : nullptr;
+    UiTextField *fields[3] = {&strip->pattern_field, &strip->replacement_field, &strip->line_field};
+    for (uint32_t index = 0; index < 3; index += 1) {
+        if (fields[index] == focused_field || fields[index]->composition_size == 0) continue;
+        platform_end_text_composition();
+        ui_text_field_set_composition(fields[index], {});
+        app->is_draw_needed = true;
+    }
+    if (focused_field != nullptr || strip->text_input_rectangle.height == 0.0f) return;
+    strip->text_input_rectangle = {};
+    Rectangle editor_caret = app->editing.text_input_rectangle;
+    if (editor_caret.height > 0.0f) platform_set_text_input_rectangle(editor_caret);
+}
+
+// Tells the platform where the caret of `field`, which has the keyboard focus and was drawn in
+// `rectangle`, stands in front of a composition.
+static void find_strip_tell_caret(App *app, Rectangle rectangle, const UiTextField *field) {
+    const UiMetrics *metrics = &app->ui.metrics;
+    uint32_t caret_cell = text_cell_count(string_slice(ui_text_field_text(field), 0, field->caret_offset));
+    float text_x = floorf(rectangle.x + metrics->border + metrics->padding_x);
+    float x = text_x + (float)(caret_cell - minimum(caret_cell, field->first_cell)) * metrics->cell_width;
+    float right = rectangle.x + rectangle.width - metrics->border - metrics->padding_x;
+    // Told in every frame: the editor area may have told its own caret since.
+    app->find_strip.text_input_rectangle = {minimum(x, maximum(right, text_x)),
+                                            floorf(rectangle.y + (rectangle.height - metrics->cell_height) / 2.0f),
+                                            metrics->cell_width, metrics->cell_height};
+    platform_set_text_input_rectangle(app->find_strip.text_input_rectangle);
+}
+
 static void find_strip_close_line_popup(App *app, Focus focus) {
     FindStrip *strip = &app->find_strip;
     if (!strip->is_line_popup_open) return;
     strip->is_line_popup_open = false;
-    if (strip->line_field.composition_size > 0) platform_end_text_composition();
-    strip->line_field.composition_size = 0;
     if (app->focus == Focus::FindStrip)
         app->focus = focus == Focus::FindStrip && !strip->is_open ? Focus::EditorArea : focus;
+    find_strip_follow_focus(app);
     app->is_draw_needed = true;
 }
 
@@ -187,9 +221,10 @@ static bool find_strip_open(App *app, bool has_replacement_row) {
     strip->is_open = true;
     strip->has_replacement_row = has_replacement_row;
     strip->focused_field = FindStripField::Pattern;
+    app->focus = Focus::FindStrip;
+    find_strip_follow_focus(app);
     find_strip_take_pattern_from_selection(app, &target);
     ui_text_field_select_all(&strip->pattern_field);
-    app->focus = Focus::FindStrip;
     app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     app->is_draw_needed = true;
     return true;
@@ -199,12 +234,8 @@ void find_strip_close(App *app) {
     FindStrip *strip = &app->find_strip;
     if (!strip->is_open) return;
     strip->is_open = false;
-    if (strip->pattern_field.composition_size + strip->replacement_field.composition_size > 0) {
-        platform_end_text_composition();
-    }
-    strip->pattern_field.composition_size = 0;
-    strip->replacement_field.composition_size = 0;
     if (app->focus == Focus::FindStrip && !strip->is_line_popup_open) app->focus = Focus::EditorArea;
+    find_strip_follow_focus(app);
     app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     app->is_draw_needed = true;
 }
@@ -223,6 +254,7 @@ static bool find_strip_open_line_popup(App *app) {
     strip->line_focus_before = app->focus;
     ui_text_field_set_text(&strip->line_field, {});
     app->focus = Focus::FindStrip;
+    find_strip_follow_focus(app);
     app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     app->is_draw_needed = true;
     return true;
@@ -317,6 +349,14 @@ static void find_strip_paste_field(App *app, UiTextField *field) {
     ClipboardResult result = platform_read_clipboard_text(arena, &text);
     if (result == ClipboardResult::Ok) {
         ui_text_field_insert_text(field, text);
+        bool has_spaces_made = string_find_byte(text, '\n', 0) != INVALID_OFFSET ||
+                               string_find_byte(text, '\r', 0) != INVALID_OFFSET ||
+                               string_find_byte(text, '\t', 0) != INVALID_OFFSET;
+        if (has_spaces_made && field != &app->find_strip.line_field) {
+            find_strip_report(app, MessageKind::Warning,
+                              string_literal("a field holds one line of text: the line terminators and tab characters of "
+                                             "the clipboard became spaces"));
+        }
     } else if (result == ClipboardResult::TooLarge) {
         find_strip_report(app, MessageKind::Warning,
                           string_literal("the clipboard holds more than a text field takes: nothing was pasted"));
@@ -328,16 +368,29 @@ static void find_strip_paste_field(App *app, UiTextField *field) {
     arena_rewind(arena, 0);
 }
 
+// Decimal digits only; a number above UINT64_MAX is UINT64_MAX, which is behind every line and column.
+static bool find_strip_parse_number(String text, uint64_t *value) {
+    uint64_t number = 0;
+    for (uint64_t index = 0; index < text.size; index += 1) {
+        uint8_t byte = text.data[index];
+        if (byte < '0' || byte > '9') return false;
+        uint64_t digit = byte - '0';
+        number = number > (UINT64_MAX - digit) / 10 ? UINT64_MAX : number * 10 + digit;
+    }
+    *value = number;
+    return text.size > 0;
+}
+
 // "line" or "line:column", each a decimal number above 0.
 static bool find_strip_parse_line(String text, uint64_t *line, uint64_t *column) {
     text = string_trim(text);
     uint64_t separator = string_find_byte(text, ':', 0);
     *column = 1;
     if (separator != INVALID_OFFSET) {
-        if (!string_parse_uint64(string_trim(string_slice(text, separator + 1, text.size)), column)) return false;
+        if (!find_strip_parse_number(string_trim(string_slice(text, separator + 1, text.size)), column)) return false;
         text = string_trim(string_slice(text, 0, separator));
     }
-    return string_parse_uint64(text, line) && *line > 0 && *column > 0;
+    return find_strip_parse_number(text, line) && *line > 0 && *column > 0;
 }
 
 // The offset of `column` (from 1) in the line `line_range`.
@@ -443,9 +496,8 @@ bool find_strip_handle_key(App *app, const PlatformEvent *event) {
     if (key == Key::Tab && (modifiers & ~MODIFIER_SHIFT) == 0) {
         if (strip->has_replacement_row) {
             bool is_pattern = strip->focused_field == FindStripField::Pattern;
-            if (field->composition_size > 0) platform_end_text_composition();
-            field->composition_size = 0;
             strip->focused_field = is_pattern ? FindStripField::Replacement : FindStripField::Pattern;
+            find_strip_follow_focus(app);
             ui_text_field_select_all(find_strip_focused_field(strip));
         }
         return true;
@@ -558,17 +610,20 @@ void find_strip_draw(App *app, Rectangle rectangle) {
             find_strip_button(app, "find replace all", &x, y, string_literal("Replace all"), replace_options);
     }
     draw_list_pop_clip(ui->draw_list);
+    if (app->focus == Focus::FindStrip && !strip->is_line_popup_open) {
+        bool is_pattern = strip->focused_field == FindStripField::Pattern;
+        Rectangle field_rectangle = pattern_rectangle;
+        if (!is_pattern) field_rectangle.y += metrics->row_height + gap;
+        find_strip_tell_caret(app, field_rectangle, find_strip_focused_field(strip));
+    }
 
     // The controls act when all of them are drawn: an action may close the strip or change the document.
     if (was_pattern_pressed || was_replacement_pressed) {
         FindStripField field = was_pattern_pressed ? FindStripField::Pattern : FindStripField::Replacement;
-        if (app->focus != Focus::FindStrip || strip->focused_field != field) {
-            editing_end_composition(app);
-            strip->pattern_field.composition_size = 0;
-            strip->replacement_field.composition_size = 0;
-        }
+        editing_end_composition(app);
         strip->focused_field = field;
         app->focus = Focus::FindStrip;
+        find_strip_follow_focus(app);
         app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
         app->is_draw_needed = true;
     }
@@ -600,8 +655,10 @@ void find_strip_draw_popup(App *app, Rectangle) {
     ui_text(ui, x, y + metrics->padding_y, string_literal("Go to line"), ThemeColor::Text, FontStyle::Regular,
             FIND_STRIP_LINE_FIELD_CELL_COUNT);
     bool is_focused = app->focus == Focus::FindStrip && (app->window.is_focused || app->is_headless);
-    ui_text_field(ui, ui_id(string_literal("go to line field"), 0), {x, y + metrics->row_height, width, metrics->row_height},
-                  &strip->line_field, is_focused, string_literal("line or line:column"));
+    Rectangle field_rectangle = {x, y + metrics->row_height, width, metrics->row_height};
+    ui_text_field(ui, ui_id(string_literal("go to line field"), 0), field_rectangle, &strip->line_field, is_focused,
+                  string_literal("line or line:column"));
+    if (app->focus == Focus::FindStrip) find_strip_tell_caret(app, field_rectangle, &strip->line_field);
     uint8_t note_bytes[64];
     StringBuilder note = {note_bytes, 0, sizeof(note_bytes), false};
     if (strip->is_line_refused) {
@@ -969,7 +1026,27 @@ static void find_strip_end_replace_all(App *app) {
     strip->replace_edits = nullptr;
     strip->replace_edit_count = 0;
     strip->replace_applied_edit_count = 0;
+    strip->replace_held_frame_count = 0;
     app->is_draw_needed = true;
+    const StatusLine *line = &app->status_line;
+    if (app->waiting_events.count > 0 && line->message_size > 0 && line->message_kind != MessageKind::Information &&
+        !app->is_closing) {
+        memcpy(strip->waiting_problem, line->message, line->message_size);
+        strip->waiting_problem_size = line->message_size;
+        strip->waiting_problem_sequence = line->message_sequence;
+        strip->waiting_problem_kind = line->message_kind;
+    }
+}
+
+static void find_strip_show_waiting_problem(App *app) {
+    FindStrip *strip = &app->find_strip;
+    if (strip->waiting_problem_size == 0 || app->waiting_events.count > 0) return;
+    const StatusLine *line = &app->status_line;
+    bool was_dismissed = line->message_size == 0 && line->message_sequence == strip->waiting_problem_sequence + 1;
+    if (was_dismissed) {
+        find_strip_report(app, strip->waiting_problem_kind, {strip->waiting_problem, strip->waiting_problem_size});
+    }
+    strip->waiting_problem_size = 0;
 }
 
 // The document of the replace all when it is still the one the job searched and has the state
@@ -1099,9 +1176,19 @@ static void find_strip_update_replace_all(App *app) {
     }
     Document *document = find_strip_replace_document(app);
     if (document == nullptr) {
+        bool is_untouched = strip->replace_state == FindStripReplaceState::Applying && strip->replace_applied_edit_count == 0;
         find_strip_report(app, MessageKind::Warning,
-                          string_literal("the document was closed or reloaded while its matches were replaced"));
+                          is_untouched
+                              ? string_literal("the document changed while replace all searched: nothing was replaced")
+                              : string_literal("the document was closed or reloaded while its matches were replaced"));
         find_strip_end_replace_all(app);
+        return;
+    }
+    if (strip->replace_state == FindStripReplaceState::Applying &&
+        strip->replace_held_frame_count < FIND_STRIP_HELD_FRAME_COUNT) {
+        strip->replace_held_frame_count += 1;
+        app->is_input_held = true;
+        app_request_frame(app);
         return;
     }
     if (strip->replace_state == FindStripReplaceState::Applying) {
@@ -1164,6 +1251,8 @@ static void find_strip_update_replace_all(App *app) {
 }
 
 void find_strip_update(App *app) {
+    find_strip_follow_focus(app);
+    find_strip_show_waiting_problem(app);
     find_strip_update_replace_all(app);
     find_strip_update_searches(app);
 }

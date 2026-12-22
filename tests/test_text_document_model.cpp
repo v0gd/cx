@@ -210,6 +210,13 @@ static DocumentUndoResult model_redo(Model *model, uint64_t edit_limit, uint64_t
     return model->is_redo_unfinished ? DocumentUndoResult::Unfinished : DocumentUndoResult::Finished;
 }
 
+static void model_discard_redo(Model *model) {
+    if (model->is_undo_unfinished || model->is_redo_unfinished) return;
+    if (model->applied_record_count == model->records.count) return;
+    model->record_text.count = model->records.items[model->applied_record_count].text_offset;
+    model->records.count = model->applied_record_count;
+}
+
 // Equal state ids must mean equal content, at every moment at which the document can be read.
 static void model_check_state_id(Model *model, uint64_t state_id) {
     CHECK(state_id != 0);
@@ -682,10 +689,33 @@ static void driver_undo_or_redo(Driver *driver, bool is_redo, uint64_t edit_limi
         CHECK(other_result == DocumentUndoResult::NothingToDo);
         DocumentEdit edit = {random_next(&driver->random) % (document->size + 1), 0, string_literal("refused")};
         CHECK(!driver_apply_edits(driver, &edit, 1, driver->next_undo_group));
+        document_discard_redo(document);
         DocumentCounters after = document_counters(document);
         CHECK(counters_equal(&before, &after));
         if (random_next(&driver->random) % 4 == 0) edit_limit = 1 + random_next(&driver->random) % 5;
     }
+}
+
+// Discards what could be redone, as the next edit would: the content, the applied records and
+// their pieces stay, no redo follows, and the history goes on from there.
+static void driver_discard_redo(Driver *driver) {
+    Document *document = &driver->document;
+    Model *model = &driver->model;
+    DocumentCounters before = document_counters(document);
+    uint64_t kept_undo_piece_count = document->applied_undo_record_count < document->undo_records.count
+                                         ? document->undo_records.items[document->applied_undo_record_count].first_undo_piece
+                                         : document->undo_pieces.count;
+    document_discard_redo(document);
+    model_discard_redo(model);
+    DocumentCounters expected = before;
+    expected.undo_record_count = before.applied_undo_record_count;
+    expected.undo_piece_count = kept_undo_piece_count;
+    DocumentCounters after = document_counters(document);
+    CHECK(counters_equal(&expected, &after));
+    CHECK(after.undo_record_count == driver->unmodeled_record_count + model->records.count);
+    driver_check(driver);
+    driver_undo_or_redo(driver, true, 1);
+    CHECK(document->state_id == before.state_id);
 }
 
 static String random_text(uint64_t *random, uint64_t size, Arena *arena) {
@@ -889,6 +919,8 @@ static void test_random(uint64_t seed, uint64_t original_size, uint64_t size_tar
             }
         } else if (kind < 96) {
             driver_refused_edits(driver);
+        } else if (kind < 98) {
+            driver_discard_redo(driver);
         } else {
             driver_take_snapshot(driver);
         }

@@ -2,10 +2,13 @@
 
 #include "test_app_find_strip_fixture.h"
 
-// The find strip at its limits: documents of a gigabyte, matches at every offset, ten million
-// matches replaced at once, documents without room, searches that are interrupted. Each test
-// prints what it measured. The sizes are the full ones in the optimized build; the unoptimized
-// build and the guarded runs use smaller documents, which go through the same code.
+// The find strip at its limits: matches at every offset, more matches than a replace all has
+// edits, documents without room, every refusal, searches that are interrupted. A CHECK judges
+// counts of work per frame, which are the same on every machine and in every build. With
+// CX_MEASURE_FULL=1 the documents have the sizes the numbers in app/find_strip.h were measured
+// with (a gigabyte, ten million matches, one line of 256 MB; about 3 GB of memory and a minute),
+// and in the optimized build the processor time of the updates is judged against the budgets that
+// header states. Each test prints what it measured.
 
 #ifdef NDEBUG
 constexpr bool IS_OPTIMIZED_BUILD = true;
@@ -17,11 +20,23 @@ static Array<uint8_t> big_text;
 static Array<uint8_t> chunk;
 static char big_text_path[2048];
 constexpr uint64_t CHUNK_SIZE = 1ull << 20;
+static bool is_full_run;
 
-// The size a test uses: `full_size` in the optimized build, less elsewhere.
-static uint64_t scaled_size(uint64_t full_size, uint64_t unoptimized_size, uint64_t guarded_size) {
-    if (memory_is_guarded()) return guarded_size;
-    return IS_OPTIMIZED_BUILD ? full_size : unoptimized_size;
+// The worst case of an update that searches, as app/find_strip.h states it: the budget and one
+// range at the lowest speed of text/search.h.
+constexpr uint64_t SEARCH_UPDATE_BUDGET_NANOSECONDS =
+    FIND_STRIP_BUDGET_NANOSECONDS + FIND_STRIP_RANGE_SIZE * 1000000000ull / 60000000ull;
+// And of an update that puts edits of a replace all in.
+constexpr uint64_t APPLYING_UPDATE_BUDGET_NANOSECONDS = FIND_STRIP_APPLYING_UPDATE_NANOSECONDS;
+
+// The size a test uses: `full_size` with CX_MEASURE_FULL, less in an ordinary run.
+static uint64_t scaled_size(uint64_t full_size, uint64_t ordinary_size, uint64_t guarded_size) {
+    if (is_full_run) return full_size;
+    return memory_is_guarded() ? guarded_size : ordinary_size;
+}
+
+static bool are_times_judged() {
+    return is_full_run && IS_OPTIMIZED_BUILD && !memory_is_guarded();
 }
 
 static double milliseconds_since(uint64_t start_nanoseconds) {
@@ -107,45 +122,65 @@ static bool document_equals_replaced(String original, String replacement) {
 struct ReplaceTimes {
     double job_milliseconds;      // from the start to the frame that takes the job
     double total_milliseconds;    // to the last frame
+    uint64_t start_nanoseconds;   // CPU time of the call that makes the snapshot and starts the job
     uint32_t applying_frame_count;
     uint64_t longest_update_nanoseconds;   // CPU time of the update of a frame that puts edits in
     uint64_t update_nanoseconds;           // of all those frames together
     uint32_t slow_frame_count;             // those whose update took more than 2 ms
     uint32_t edit_count;
+    uint64_t largest_frame_edit_count;     // the most edits and the most inserted text one frame put in
+    uint64_t largest_frame_text_size;
 };
 
 // A replace all from the press to its last frame, frame by frame as the main loop runs them.
 static ReplaceTimes run_replace_all() {
     ReplaceTimes times = {};
     PlatformEvent events[16];
-    uint64_t record_count = active_entry()->document.applied_undo_record_count;
+    const Document *document = &active_entry()->document;
+    uint64_t record_count = document->applied_undo_record_count;
     uint64_t start = time_now_nanoseconds();
+    uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     find_strip_replace_all(&app);
+    times.start_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start;
+    uint32_t held_frame_count = 0;
     while (strip()->replace_state != FindStripReplaceState::Idle) {
         bool was_searching = strip()->replace_state == FindStripReplaceState::Searching;
+        uint64_t frame_record_count = document->applied_undo_record_count;
+        uint64_t frame_added_size = document->added.size;
         uint32_t event_count = platform_wait_events(events, 16, was_searching ? -1.0 : 0.0);
         app_run_frame(&app, events, event_count);
         if (was_searching && strip()->replace_state != FindStripReplaceState::Searching) {
             times.job_milliseconds = milliseconds_since(start);
         }
-        if (!was_searching || strip()->replace_state == FindStripReplaceState::Applying) {
+        uint64_t frame_edit_count = maximum(document->applied_undo_record_count, frame_record_count) - frame_record_count;
+        if (strip()->replace_state == FindStripReplaceState::Applying && frame_edit_count == 0) held_frame_count += 1;
+        if (frame_edit_count > 0) {
             times.applying_frame_count += 1;
             times.longest_update_nanoseconds = maximum(times.longest_update_nanoseconds, app.frame_times.update_nanoseconds);
             times.update_nanoseconds += app.frame_times.update_nanoseconds;
             times.slow_frame_count += app.frame_times.update_nanoseconds > 2000000 ? 1 : 0;
+            times.largest_frame_edit_count = maximum(times.largest_frame_edit_count, frame_edit_count);
+            times.largest_frame_text_size = maximum(times.largest_frame_text_size, document->added.size - frame_added_size);
         }
     }
     times.total_milliseconds = milliseconds_since(start);
-    uint64_t record_count_after = active_entry()->document.applied_undo_record_count;
+    uint64_t record_count_after = document->applied_undo_record_count;
     times.edit_count = (uint32_t)(record_count_after - minimum(record_count, record_count_after));
+    // The work of a frame that puts edits in, whatever the machine: the header's two limits.
+    CHECK(times.largest_frame_edit_count <= FIND_STRIP_APPLIED_EDIT_LIMIT);
+    CHECK(times.largest_frame_text_size <= maximum(FIND_STRIP_APPLIED_SIZE, FIND_REPLACE_EDIT_TEXT_SIZE));
+    CHECK(times.edit_count == 0 || held_frame_count == FIND_STRIP_HELD_FRAME_COUNT);
+    if (are_times_judged()) CHECK(times.longest_update_nanoseconds <= APPLYING_UPDATE_BUDGET_NANOSECONDS);
     wait_until_idle();
     return times;
 }
 
 static void print_replace_times(const char *what, const ReplaceTimes *times) {
-    printf("  %s: job %.0f ms, to the last frame %.0f ms; %u edits in %u frames, update %.2f ms on average, %.2f ms the "
-           "longest, %u above 2 ms; %llu pieces\n",
-           what, times->job_milliseconds, times->total_milliseconds, times->edit_count, times->applying_frame_count,
+    printf("  %s: start %.2f ms, job %.0f ms, to the last frame %.0f ms; %u edits in %u frames (at most %llu edits and "
+           "%.1f MB a frame), update %.2f ms on average, %.2f ms the longest, %u above 2 ms; %llu pieces\n",
+           what, (double)times->start_nanoseconds / 1.0e6, times->job_milliseconds, times->total_milliseconds,
+           times->edit_count, times->applying_frame_count, (unsigned long long)times->largest_frame_edit_count,
+           (double)times->largest_frame_text_size / 1048576.0,
            (double)times->update_nanoseconds / 1.0e6 / (double)maximum(times->applying_frame_count, 1u),
            (double)times->longest_update_nanoseconds / 1.0e6, times->slow_frame_count,
            (unsigned long long)active_entry()->document.piece_count);
@@ -170,7 +205,7 @@ static void undo_in_editor() {
 
 // One repeated byte and a pattern of that byte: a match at every offset.
 static void test_repeated_byte() {
-    uint64_t size = scaled_size(1ull << 30, 32ull << 20, 2ull << 20);
+    uint64_t size = scaled_size(1ull << 30, 4ull << 20, 1ull << 20);
     array_clear(&big_text);
     memset(array_append(&big_text, size), 'a', size);
     begin_with_big_text("repeated.txt");
@@ -221,7 +256,7 @@ static void test_repeated_byte() {
 
 // Ten million matches in a gigabyte, one per line of 100 bytes.
 static void test_ten_million_matches() {
-    uint64_t size = scaled_size(1000000000, 40000000, 4000000);
+    uint64_t size = scaled_size(1000000000, 8000000, 2000000);
     uint64_t match_count = size / 100;
     fill_lines(size, 100);
     begin_with_big_text("million.txt");
@@ -245,8 +280,6 @@ static void test_ten_million_matches() {
         CHECK(times.edit_count <= FIND_REPLACE_EDIT_CAPACITY &&
               active_entry()->document.piece_count <= 2ull * times.edit_count + 1);
         CHECK(document_equals_replaced(big_text_string(), string_from_c_string(replacements[index])));
-        // Two milliseconds are the aim; a machine that is busy with other work gets more room.
-        if (IS_OPTIMIZED_BUILD && !memory_is_guarded()) CHECK(times.longest_update_nanoseconds < 50000000);
         uint64_t start = time_now_nanoseconds();
         undo_in_editor();
         printf("    one undo %.0f ms\n", milliseconds_since(start));
@@ -302,7 +335,7 @@ static void test_sixty_thousand_matches() {
 
 // Twenty replace alls one after another: each replaces what the one before it put in.
 static void test_twenty_in_a_row() {
-    uint64_t match_count = scaled_size(200000, 50000, 20000);
+    uint64_t match_count = scaled_size(200000, 20000, 20000);
     fill_lines(match_count * 100, 100);
     begin_with_big_text("twenty.txt");
     uint64_t start = time_now_nanoseconds();
@@ -364,34 +397,34 @@ static void test_documents_without_room() {
     undo_in_editor();
     CHECK(document->state_id == state_id && document_equals(big_text_string()));
 
-    // Then the pieces: a caret in every line, and each typed byte behind a step to the right cuts
-    // the line's piece once more.
-    app.focus = Focus::EditorArea;
-    array_clear(&tab->view.selections);
-    Selection *selections = array_append(&tab->view.selections, LINE_COUNT);
-    CHECK(selections != nullptr);
-    for (uint32_t line = 0; line < LINE_COUNT && selections != nullptr; line += 1) {
-        selections[line] = {};
-        selections[line].anchor_offset = (uint64_t)line * 120 + 20;
-        selections[line].caret_offset = (uint64_t)line * 120 + 20;
-    }
-    tab->view.main_selection_index = 0;
-    // The typed bytes are removed again, which needs no room in the added store.
+    // Then the pieces: 52 single bytes inserted into every line behind its match, each of which
+    // cuts the line's piece once more. The calls go from the last lines to the first, so that the
+    // offsets of a call are those of the text as it was loaded.
+    (void)tab;
     document->added.size = 0;
-    uint32_t round_count = 0;
+    constexpr uint32_t INSERTIONS_PER_LINE = 52;
+    constexpr uint32_t LINES_PER_CALL = 1000;
+    static DocumentEdit insertions[LINES_PER_CALL * INSERTIONS_PER_LINE];
     uint64_t start = time_now_nanoseconds();
-    while (document->piece_count + 2ull * LINE_COUNT <= DOCUMENT_PIECE_LIMIT && round_count < 200) {
-        CHECK(run("key Right\ntext y"));
-        round_count += 1;
+    for (uint32_t first_line = LINE_COUNT; first_line > 0; first_line -= LINES_PER_CALL) {
+        uint32_t edit_count = 0;
+        for (uint32_t line = first_line - LINES_PER_CALL; line < first_line; line += 1) {
+            for (uint32_t index = 0; index < INSERTIONS_PER_LINE; index += 1) {
+                insertions[edit_count++] = {(uint64_t)line * 120 + 17 + 2 * index, 0, string_literal("y")};
+            }
+        }
+        CHECK(document_apply_edits(document, insertions, edit_count, 1000));
     }
     wait_until_idle();
-    printf("  %u rounds of %u edits in %.0f ms: %llu pieces\n", round_count, LINE_COUNT, milliseconds_since(start),
+    printf("  %u insertions in %.0f ms: %llu pieces\n", LINE_COUNT * INSERTIONS_PER_LINE, milliseconds_since(start),
            (unsigned long long)document->piece_count);
-    CHECK(document->piece_count + 2ull * LINE_COUNT > DOCUMENT_PIECE_LIMIT && message_is(""));
+    CHECK(document->piece_count + 2ull * LINE_COUNT > DOCUMENT_PIECE_LIMIT && document->piece_count <= DOCUMENT_PIECE_LIMIT);
     state_id = document->state_id;
     uint64_t size = document->size;
     open_strip("ab", "c");
     times = run_replace_all();
+    printf("  a replace all of a document of %llu pieces: the snapshot and the start of the job %.2f ms\n",
+           (unsigned long long)document->piece_count, (double)times.start_nanoseconds / 1.0e6);
     CHECK(message_is("room.txt has no room for the edits that replace 10000 matches (10000 bytes of new text): nothing was "
                      "replaced; save it to go on (it is reloaded then, and its undo history ends)"));
     CHECK(app.status_line.message_kind == MessageKind::Warning && document->state_id == state_id && document->size == size);
@@ -489,7 +522,7 @@ static void test_search_interrupted() {
 
 // One line of 256 MB.
 static void test_single_line() {
-    uint64_t size = scaled_size(256ull << 20, 32ull << 20, 2ull << 20);
+    uint64_t size = scaled_size(256ull << 20, 6ull << 20, 2ull << 20);
     array_clear(&big_text);
     uint8_t *bytes = array_append(&big_text, size);
     for (uint64_t offset = 0; offset < size; offset += 1) bytes[offset] = (uint8_t)"ab "[offset % 3];
@@ -501,8 +534,8 @@ static void test_single_line() {
     CHECK(run("key Return\nkey Return\nwait") && selection_is(3, 5));
     printf("  one line of %llu MB: four searches %.1f ms", (unsigned long long)(size >> 20), milliseconds_since(start));
     start = time_now_nanoseconds();
-    CHECK(run("key Control+G\ntext 1:100000001\nkey Return\nwait"));
-    uint64_t column_offset = minimum<uint64_t>(100000000, size);
+    CHECK(run("key Control+G\ntext 1:3000001\nkey Return\nwait"));
+    uint64_t column_offset = minimum<uint64_t>(3000000, size);
     CHECK(selection_is(column_offset, column_offset) && !strip()->is_line_popup_open);
     CHECK(run("key Control+G\ntext 7:3\nkey Return\nwait") && selection_is(2, 2));
     printf(", two times go to line %.1f ms\n", milliseconds_since(start));
@@ -545,7 +578,7 @@ static void test_long_pattern() {
 // A replace all that does not come to its end: cancelled with Escape, by a reload, by the tab
 // closing while the edits go in.
 static void test_replace_all_stopped() {
-    uint64_t size = scaled_size(256ull << 20, 64ull << 20, 8ull << 20);
+    uint64_t size = scaled_size(256ull << 20, 8ull << 20, 8ull << 20);
     array_clear(&big_text);
     memset(array_append(&big_text, size), 'a', size);
     begin_with_big_text("stopped.txt");
@@ -604,8 +637,10 @@ static void test_replace_all_stopped() {
     open_strip("a", "b");
     find_strip_replace_all(&app);
     PlatformEvent events[16];
-    while (strip()->replace_state == FindStripReplaceState::Searching) {
-        uint32_t event_count = platform_wait_events(events, 16, -1.0);
+    while (strip()->replace_state == FindStripReplaceState::Searching ||
+           (strip()->replace_state == FindStripReplaceState::Applying && strip()->replace_applied_edit_count == 0)) {
+        bool is_searching = strip()->replace_state == FindStripReplaceState::Searching;
+        uint32_t event_count = platform_wait_events(events, 16, is_searching ? -1.0 : 0.0);
         app_run_frame(&app, events, event_count);
     }
     CHECK(strip()->replace_state == FindStripReplaceState::Applying && app.is_input_held);
@@ -625,7 +660,7 @@ static void test_replace_all_stopped() {
 static void test_invalid_bytes() {
     array_clear(&big_text);
     const uint8_t unit[] = {0xFF, 'a', 'b', 0xC3, 'a', 'b', 0xA9, 0xE2, 0x82, 'a', 'b', 0x80, '\n', 0xC3, 0xA9, 0xF0, 0x9F};
-    uint64_t unit_count = scaled_size(40000, 40000, 2000);
+    uint64_t unit_count = scaled_size(40000, 20000, 2000);
     for (uint64_t index = 0; index < unit_count; index += 1)
         memcpy(array_append(&big_text, sizeof(unit)), unit, sizeof(unit));
     begin_with_big_text("invalid.txt");
@@ -667,34 +702,44 @@ static void test_invalid_bytes() {
 struct SearchTimes {
     double milliseconds;   // from the press to the end of the frame that shows the match
     uint32_t frame_count;
-    uint64_t longest_update_nanoseconds;
+    uint64_t longest_update_nanoseconds;   // CPU time
     uint64_t searched_size;
+    uint64_t smallest_frame_size;          // the least a frame that left the search running searched
 };
 
 // One key press in the pattern field, then frames as the main loop runs them, with the budget of
-// a run that is not headless, until the first match is selected and drawn.
-static SearchTimes run_search(Key key, String text) {
+// time that a run in a window has, which a headless run replaces by a number of bytes: until the
+// first match is selected and drawn.
+static SearchTimes run_search(Key key, uint8_t modifiers, String text) {
     SearchTimes times = {};
+    times.smallest_frame_size = UINT64_MAX;
     PlatformEvent events[16];
     app.is_headless = false;
     uint64_t start = time_now_nanoseconds();
     if (text.size > 0) {
         type_text(text);
     } else {
-        press_key(key, 0);
+        press_key(key, modifiers);
     }
     while (true) {
         times.frame_count += 1;
         times.longest_update_nanoseconds = maximum(times.longest_update_nanoseconds, app.frame_times.update_nanoseconds);
         if (strip()->search_kind == FindStripSearchKind::None) break;
         uint64_t offset = strip()->search_offset;
+        bool had_wrapped = strip()->has_search_wrapped;
         uint32_t event_count = platform_wait_events(events, 16, app_wait_timeout_seconds(&app));
         app_run_frame(&app, events, event_count);
-        uint64_t offset_after = strip()->search_kind == FindStripSearchKind::None ? offset : strip()->search_offset;
-        times.searched_size += maximum(offset, offset_after) - minimum(offset, offset_after);
+        if (strip()->search_kind == FindStripSearchKind::None || strip()->has_search_wrapped != had_wrapped) continue;
+        uint64_t offset_after = strip()->search_offset;
+        uint64_t frame_size = maximum(offset, offset_after) - minimum(offset, offset_after);
+        times.searched_size += frame_size;
+        times.smallest_frame_size = minimum(times.smallest_frame_size, frame_size);
     }
     times.milliseconds = milliseconds_since(start);
     app.is_headless = true;
+    // However slow the machine, a frame searches one range, so the search ends.
+    CHECK(times.smallest_frame_size >= FIND_STRIP_RANGE_SIZE);
+    if (are_times_judged()) CHECK(times.longest_update_nanoseconds <= SEARCH_UPDATE_BUDGET_NANOSECONDS);
     wait_until_idle();
     return times;
 }
@@ -708,7 +753,7 @@ static void print_search_times(const char *what, const SearchTimes *times) {
 
 // What a search costs with the budget of a frame.
 static void test_search_numbers() {
-    uint64_t size = scaled_size(1000000000, 40000000, 4000000);
+    uint64_t size = scaled_size(1000000000, 8000000, 2000000);
     fill_lines(size, 100);
     memcpy(big_text.items + size - 50, "needle", 6);
     begin_with_big_text("numbers.txt");
@@ -719,21 +764,27 @@ static void test_search_numbers() {
     CHECK(run("key Escape\nkey Command+Up\nkey Command+F\nkey Right\nwait") && selection_is(0, 0));
     printf("  a key press in the pattern field of a document of %llu MB whose only match is at its end\n",
            (unsigned long long)(size / 1000000));
-    SearchTimes times = run_search(Key::None, string_literal("e"));
+    SearchTimes times = run_search(Key::None, 0, string_literal("e"));
     CHECK(strip()->has_selected_match && selection_is(size - 50, size - 44));
-    CHECK(times.longest_update_nanoseconds < 50000000);
     print_search_times("  lines of 100 bytes", &times);
-    times = run_search(Key::Return, {});
+    times = run_search(Key::Return, 0, {});
     CHECK(selection_is(size - 50, size - 44) && message_is("the search went on from the start of the document"));
     print_search_times("  next, once around", &times);
-    times = run_search(Key::Backspace, {});
+    times = run_search(Key::Return, MODIFIER_SHIFT, {});
+    CHECK(selection_is(size - 50, size - 44) && message_is("the search went on from the end of the document"));
+    print_search_times("  previous, once around backward", &times);
+    times = run_search(Key::Backspace, 0, {});
     CHECK(selection_is(size - 50, size - 45));
     print_search_times("  one byte less", &times);
+    // No match at all: the whole document once, and the strip says so.
+    times = run_search(Key::None, 0, string_literal("x"));
+    CHECK(count_text_is("no matches") && selection_is(size - 50, size - 45) && !strip()->has_selected_match);
+    print_search_times("  no match", &times);
     end_with_big_text();
 
     // A match at every offset that the whole word condition refuses: the slowest a document in few
     // pieces is searched.
-    size = scaled_size(256ull << 20, 16ull << 20, 2ull << 20);
+    size = scaled_size(256ull << 20, 2ull << 20, 1ull << 20);
     array_clear(&big_text);
     memset(array_append(&big_text, size), 'a', size);
     big_text.items[size - 2] = ' ';
@@ -741,16 +792,166 @@ static void test_search_numbers() {
     press_key(Key::F, MODIFIER_COMMAND);
     press_item(ui_id(string_literal("find whole word"), 0), PointerButton::Left);
     CHECK(strip()->options.is_whole_word && !strip()->options.is_case_sensitive);
-    times = run_search(Key::None, string_literal("A"));
+    times = run_search(Key::None, 0, string_literal("A"));
     CHECK(selection_is(size - 1, size) && count_text_is("1 of 1"));
     print_search_times("  a whole word in a document of one repeated letter", &times);
-    CHECK(times.longest_update_nanoseconds < 50000000);
+    end_with_big_text();
+}
+
+// The refusals for the size of the inserted text, with documents of a few megabytes: a
+// replacement as long as a field holds, for a million matches.
+static void test_text_limit() {
+    uint8_t replacement[UI_TEXT_FIELD_SIZE_LIMIT + 1];
+    memset(replacement, 'r', UI_TEXT_FIELD_SIZE_LIMIT);
+    replacement[UI_TEXT_FIELD_SIZE_LIMIT] = 0;
+
+    // The matches alone need more than the limit.
+    uint64_t match_count = FIND_REPLACE_TEXT_SIZE_LIMIT / UI_TEXT_FIELD_SIZE_LIMIT + 1;
+    array_clear(&big_text);
+    memset(array_append(&big_text, match_count), 'a', match_count);
+    begin_with_big_text("text.txt");
+    uint64_t state_id = active_entry()->document.state_id;
+    open_strip("a", (const char *)replacement);
+    ReplaceTimes times = run_replace_all();
+    CHECK(message_is("replace all of 1048577 matches needs 1.0 GB of new text, and the limit is 1.0 GB: nothing was replaced"));
+    CHECK(app.status_line.message_kind == MessageKind::Warning && active_entry()->document.state_id == state_id);
+    CHECK(times.edit_count == 0 && strip()->replace_arena.memory == nullptr && !active_entry()->should_reload_after_save);
+    printf("  %llu matches and a replacement of %u bytes: refused after %.0f ms\n", (unsigned long long)match_count,
+           UI_TEXT_FIELD_SIZE_LIMIT, times.total_milliseconds);
+    end_with_big_text();
+
+    // No gap size keeps both limits: one edit for every match is more edits than a replace all
+    // has, and with the gaps of 16 bytes joined the text is larger than the limit, of which the
+    // replacements alone stay below.
+    match_count = FIND_REPLACE_TEXT_SIZE_LIMIT / UI_TEXT_FIELD_SIZE_LIMIT - 8192;
+    array_clear(&big_text);
+    uint8_t *bytes = array_append(&big_text, match_count * 17);
+    memset(bytes, '.', match_count * 17);
+    for (uint64_t index = 0; index < match_count; index += 1) bytes[index * 17] = 'a';
+    CHECK(match_count * UI_TEXT_FIELD_SIZE_LIMIT < FIND_REPLACE_TEXT_SIZE_LIMIT && match_count > FIND_REPLACE_EDIT_LIMIT);
+    CHECK(match_count * (UI_TEXT_FIELD_SIZE_LIMIT + 16) > FIND_REPLACE_TEXT_SIZE_LIMIT);
+    begin_with_big_text("gaps.txt");
+    state_id = active_entry()->document.state_id;
+    open_strip("a", (const char *)replacement);
+    times = run_replace_all();
+    CHECK(message_is("replace all of 1040384 matches needs 1.0 GB of new text, and the limit is 1.0 GB: nothing was replaced"));
+    CHECK(app.status_line.message_kind == MessageKind::Warning && active_entry()->document.state_id == state_id);
+    CHECK(times.edit_count == 0 && strip()->replace_arena.memory == nullptr && active_entry()->document.piece_count == 1);
+    printf("  %llu matches 16 bytes apart and a replacement of %u bytes: refused after %.0f ms\n",
+           (unsigned long long)match_count, UI_TEXT_FIELD_SIZE_LIMIT, times.total_milliseconds);
+    // A shorter replacement, and the same matches are replaced: a gigabyte of new text.
+    if (is_full_run) {
+        replacement[UI_TEXT_FIELD_SIZE_LIMIT - 24] = 0;
+        open_strip("a", (const char *)replacement);
+        times = run_replace_all();
+        print_replace_times("the same matches and a replacement of 1000 bytes", &times);
+        CHECK(message_is("replaced 1040384 matches") && times.edit_count <= FIND_REPLACE_EDIT_CAPACITY);
+        CHECK(active_entry()->document.size == match_count * (1000 + 16));
+        undo_in_editor();
+        CHECK(active_entry()->document.state_id == state_id && document_equals(big_text_string()));
+    }
+    end_with_big_text();
+}
+
+// Matches in clusters: thousands side by side, then megabytes without one. The pieces a replace
+// all leaves are bounded by its edits, however the matches lie.
+static void test_clustered_matches() {
+    uint64_t cluster_count = scaled_size(1000, 40, 10);
+    uint64_t cluster_size = 30000;
+    uint64_t gap_size = scaled_size(1000000, 100000, 100000);
+    uint64_t size = cluster_count * (cluster_size + gap_size);
+    array_clear(&big_text);
+    uint8_t *bytes = array_append(&big_text, size);
+    memset(bytes, '.', size);
+    for (uint64_t cluster = 0; cluster < cluster_count; cluster += 1) {
+        uint8_t *start = bytes + cluster * (cluster_size + gap_size);
+        for (uint64_t offset = 0; offset + 3 <= cluster_size; offset += 3) memcpy(start + offset, "ab ", 3);
+    }
+    begin_with_big_text("clusters.txt");
+    uint64_t state_id = active_entry()->document.state_id;
+    const char *replacements[] = {"", "abc"};
+    for (uint32_t index = 0; index < 2; index += 1) {
+        open_strip("ab", replacements[index]);
+        ReplaceTimes times = run_replace_all();
+        printf("  %llu clusters of %llu matches, %llu MB\n", (unsigned long long)cluster_count,
+               (unsigned long long)(cluster_size / 3), (unsigned long long)(size >> 20));
+        print_replace_times("  ", &times);
+        CHECK(message_starts_with("replaced ") && times.edit_count >= cluster_count &&
+              times.edit_count <= FIND_REPLACE_EDIT_CAPACITY);
+        CHECK(active_entry()->document.piece_count <= 2ull * times.edit_count + 1);
+        CHECK(document_equals_replaced(big_text_string(), string_from_c_string(replacements[index])));
+        undo_in_editor();
+        CHECK(active_entry()->document.state_id == state_id && document_equals(big_text_string()));
+    }
+    end_with_big_text();
+}
+
+// A document of a million pieces, every one of which three edits of a replace all replace: the
+// most that one frame which puts edits in can cost.
+static void test_every_piece_replaced() {
+    constexpr uint32_t UNIT_COUNT = 500000;
+    constexpr uint32_t EDITS_PER_CALL = 50000;
+    array_clear(&big_text);
+    memset(array_append(&big_text, 2 * UNIT_COUNT), 'a', 2 * UNIT_COUNT);
+    begin_with_big_text("pieces.txt");
+    Document *document = &active_entry()->document;
+    // "aa" becomes "aab": the calls go from the end to the start, so that the offsets of a call
+    // are those of the text as it was loaded.
+    static DocumentEdit insertions[EDITS_PER_CALL];
+    for (uint32_t first_unit = UNIT_COUNT; first_unit > 0; first_unit -= EDITS_PER_CALL) {
+        for (uint32_t index = 0; index < EDITS_PER_CALL; index += 1) {
+            insertions[index] = {(uint64_t)(first_unit - EDITS_PER_CALL + index) * 2 + 2, 0, string_literal("b")};
+        }
+        CHECK(document_apply_edits(document, insertions, EDITS_PER_CALL, 1000));
+    }
+    wait_until_idle();
+    array_clear(&big_text);
+    uint8_t *bytes = array_append(&big_text, 3 * UNIT_COUNT);
+    for (uint32_t unit = 0; unit < UNIT_COUNT; unit += 1) memcpy(bytes + 3 * (uint64_t)unit, "aab", 3);
+    CHECK(document->piece_count == 2 * UNIT_COUNT && document_equals(big_text_string()));
+    uint64_t state_id = document->state_id;
+
+    open_strip("b", "c");
+    ReplaceTimes times = run_replace_all();
+    print_replace_times("a million pieces replaced by the edits of 500000 matches", &times);
+    CHECK(message_is("replaced 500000 matches") && times.applying_frame_count == 1 && times.edit_count <= 3);
+    CHECK(document->piece_count <= 2ull * times.edit_count + 1);
+    for (uint32_t unit = 0; unit < UNIT_COUNT; unit += 1) bytes[3 * (uint64_t)unit + 2] = 'c';
+    CHECK(document_equals(big_text_string()));
+    uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    undo_in_editor();
+    printf("    one undo %.1f ms of processor time\n",
+           (double)(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start) / 1.0e6);
+    CHECK(document->state_id == state_id && document->piece_count == 2 * UNIT_COUNT);
+    end_with_big_text();
+}
+
+// The strip asks for no frames when nothing is to do: closed, open without a pattern, open with
+// a pattern whose search and count are finished, and with the go to line popup open.
+static void test_idle() {
+    fill_lines(1000000, 100);
+    begin_with_big_text("idle.txt");
+    wait_until_idle();
+    CHECK(app_wait_timeout_seconds(&app) < 0.0 && !strip()->is_open);
+    const char *scripts[] = {"key Command+F\nwait", "text ab\nwait", "key Return\nwait", "key Control+G\ntext 12\nwait",
+                             "key Escape\nkey Escape\nwait", "key Command+G\nwait"};
+    for (const char *script : scripts) {
+        CHECK(run(script) && app_wait_timeout_seconds(&app) < 0.0);
+        uint64_t drawn_frame_count = app.drawn_frame_count;
+        for (uint32_t frame = 0; frame < 4; frame += 1) {
+            app_run_frame(&app, nullptr, 0);
+            CHECK(app_wait_timeout_seconds(&app) < 0.0 && !app.is_input_held);
+        }
+        CHECK(app.drawn_frame_count == drawn_frame_count);
+    }
+    CHECK(!strip()->is_open && strip()->has_selected_match);
     end_with_big_text();
 }
 
 int main() {
     app_tests_begin();
     if (!find_tests_begin()) return 1;
+    is_full_run = getenv("CX_MEASURE_FULL") != nullptr && !memory_is_guarded();
     big_text = array_create<uint8_t>(1100000000);
     chunk = array_create<uint8_t>(CHUNK_SIZE);
     array_append(&chunk, CHUNK_SIZE);
@@ -766,6 +967,10 @@ int main() {
     test_replace_all_stopped();
     test_invalid_bytes();
     test_search_numbers();
+    test_text_limit();
+    test_clustered_matches();
+    test_every_piece_replaced();
+    test_idle();
 
     array_destroy(&chunk);
     array_destroy(&big_text);
