@@ -368,9 +368,9 @@ static void test_settings_arena(String settings_path) {
     app_run_until_idle(&app);
     sweep_end_step();
     named_allow(1);
-    // What fits is used, and the status line names the first line that did not. The reason is
-    // built in the same arena (key_value_problems_add) and is empty: with CX_LIMITS_KNOWN=1 that fails.
-    CHECK(named_said("settings line 1:"));
+    // What fits is used, and the status line names the lines that did not. The reason of the first
+    // is built in the same arena (key_value_problems_add) and is empty: with CX_LIMITS_KNOWN=1 that fails.
+    CHECK(named_said("settings: lines 1, 2 cannot be used; line 1:"));
     if (getenv("CX_LIMITS_KNOWN") != nullptr) CHECK(named_said("value too long for"));
     CHECK(app.settings.tab_width == 3 && app.settings.font_family.size == 0);
     CHECK(test_file_write(settings_path, string_literal("tab_width = 5\n")));
