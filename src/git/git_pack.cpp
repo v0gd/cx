@@ -138,7 +138,8 @@ static void git_pack_forget_files(GitRepository *repository, uint32_t pack_index
     pack->has_id_filter = false;
 }
 
-static GitResult git_pack_add(GitRepository *repository, uint32_t directory_index, String name, uint64_t *free_search_index) {
+static GitResult git_pack_add(GitRepository *repository, uint32_t directory_index, String name,
+                              uint64_t *free_search_index) {
     GitPack *pack = nullptr;
     while (*free_search_index < repository->packs.count && pack == nullptr) {
         if (!repository->packs.items[*free_search_index].is_in_use) pack = &repository->packs.items[*free_search_index];
@@ -267,7 +268,8 @@ static GitResult git_pack_directory_list(GitRepository *repository, uint32_t dir
             result = git_pack_add(repository, directory_index, new_names.items[name_index], &free_search_index);
         }
     }
-    if (result != GitResult::Ok) repository->pack_directory_modified_nanoseconds[directory_index] = GIT_PACK_DIRECTORY_NOT_LISTED;
+    if (result != GitResult::Ok)
+        repository->pack_directory_modified_nanoseconds[directory_index] = GIT_PACK_DIRECTORY_NOT_LISTED;
     arena_rewind(scratch, scratch_mark);
     return result;
 }
@@ -394,12 +396,14 @@ static GitResult git_pack_read_headers(GitRepository *repository, uint32_t pack_
     if (result != GitResult::Ok) return result;
     if (read_size != id_size || memcmp(index_checksum, pack_checksum, id_size) != 0) return GitResult::Corrupt;
 
-    bool is_changed = pack->has_read_fan_out && (pack->index_size != index_status.size || pack->pack_size != pack_status.size ||
-                                                 memcmp(pack->fan_out, fan_out, sizeof(fan_out)) != 0);
+    bool is_changed =
+        pack->has_read_fan_out && (pack->index_size != index_status.size || pack->pack_size != pack_status.size ||
+                                   memcmp(pack->fan_out, fan_out, sizeof(fan_out)) != 0);
     // Offsets of the files that were open before say nothing about these.
     if (is_changed) git_delta_cache_drop_pack(repository, pack_index);
     // A pack that is closed for another and opened again finds its index file as it left it.
-    bool has_filter_of_file = pack->has_id_filter && !is_changed && pack->index_modified_nanoseconds == index_status.modified_nanoseconds;
+    bool has_filter_of_file =
+        pack->has_id_filter && !is_changed && pack->index_modified_nanoseconds == index_status.modified_nanoseconds;
     memcpy(pack->fan_out, fan_out, sizeof(fan_out));
     pack->object_count = (uint32_t)object_count;
     pack->index_size = index_status.size;
@@ -445,7 +449,8 @@ static uint64_t git_index_id_read_key(const uint8_t *id_bytes) {
 // The pack offset of an object by a search in the sorted ids of an open pack's index file. Ids are
 // hashes and spread evenly, so the place of an id among those that share its first byte is known
 // to within a block almost always; when it is not, the search goes on by halves.
-static GitResult git_pack_find_object(GitRepository *repository, const GitPack *pack, GitObjectId id, uint64_t *pack_offset) {
+static GitResult git_pack_find_object(GitRepository *repository, const GitPack *pack, GitObjectId id,
+                                      uint64_t *pack_offset) {
     uint64_t id_size = repository->object_id_size;
     uint64_t low = id.bytes[0] == 0 ? 0 : pack->fan_out[id.bytes[0] - 1];
     uint64_t high = pack->fan_out[id.bytes[0]];
@@ -471,8 +476,8 @@ static GitResult git_pack_find_object(GitRepository *repository, const GitPack *
         }
         probe_count += 1;
         uint64_t read_size = 0;
-        GitResult result = git_file_read_at(pack->index_descriptor, ids_offset + start * id_size, block, read_count * id_size,
-                                            &read_size);
+        GitResult result =
+            git_file_read_at(pack->index_descriptor, ids_offset + start * id_size, block, read_count * id_size, &read_size);
         if (result != GitResult::Ok) return result;
         if (read_size != read_count * id_size) return GitResult::Corrupt;
 
@@ -520,7 +525,8 @@ static GitResult git_pack_find_object(GitRepository *repository, const GitPack *
     if ((offset & 0x80000000u) != 0) {
         uint64_t large_offset_index = offset & 0x7fffffffu;
         if (large_offset_index >= large_offset_count) return GitResult::Corrupt;
-        result = git_file_read_at(pack->index_descriptor, large_offsets_offset + large_offset_index * 8, bytes, 8, &read_size);
+        result =
+            git_file_read_at(pack->index_descriptor, large_offsets_offset + large_offset_index * 8, bytes, 8, &read_size);
         if (result != GitResult::Ok) return result;
         if (read_size != 8) return GitResult::Corrupt;
         offset = git_big_endian_read_uint64(bytes);
@@ -529,7 +535,6 @@ static GitResult git_pack_find_object(GitRepository *repository, const GitPack *
     *pack_offset = offset;
     return GitResult::Ok;
 }
-
 
 static bool git_pack_may_hold_object(const GitPack *pack, GitObjectId id) {
     if (!pack->has_read_fan_out) return true;

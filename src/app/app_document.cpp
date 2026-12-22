@@ -169,8 +169,8 @@ uint32_t app_document_open(App *app, String resolved_path) {
     job->document_index = document_index;
     // One stat() of a path that whoever resolved it has just looked at.
     FileIdentity identity = {};
-    bool is_large = file_identity_read(resolved_path, &identity) == FileResult::Ok &&
-                    identity.size > FILE_MEMORY_LOAD_SIZE_LIMIT;
+    bool is_large =
+        file_identity_read(resolved_path, &identity) == FileResult::Ok && identity.size > FILE_MEMORY_LOAD_SIZE_LIMIT;
     if (is_large) job_set_background(app, job_index);
     job_start(app, job_index, JOB_LANE_NONE);
     app->is_draw_needed = true;

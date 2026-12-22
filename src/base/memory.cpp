@@ -208,8 +208,8 @@ uint8_t *arena_allocate(Arena *arena, uint64_t size, uint64_t alignment) {
     if (memory_is_allocation_refused(arena, start > arena->reserved_size || size > arena->reserved_size - start))
         return nullptr;
     arena->used_size = start + size;
-    uint8_t *memory = memory_is_guarded() ? arena_allocate_guard_block(arena, size, alignment, used_size_before)
-                                          : arena->memory + start;
+    uint8_t *memory =
+        memory_is_guarded() ? arena_allocate_guard_block(arena, size, alignment, used_size_before) : arena->memory + start;
     memset(memory, 0, size);
     return memory;
 }

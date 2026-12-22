@@ -58,16 +58,11 @@ static DiffIntralineTokenKind diff_intraline_token_kind(uint8_t first_byte) {
     case DiffIntralineByteClass::Lower:
     case DiffIntralineByteClass::Upper:
     case DiffIntralineByteClass::Continuation:
-    case DiffIntralineByteClass::Lead:
-        return DiffIntralineTokenKind::Word;
-    case DiffIntralineByteClass::Digit:
-        return DiffIntralineTokenKind::Number;
-    case DiffIntralineByteClass::Whitespace:
-        return DiffIntralineTokenKind::Whitespace;
-    case DiffIntralineByteClass::LongLead:
-        return DiffIntralineTokenKind::LongSequence;
-    case DiffIntralineByteClass::Other:
-        break;
+    case DiffIntralineByteClass::Lead: return DiffIntralineTokenKind::Word;
+    case DiffIntralineByteClass::Digit: return DiffIntralineTokenKind::Number;
+    case DiffIntralineByteClass::Whitespace: return DiffIntralineTokenKind::Whitespace;
+    case DiffIntralineByteClass::LongLead: return DiffIntralineTokenKind::LongSequence;
+    case DiffIntralineByteClass::Other: break;
     }
     return DiffIntralineTokenKind::Other;
 }
@@ -105,8 +100,7 @@ uint32_t diff_intraline_token_end(String line, uint32_t start_offset, DiffIntral
             end_offset += 1;
         }
         break;
-    case DiffIntralineTokenKind::Other:
-        break;
+    case DiffIntralineTokenKind::Other: break;
     }
     return end_offset;
 }
@@ -136,7 +130,8 @@ static void diff_intraline_common_sizes(String base, String document, uint32_t *
         prefix_size += 8;
     }
     while (prefix_size < shorter_size && base.data[prefix_size] == document.data[prefix_size]) prefix_size += 1;
-    while (diff_intraline_is_inside_sequence(base, prefix_size) || diff_intraline_is_inside_sequence(document, prefix_size)) {
+    while (diff_intraline_is_inside_sequence(base, prefix_size) ||
+           diff_intraline_is_inside_sequence(document, prefix_size)) {
         prefix_size -= 1;
     }
 
@@ -338,7 +333,8 @@ static DiffIntralineResult diff_intraline_tokens_compare(DiffIntralineTokens *ba
     // Walk back from the end through the rounds: each round's positions are in `trace`, the last
     // round's only up to the diagonal that reached the end.
     int32_t diagonal = base_count - document_count;
-    uint64_t round_start = trace_count - ((uint64_t)(diagonal - diff_intraline_first_diagonal(edit_count, document_count)) / 2 + 1);
+    uint64_t round_start =
+        trace_count - ((uint64_t)(diagonal - diff_intraline_first_diagonal(edit_count, document_count)) / 2 + 1);
     while (edit_count > 0) {
         int32_t previous_first_diagonal = diff_intraline_first_diagonal(edit_count - 1, document_count);
         int32_t previous_last_diagonal = diff_intraline_last_diagonal(edit_count - 1, base_count);
@@ -371,19 +367,15 @@ static DiffIntralineResult diff_intraline_tokens_compare(DiffIntralineTokens *ba
 // a sequence of three bytes, the answer is true.)
 static bool diff_intraline_classes_may_join(DiffIntralineByteClass first, DiffIntralineByteClass second) {
     switch (second) {
-    case DiffIntralineByteClass::Whitespace:
-        return first == DiffIntralineByteClass::Whitespace;
+    case DiffIntralineByteClass::Whitespace: return first == DiffIntralineByteClass::Whitespace;
     case DiffIntralineByteClass::Continuation:
         return diff_intraline_is_word_class(first) || first == DiffIntralineByteClass::LongLead;
-    case DiffIntralineByteClass::Upper:
-        return diff_intraline_is_word_class(first) && first != DiffIntralineByteClass::Lower;
+    case DiffIntralineByteClass::Upper: return diff_intraline_is_word_class(first) && first != DiffIntralineByteClass::Lower;
     case DiffIntralineByteClass::Lower:
     case DiffIntralineByteClass::Digit:
-    case DiffIntralineByteClass::Lead:
-        return diff_intraline_is_word_class(first);
+    case DiffIntralineByteClass::Lead: return diff_intraline_is_word_class(first);
     case DiffIntralineByteClass::LongLead:
-    case DiffIntralineByteClass::Other:
-        break;
+    case DiffIntralineByteClass::Other: break;
     }
     return false;
 }
@@ -445,12 +437,13 @@ static bool diff_intraline_tokens_narrow(String base_token, String document_toke
     if (kind == DiffIntralineTokenKind::Whitespace) return true;
     // Neither the prefix nor the suffix ends inside a sequence, so the parts are counted one by one.
     uint32_t shared_size = *prefix_size + *suffix_size;
-    uint32_t shared_count = diff_intraline_code_point_count({base_token.data, *prefix_size}) +
-                            diff_intraline_code_point_count({base_token.data + base_token.size - *suffix_size, *suffix_size});
+    uint32_t shared_count =
+        diff_intraline_code_point_count({base_token.data, *prefix_size}) +
+        diff_intraline_code_point_count({base_token.data + base_token.size - *suffix_size, *suffix_size});
     uint32_t base_count =
         shared_count + diff_intraline_code_point_count({base_token.data + *prefix_size, base_token.size - shared_size});
-    uint32_t document_count =
-        shared_count + diff_intraline_code_point_count({document_token.data + *prefix_size, document_token.size - shared_size});
+    uint32_t document_count = shared_count + diff_intraline_code_point_count(
+                                                 {document_token.data + *prefix_size, document_token.size - shared_size});
     return 2 * shared_count > maximum(base_count, document_count);
 }
 
@@ -498,7 +491,8 @@ static void diff_intraline_comparison_append_narrowed(DiffIntralineComparison *c
 // bytes, which are equal and end and start between tokens, token by token. Appends the ranges; a
 // line gets at most one per two bytes compared, plus one.
 static DiffIntralineResult diff_intraline_compare_lines(String base_line, String document_line, uint32_t start_offset,
-                                                        uint32_t suffix_size, Arena *arena, DiffIntralineComparison *comparison) {
+                                                        uint32_t suffix_size, Arena *arena,
+                                                        DiffIntralineComparison *comparison) {
     DiffIntralineTokens base = {};
     DiffIntralineTokens document = {};
     if (!diff_intraline_tokens_create(&base, base_line, start_offset, (uint32_t)base_line.size - suffix_size, arena) ||
@@ -562,19 +556,21 @@ static DiffIntralineResult diff_intraline_compare_lines(String base_line, String
         uint32_t prefix_size = 0;
         uint32_t kept_suffix_size = 0;
         uint32_t start_pair_count = 0;
-        while (start_pair_count < shorter_run_count &&
-               diff_intraline_tokens_narrow(diff_intraline_token(base_line, &base, base_first + start_pair_count),
-                                            diff_intraline_token(document_line, &document, document_first + start_pair_count),
-                                            &prefix_size, &kept_suffix_size)) {
+        while (
+            start_pair_count < shorter_run_count &&
+            diff_intraline_tokens_narrow(diff_intraline_token(base_line, &base, base_first + start_pair_count),
+                                         diff_intraline_token(document_line, &document, document_first + start_pair_count),
+                                         &prefix_size, &kept_suffix_size)) {
             diff_intraline_comparison_append_narrowed(comparison, &base, base_first + start_pair_count, &document,
                                                       document_first + start_pair_count, prefix_size, kept_suffix_size);
             start_pair_count += 1;
         }
         uint32_t end_pair_count = 0;
-        while (end_pair_count < shorter_run_count - start_pair_count &&
-               diff_intraline_tokens_narrow(diff_intraline_token(base_line, &base, base_index - 1 - end_pair_count),
-                                            diff_intraline_token(document_line, &document, document_index - 1 - end_pair_count),
-                                            &prefix_size, &kept_suffix_size)) {
+        while (
+            end_pair_count < shorter_run_count - start_pair_count &&
+            diff_intraline_tokens_narrow(diff_intraline_token(base_line, &base, base_index - 1 - end_pair_count),
+                                         diff_intraline_token(document_line, &document, document_index - 1 - end_pair_count),
+                                         &prefix_size, &kept_suffix_size)) {
             end_pair_count += 1;
         }
         for (uint32_t index = base_first + start_pair_count; index < base_index - end_pair_count; index += 1) {
@@ -647,8 +643,8 @@ bool diff_intraline(String base_line, String document_line, Arena *arena, Intral
 
     bool is_whole = !is_compared;
     if (is_compared) {
-        DiffIntralineResult result =
-            diff_intraline_compare_lines(base_line, document_line, token_start_offset, token_suffix_size, arena, &comparison);
+        DiffIntralineResult result = diff_intraline_compare_lines(base_line, document_line, token_start_offset,
+                                                                  token_suffix_size, arena, &comparison);
         arena_rewind(arena, ranges_end_mark);
         if (result == DiffIntralineResult::ArenaFull) {
             arena_rewind(arena, arena_mark);
@@ -666,7 +662,8 @@ bool diff_intraline(String base_line, String document_line, Arena *arena, Intral
         uint32_t fewer_token_count = minimum(comparison.base_token_count, comparison.document_token_count);
         if (2 * comparison.kept_token_count < fewer_token_count) {
             uint32_t needed_token_count = fewer_token_count - 2 * comparison.kept_token_count;
-            uint32_t common_token_count = diff_intraline_visible_token_count(base_line, 0, token_start_offset, needed_token_count);
+            uint32_t common_token_count =
+                diff_intraline_visible_token_count(base_line, 0, token_start_offset, needed_token_count);
             common_token_count += diff_intraline_visible_token_count(base_line, base_size - token_suffix_size, base_size,
                                                                      needed_token_count - common_token_count);
             is_whole = common_token_count < needed_token_count;
@@ -684,8 +681,9 @@ bool diff_intraline(String base_line, String document_line, Arena *arena, Intral
     memmove(ranges + base_range_count, comparison.document_ranges.ranges, document_range_count * sizeof(ByteRange));
     uint32_t unused_range_count = base_range_capacity + document_range_capacity - base_range_count - document_range_count;
     // Gives the unused end of the block back: the arena keeps exactly the ranges.
-    arena_rewind(arena, base_range_count + document_range_count == 0 ? arena_mark
-                                                                     : ranges_end_mark - unused_range_count * sizeof(ByteRange));
+    arena_rewind(arena, base_range_count + document_range_count == 0
+                            ? arena_mark
+                            : ranges_end_mark - unused_range_count * sizeof(ByteRange));
     if (base_range_count > 0) diff->base_ranges = ranges;
     diff->base_range_count = base_range_count;
     if (document_range_count > 0) diff->document_ranges = ranges + base_range_count;

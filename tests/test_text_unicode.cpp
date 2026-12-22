@@ -205,8 +205,7 @@ static bool reference_is_boundary(const ReferenceItem *items, uint32_t index) {
     // GB5
     if (reference_is_control(current)) return true;
     // GB6
-    if (previous == U_GCB_L &&
-        (current == U_GCB_L || current == U_GCB_V || current == U_GCB_LV || current == U_GCB_LVT)) {
+    if (previous == U_GCB_L && (current == U_GCB_L || current == U_GCB_V || current == U_GCB_LV || current == U_GCB_LVT)) {
         return false;
     }
     // GB7
@@ -323,8 +322,8 @@ static ReferenceCluster reference_cluster_next(const ReferenceItem *items, uint3
 }
 
 static bool clusters_are_equal(Cluster first, Cluster second) {
-    return first.size == second.size && first.code_point == second.code_point &&
-           first.cell_count == second.cell_count && first.kind == second.kind;
+    return first.size == second.size && first.code_point == second.code_point && first.cell_count == second.cell_count &&
+           first.kind == second.kind;
 }
 
 // Scratch memory of the tests, reserved once for the whole run. The texts that the cluster
@@ -416,8 +415,8 @@ static void text_report(const char *test_name, uint64_t seed, uint64_t round, St
     constexpr uint64_t REPORTED_SIZE_LIMIT = 96;
     if (reported_text_count == REPORTED_TEXT_LIMIT) return;
     reported_text_count += 1;
-    fprintf(stderr, "%s: seed %llu, round %llu, %llu bytes:", test_name, (unsigned long long)seed,
-            (unsigned long long)round, (unsigned long long)text.size);
+    fprintf(stderr, "%s: seed %llu, round %llu, %llu bytes:", test_name, (unsigned long long)seed, (unsigned long long)round,
+            (unsigned long long)text.size);
     uint64_t reported_size = minimum(text.size, REPORTED_SIZE_LIMIT);
     for (uint64_t offset = 0; offset < reported_size; offset += 1) fprintf(stderr, " %02X", text.data[offset]);
     fprintf(stderr, "%s\n", text.size > REPORTED_SIZE_LIMIT ? " ..." : "");
@@ -768,8 +767,8 @@ static void alphabet_write_text(uint64_t *random_state, Array<uint8_t> *text, ui
 // Damages `text` in up to three places so that it holds invalid bytes of every kind: stray
 // continuation bytes, lead bytes without their continuation, sequences cut short, overlong forms.
 static void text_corrupt(uint64_t *random_state, Array<uint8_t> *text) {
-    static const uint8_t BYTES[] = {0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1,
-                                    0xED, 0xEF, 0xF0, 0xF1, 0xF4, 0xF5, 0xF8, 0xFF, 'a', '\t'};
+    static const uint8_t BYTES[] = {0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0,
+                                    0xE1, 0xED, 0xEF, 0xF0, 0xF1, 0xF4, 0xF5, 0xF8, 0xFF, 'a',  '\t'};
     uint64_t change_count = 1 + random_next(random_state) % 3;
     for (uint64_t change = 0; change < change_count; change += 1) {
         uint8_t byte = BYTES[random_next(random_state) % sizeof(BYTES)];
@@ -803,12 +802,12 @@ static bool code_points_have_clusters(const uint32_t *code_points, uint64_t code
     return offset == text.size && cluster_starts_count_mismatches(array_string(&scratch_text), 1) == 0;
 }
 
-#define CHECK_CLUSTERS(code_points, ...)                                                                               \
-    do {                                                                                                               \
-        const uint32_t checked_code_points[] = code_points;                                                            \
-        const Cluster checked_clusters[] = {__VA_ARGS__};                                                              \
-        CHECK(code_points_have_clusters(checked_code_points, sizeof(checked_code_points) / sizeof(uint32_t),          \
-                                        checked_clusters, sizeof(checked_clusters) / sizeof(Cluster)));               \
+#define CHECK_CLUSTERS(code_points, ...)                                                                                    \
+    do {                                                                                                                    \
+        const uint32_t checked_code_points[] = code_points;                                                                 \
+        const Cluster checked_clusters[] = {__VA_ARGS__};                                                                   \
+        CHECK(code_points_have_clusters(checked_code_points, sizeof(checked_code_points) / sizeof(uint32_t),                \
+                                        checked_clusters, sizeof(checked_clusters) / sizeof(Cluster)));                     \
     } while (false)
 
 #define CODE_POINTS(...) {__VA_ARGS__}
@@ -882,13 +881,12 @@ static void test_documented_cases() {
 
     CHECK_CLUSTERS(CODE_POINTS('a', 'b'), {1, 'a', 1, TEXT}, {1, 'b', 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS('e', COMBINING_ACUTE, 'x'), {3, 'e', 1, TEXT}, {1, 'x', 1, TEXT});
-    CHECK_CLUSTERS(CODE_POINTS(COMBINING_ACUTE, COMBINING_ACUTE, 'x'), {4, COMBINING_ACUTE, 1, TEXT},
-                   {1, 'x', 1, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(COMBINING_ACUTE, COMBINING_ACUTE, 'x'), {4, COMBINING_ACUTE, 1, TEXT}, {1, 'x', 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS('\t', ' '), {1, '\t', 0, ClusterKind::TabCharacter}, {1, ' ', 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS('\r', '\n', 0x00, 0x1F, 0x7F), {1, '\r', 2, CONTROL}, {1, '\n', 2, CONTROL},
                    {1, 0x00, 2, CONTROL}, {1, 0x1F, 2, CONTROL}, {1, 0x7F, 2, CONTROL});
-    CHECK_CLUSTERS(CODE_POINTS(0x80, 0x85, 0x9F, 0xA1), {2, 0x80, 4, CONTROL}, {2, 0x85, 4, CONTROL},
-                   {2, 0x9F, 4, CONTROL}, {2, 0xA1, 1, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(0x80, 0x85, 0x9F, 0xA1), {2, 0x80, 4, CONTROL}, {2, 0x85, 4, CONTROL}, {2, 0x9F, 4, CONTROL},
+                   {2, 0xA1, 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS('\n', COMBINING_ACUTE), {1, '\n', 2, CONTROL}, {2, COMBINING_ACUTE, 1, TEXT});
 
     // Invisible: default ignorable, line and paragraph separator, format, noncharacter, space
@@ -931,10 +929,10 @@ static void test_documented_cases() {
     CHECK_CLUSTERS(CODE_POINTS(0x1F469, 0x1F3FD, ZERO_WIDTH_JOINER, 0x1F680), {15, 0x1F469, 2, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x2764, ZERO_WIDTH_JOINER, 0x2764), {9, 0x2764, 2, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x2764, ZERO_WIDTH_JOINER), {3, 0x2764, 1, TEXT}, {3, ZERO_WIDTH_JOINER, 4, INVISIBLE});
-    CHECK_CLUSTERS(CODE_POINTS(0x2764, ZERO_WIDTH_JOINER, 'a'), {3, 0x2764, 1, TEXT},
-                   {3, ZERO_WIDTH_JOINER, 4, INVISIBLE}, {1, 'a', 1, TEXT});
-    CHECK_CLUSTERS(CODE_POINTS('a', ZERO_WIDTH_JOINER, 0x2764), {1, 'a', 1, TEXT},
-                   {3, ZERO_WIDTH_JOINER, 4, INVISIBLE}, {3, 0x2764, 1, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(0x2764, ZERO_WIDTH_JOINER, 'a'), {3, 0x2764, 1, TEXT}, {3, ZERO_WIDTH_JOINER, 4, INVISIBLE},
+                   {1, 'a', 1, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS('a', ZERO_WIDTH_JOINER, 0x2764), {1, 'a', 1, TEXT}, {3, ZERO_WIDTH_JOINER, 4, INVISIBLE},
+                   {3, 0x2764, 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x2764, ZERO_WIDTH_JOINER, ZERO_WIDTH_JOINER, 0x2764), {3, 0x2764, 1, TEXT},
                    {3, ZERO_WIDTH_JOINER, 4, INVISIBLE}, {3, ZERO_WIDTH_JOINER, 4, INVISIBLE}, {3, 0x2764, 1, TEXT});
     // A spacing mark between the pictograph and the joiner ends GB11.
@@ -942,8 +940,7 @@ static void test_documented_cases() {
                    {3, ZERO_WIDTH_JOINER, 4, INVISIBLE}, {3, 0x2764, 1, TEXT});
 
     // Third exception: tag characters in a cluster that starts with U+1F3F4.
-    CHECK_CLUSTERS(CODE_POINTS(FLAG_BASE, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE007F),
-                   {28, FLAG_BASE, 2, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(FLAG_BASE, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE007F), {28, FLAG_BASE, 2, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x1F3F3, 0xE0067), {4, 0x1F3F3, 1, TEXT}, {4, 0xE0067, 6, INVISIBLE});
     CHECK_CLUSTERS(CODE_POINTS('a', 0xE0067, 0xE007F), {1, 'a', 1, TEXT}, {4, 0xE0067, 6, INVISIBLE},
                    {4, 0xE007F, 6, INVISIBLE});
@@ -951,8 +948,7 @@ static void test_documented_cases() {
     // Fourth exception: joiners and variation selectors behind a letter of another script.
     CHECK_CLUSTERS(CODE_POINTS(0x0628, ZERO_WIDTH_JOINER, 0x0628), {5, 0x0628, 1, TEXT}, {2, 0x0628, 1, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x0628, ZERO_WIDTH_NON_JOINER), {5, 0x0628, 1, TEXT});
-    CHECK_CLUSTERS(CODE_POINTS('a', ZERO_WIDTH_NON_JOINER), {1, 'a', 1, TEXT},
-                   {3, ZERO_WIDTH_NON_JOINER, 4, INVISIBLE});
+    CHECK_CLUSTERS(CODE_POINTS('a', ZERO_WIDTH_NON_JOINER), {1, 'a', 1, TEXT}, {3, ZERO_WIDTH_NON_JOINER, 4, INVISIBLE});
     CHECK_CLUSTERS(CODE_POINTS(0x03B1, ZERO_WIDTH_JOINER), {2, 0x03B1, 1, TEXT}, {3, ZERO_WIDTH_JOINER, 4, INVISIBLE});
     CHECK_CLUSTERS(CODE_POINTS(0x0436, COMBINING_GRAPHEME_JOINER), {2, 0x0436, 1, TEXT},
                    {2, COMBINING_GRAPHEME_JOINER, 4, INVISIBLE});
@@ -978,11 +974,10 @@ static void test_documented_cases() {
     CHECK_CLUSTERS(CODE_POINTS(0x0915, 0x094D, 'a'), {6, 0x0915, 1, TEXT}, {1, 'a', 1, TEXT});
 
     // Hangul, regional indicators, East Asian width.
-    CHECK_CLUSTERS(CODE_POINTS(0x1100, 0x1161, 0x11A8, 0xAC00, 0x11A8, 0xAC01), {9, 0x1100, 2, TEXT},
-                   {6, 0xAC00, 2, TEXT}, {3, 0xAC01, 2, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(0x1100, 0x1161, 0x11A8, 0xAC00, 0x11A8, 0xAC01), {9, 0x1100, 2, TEXT}, {6, 0xAC00, 2, TEXT},
+                   {3, 0xAC01, 2, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x1F1E9, 0x1F1EA, 0x1F1EB), {8, 0x1F1E9, 2, TEXT}, {4, 0x1F1EB, 2, TEXT});
-    CHECK_CLUSTERS(CODE_POINTS(0x1F1E9, COMBINING_ACUTE, 0x1F1EA, 0x1F1EB), {6, 0x1F1E9, 2, TEXT},
-                   {8, 0x1F1EA, 2, TEXT});
+    CHECK_CLUSTERS(CODE_POINTS(0x1F1E9, COMBINING_ACUTE, 0x1F1EA, 0x1F1EB), {6, 0x1F1E9, 2, TEXT}, {8, 0x1F1EA, 2, TEXT});
     CHECK_CLUSTERS(CODE_POINTS(0x4E2D, 0xFF21, 0xFF71, 'a', 0x3099), {3, 0x4E2D, 2, TEXT}, {3, 0xFF21, 2, TEXT},
                    {3, 0xFF71, 1, TEXT}, {4, 'a', 2, TEXT});
 }
@@ -1081,36 +1076,116 @@ static void test_every_code_point_in_context() {
     constexpr uint32_t LINKER = 0x094D;
     constexpr uint32_t HAN = 0x4E00;
     static const uint32_t CONTEXTS[] = {
-        SUBJECT, 'a', '\n',
-        'a', SUBJECT, 'a', '\n',
-        SUBJECT, SUBJECT, SUBJECT, '\n',
-        PREPEND, SUBJECT, '\n',
-        SUBJECT, COMBINING_ACUTE, SPACING_MARK, '\n',
-        HANGUL_L, SUBJECT, '\n',
-        HANGUL_V, SUBJECT, '\n',
-        HANGUL_T, SUBJECT, '\n',
-        SUBJECT, HANGUL_L, '\n',
-        SUBJECT, HANGUL_V, '\n',
-        SUBJECT, HANGUL_T, '\n',
-        REGIONAL_INDICATOR, SUBJECT, REGIONAL_INDICATOR, '\n',
-        SUBJECT, REGIONAL_INDICATOR, REGIONAL_INDICATOR, '\n',
-        PICTOGRAPH, ZERO_WIDTH_JOINER, SUBJECT, '\n',
-        SUBJECT, ZERO_WIDTH_JOINER, PICTOGRAPH, '\n',
-        PICTOGRAPH, SUBJECT, ZERO_WIDTH_JOINER, PICTOGRAPH, '\n',
-        PICTOGRAPH, SUBJECT, PICTOGRAPH, '\n',
-        CONSONANT, LINKER, SUBJECT, '\n',
-        SUBJECT, LINKER, CONSONANT, '\n',
-        CONSONANT, SUBJECT, CONSONANT, '\n',
-        CONSONANT, LINKER, SUBJECT, CONSONANT, '\n',
-        CONSONANT, SUBJECT, LINKER, CONSONANT, '\n',
-        SUBJECT, EMOJI_VARIATION_SELECTOR, '\n',
-        SUBJECT, TEXT_VARIATION_SELECTOR, '\n',
-        SUBJECT, ZERO_WIDTH_NON_JOINER, '\n',
-        SUBJECT, ZERO_WIDTH_JOINER, '\n',
-        SUBJECT, TAG_FIRST, TAG_LAST, '\n',
-        '#', SUBJECT, '\n',
-        HAN, SUBJECT, HAN, '\n',
-        FLAG_BASE, SUBJECT, TAG_LAST, '\n',
+        SUBJECT,
+        'a',
+        '\n',
+        'a',
+        SUBJECT,
+        'a',
+        '\n',
+        SUBJECT,
+        SUBJECT,
+        SUBJECT,
+        '\n',
+        PREPEND,
+        SUBJECT,
+        '\n',
+        SUBJECT,
+        COMBINING_ACUTE,
+        SPACING_MARK,
+        '\n',
+        HANGUL_L,
+        SUBJECT,
+        '\n',
+        HANGUL_V,
+        SUBJECT,
+        '\n',
+        HANGUL_T,
+        SUBJECT,
+        '\n',
+        SUBJECT,
+        HANGUL_L,
+        '\n',
+        SUBJECT,
+        HANGUL_V,
+        '\n',
+        SUBJECT,
+        HANGUL_T,
+        '\n',
+        REGIONAL_INDICATOR,
+        SUBJECT,
+        REGIONAL_INDICATOR,
+        '\n',
+        SUBJECT,
+        REGIONAL_INDICATOR,
+        REGIONAL_INDICATOR,
+        '\n',
+        PICTOGRAPH,
+        ZERO_WIDTH_JOINER,
+        SUBJECT,
+        '\n',
+        SUBJECT,
+        ZERO_WIDTH_JOINER,
+        PICTOGRAPH,
+        '\n',
+        PICTOGRAPH,
+        SUBJECT,
+        ZERO_WIDTH_JOINER,
+        PICTOGRAPH,
+        '\n',
+        PICTOGRAPH,
+        SUBJECT,
+        PICTOGRAPH,
+        '\n',
+        CONSONANT,
+        LINKER,
+        SUBJECT,
+        '\n',
+        SUBJECT,
+        LINKER,
+        CONSONANT,
+        '\n',
+        CONSONANT,
+        SUBJECT,
+        CONSONANT,
+        '\n',
+        CONSONANT,
+        LINKER,
+        SUBJECT,
+        CONSONANT,
+        '\n',
+        CONSONANT,
+        SUBJECT,
+        LINKER,
+        CONSONANT,
+        '\n',
+        SUBJECT,
+        EMOJI_VARIATION_SELECTOR,
+        '\n',
+        SUBJECT,
+        TEXT_VARIATION_SELECTOR,
+        '\n',
+        SUBJECT,
+        ZERO_WIDTH_NON_JOINER,
+        '\n',
+        SUBJECT,
+        ZERO_WIDTH_JOINER,
+        '\n',
+        SUBJECT,
+        TAG_FIRST,
+        TAG_LAST,
+        '\n',
+        '#',
+        SUBJECT,
+        '\n',
+        HAN,
+        SUBJECT,
+        HAN,
+        '\n',
+        FLAG_BASE,
+        SUBJECT,
+        TAG_LAST,
+        '\n',
     };
     uint64_t stride = round_divisor > 1 ? round_divisor * 2 + 1 : 1;
     uint64_t mismatch_count = 0;
@@ -1295,8 +1370,7 @@ static void test_every_short_text() {
         uint32_t code_point = alphabet.code_points[index];
         const OracleProperties *properties = oracle_get(code_point);
         uint64_t key = alphabet_group_key(code_point) | (uint64_t)properties->is_emoji << 32 |
-                       (uint64_t)properties->is_other_script_letter << 33 |
-                       (uint64_t)properties->is_control_code << 34;
+                       (uint64_t)properties->is_other_script_letter << 33 | (uint64_t)properties->is_control_code << 34;
         bool is_known = false;
         for (uint32_t known = 0; known < representative_count; known += 1) {
             if (representative_keys[known] == key) is_known = true;
@@ -1417,8 +1491,8 @@ static void test_combining_mark_megabyte() {
     CHECK((double)elapsed_times.thread_nanoseconds / (double)text.size < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
 
     // Both functions have to walk back to the letter to know where the clusters of the run start.
-    static const uint64_t OFFSETS[] = {0, 1, 2, 62, 63, 64, 65, 126, 127, 128, 190, 191, 192, 4096,
-                                       65535, 65536, 524287, 524288, 1000000};
+    static const uint64_t OFFSETS[] = {0,   1,   2,   62,   63,    64,    65,     126,    127,    128,
+                                       190, 191, 192, 4096, 65535, 65536, 524287, 524288, 1000000};
     uint64_t mismatch_count = 0;
     uint64_t start_nanoseconds = time_now_nanoseconds();
     for (uint64_t index = 0; index < sizeof(OFFSETS) / sizeof(uint64_t) + 130; index += 1) {
@@ -1580,7 +1654,7 @@ static void test_zero_width_joiner_chains() {
 // Every kind of invalid UTF-8, alone and between valid neighbours: each invalid byte must be one
 // InvalidByte cluster, and no cluster may reach across it.
 static void test_invalid_utf8() {
-    static const uint8_t TAILS[] = {0x00, 'a', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0,
+    static const uint8_t TAILS[] = {0x00, 'a',  0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0,
                                     0xBF, 0xC0, 0xC2, 0xE0, 0xED, 0xF0, 0xF4, 0xFF};
     constexpr uint64_t TAIL_COUNT = sizeof(TAILS);
     uint64_t mismatch_count = 0;
@@ -2154,8 +2228,7 @@ static const char *measured_text_name(MeasuredText kind) {
 }
 
 // Appends one of the `count` code points that start with `first`.
-static void text_append_random_code_point(Array<uint8_t> *text, uint64_t *random_state, uint32_t first,
-                                          uint32_t count) {
+static void text_append_random_code_point(Array<uint8_t> *text, uint64_t *random_state, uint32_t first, uint32_t count) {
     text_append_code_point(text, first + (uint32_t)(random_next(random_state) % count));
 }
 
@@ -2282,8 +2355,8 @@ static void measure_speed() {
             best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
         }
         double nanoseconds_per_byte = (double)best_nanoseconds / (double)text.count;
-        printf("text_unicode: cluster_next over %llu MB of %s: %.2f ns per byte\n",
-               (unsigned long long)(text.count >> 20), name, nanoseconds_per_byte);
+        printf("text_unicode: cluster_next over %llu MB of %s: %.2f ns per byte\n", (unsigned long long)(text.count >> 20),
+               name, nanoseconds_per_byte);
         CHECK(cell_total > 0 && cell_total <= 2 * text.count);
         CHECK((double)best_thread_nanoseconds / (double)text.count < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
 
@@ -2305,8 +2378,7 @@ static void measure_speed() {
             best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
         }
         double nanoseconds_per_call = (double)best_nanoseconds / (double)call_count;
-        printf("text_unicode: cluster_start_before at random offsets of %s: %.1f ns per call\n", name,
-               nanoseconds_per_call);
+        printf("text_unicode: cluster_start_before at random offsets of %s: %.1f ns per call\n", name, nanoseconds_per_call);
         CHECK(start_total < REPEAT_COUNT * call_count * SEGMENT_SIZE);
         CHECK((double)best_thread_nanoseconds / (double)call_count < CLUSTER_START_NANOSECONDS_PER_CALL_BOUND);
     }

@@ -15,21 +15,21 @@ constexpr float ROW_HEIGHT_FACTOR_MAXIMUM = 3.0f;
 constexpr uint64_t SETTINGS_FILE_SIZE_LIMIT = 256 * 1024;
 
 struct Settings {
-    String theme_name;                // theme: a built-in theme, or <name>.theme in the "themes" directory beside the settings file
-    String font_family;               // font_family: empty for the system monospaced font
-    float font_size;                  // font_size: points, FONT_SIZE_MINIMUM to FONT_SIZE_MAXIMUM; 0 for the size of the theme
-    float row_height_factor;          // row_height: multiple of the font's natural line height
-    uint32_t tab_width;               // tab_width: cells between tab stops, 1 to TAB_WIDTH_LIMIT
-    uint32_t indent_width;            // indent_width: cells per indentation level, 1 to TAB_WIDTH_LIMIT
-    bool should_indent_with_spaces;   // indent_with_spaces
+    String theme_name; // theme: a built-in theme, or <name>.theme in the "themes" directory beside the settings file
+    String font_family; // font_family: empty for the system monospaced font
+    float font_size; // font_size: points, FONT_SIZE_MINIMUM to FONT_SIZE_MAXIMUM; 0 for the size of the theme
+    float row_height_factor; // row_height: multiple of the font's natural line height
+    uint32_t tab_width; // tab_width: cells between tab stops, 1 to TAB_WIDTH_LIMIT
+    uint32_t indent_width; // indent_width: cells per indentation level, 1 to TAB_WIDTH_LIMIT
+    bool should_indent_with_spaces; // indent_with_spaces
     // detect_indentation: a document that already has indented lines keeps its own style (tab
     // characters, or spaces of the width it uses) instead of indent_with_spaces and indent_width.
     bool should_detect_indentation;
-    bool should_wrap_lines;           // wrap_lines: soft line wrap at the edge of the viewport
-    bool should_show_line_numbers;    // show_line_numbers
-    bool should_show_ghost_rows;      // show_ghost_rows: when off, removed lines are only marked in the gutter
-    bool should_blink_caret;          // blink_caret
-    bool should_restore_session;      // restore_session: started without arguments, reopen the projects and tabs of the last run
+    bool should_wrap_lines; // wrap_lines: soft line wrap at the edge of the viewport
+    bool should_show_line_numbers; // show_line_numbers
+    bool should_show_ghost_rows; // show_ghost_rows: when off, removed lines are only marked in the gutter
+    bool should_blink_caret; // blink_caret
+    bool should_restore_session; // restore_session: started without arguments, reopen the projects and tabs of the last run
 };
 
 void settings_set_defaults(Settings *settings);

@@ -182,8 +182,8 @@ struct View {
 struct ViewOptions {
     uint32_t indent_width;             // cells per indentation level
     bool should_indent_with_spaces;
-    String line_terminator;            // "\n" or "\r\n": what InsertLineTerminator inserts and what pasted line terminators become
-    String line_comment_prefix;        // empty when the language has no line comment
+    String line_terminator; // "\n" or "\r\n": what InsertLineTerminator inserts and what pasted line terminators become
+    String line_comment_prefix; // empty when the language has no line comment
     // A line terminator inserted after one of these ASCII characters (ignoring spaces after it)
     // starts the new line one level deeper, for example "{[(" or "{[(:".
     String indent_increasing_characters;
@@ -229,10 +229,10 @@ void view_follow_document(View *view, const Document *document);
 enum struct ViewCommand : uint8_t {
     // Movement. Each caret moves; the anchor follows it unless the selection is being extended.
     // Selections that overlap or touch afterwards are joined. NothingToDo when no selection changed.
-    MoveLeft,              // one cluster; a selection that is not being extended collapses to its start instead
+    MoveLeft, // one cluster; a selection that is not being extended collapses to its start instead
     MoveRight,
-    MoveWordLeft,          // to the previous start of a word, in an earlier line if need be
-    MoveWordRight,         // to the next end of a word
+    MoveWordLeft, // to the previous start of a word, in an earlier line if need be
+    MoveWordRight, // to the next end of a word
     // One row of the document, keeping the preferred cell; ghost rows are skipped. From the first
     // row the caret goes to the start of the document and from the last row to its end, and
     // keeps no preferred cell.
@@ -253,33 +253,33 @@ enum struct ViewCommand : uint8_t {
     //     distance and row count, added up over the carets, is within the second half; else 1.
     MovePageUp,
     MovePageDown,
-    MoveRowStart,          // to the first cluster of the row that is not whitespace; if already there, to the row start
+    MoveRowStart, // to the first cluster of the row that is not whitespace; if already there, to the row start
     MoveRowEnd,
     MoveLineStart,
-    MoveLineEnd,           // in front of the line terminator
+    MoveLineEnd, // in front of the line terminator
     MoveDocumentStart,
     MoveDocumentEnd,
 
     // Selections.
     SelectAll,
-    SelectLines,           // extends every selection to the lines it touches, line terminators included
-    SelectWord,            // every empty selection becomes the word at its caret, if there is one
+    SelectLines, // extends every selection to the lines it touches, line terminators included
+    SelectWord, // every empty selection becomes the word at its caret, if there is one
     // A further caret on the previous or next document row at the main caret's cell. It becomes
     // the main selection and keeps that cell as its preferred cell, so that repeating the command
     // makes a column of carets. NothingToDo at the first or last row.
     AddCaretAbove,
     AddCaretBelow,
-    KeepMainSelection,     // drops every other selection; if there is only one, collapses it to its caret
+    KeepMainSelection, // drops every other selection; if there is only one, collapses it to its caret
 
     // Edits. Each applies to every selection, is one document_apply_edits call and forms one undo
     // group, except that consecutive DeleteLeft or consecutive DeleteRight commands share one.
     // NothingToDo when there is nothing to remove or to change.
-    DeleteLeft,            // the selection, or one cluster when it is empty; a line terminator counts as one
+    DeleteLeft, // the selection, or one cluster when it is empty; a line terminator counts as one
     DeleteRight,
-    DeleteWordLeft,        // the selection, or from the caret to where MoveWordLeft would take it
+    DeleteWordLeft, // the selection, or from the caret to where MoveWordLeft would take it
     DeleteWordRight,
-    DeleteToRowStart,      // the selection, or back to the start of the caret's row; at a row start like DeleteLeft
-    DeleteToLineEnd,       // the selection, or up to the line terminator; at the end of a line, the line terminator
+    DeleteToRowStart, // the selection, or back to the start of the caret's row; at a row start like DeleteLeft
+    DeleteToLineEnd, // the selection, or up to the line terminator; at the end of a line, the line terminator
     // Replaces every selection with options->line_terminator and the indentation in front of the
     // caret in its line, of which at most VIEW_INDENTATION_SIZE_LIMIT bytes are copied, and one
     // level more behind one of options->indent_increasing_characters. A level is a tab character
@@ -328,7 +328,7 @@ enum struct ViewCommand : uint8_t {
 
 enum struct ViewResult : uint8_t {
     Ok,
-    NothingToDo,   // the command had no effect: undo without history, movement at the end, no line comment
+    NothingToDo, // the command had no effect: undo without history, movement at the end, no line comment
     // A limit of the document or VIEW_SELECTION_LIMIT would be exceeded, the command would need
     // more than DOCUMENT_EDITS_PER_CALL_LIMIT edits, would copy more than VIEW_COPIED_SIZE_LIMIT
     // bytes or would do more work than VIEW_WORK_LIMIT, or an undo or redo is unfinished. Neither

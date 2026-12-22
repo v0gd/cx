@@ -377,8 +377,8 @@ void session_restore(App *app) {
         session_report(app, MessageKind::Warning, string_literal("the session file is damaged and was not used"),
                        FileResult::Ok);
     }
-    session->should_set_file_aside = result != FileResult::Ok || parse_result != SessionParseResult::Ok ||
-                                     session->restore_left_out_block_count > 0;
+    session->should_set_file_aside =
+        result != FileResult::Ok || parse_result != SessionParseResult::Ok || session->restore_left_out_block_count > 0;
     if (result != FileResult::Ok || parse_result != SessionParseResult::Ok) {
         session->restore_content = {};
         arena_rewind(arena, 0);

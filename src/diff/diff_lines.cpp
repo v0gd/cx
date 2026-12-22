@@ -129,7 +129,8 @@ static uint64_t diff_lines_common_suffix(const uint64_t *base_hashes_end, const 
         }
         uint64_t chunk_line_count = minimum(line_limit - line_count, DIFF_LINES_CONTROL_INTERVAL);
         uint64_t chunk_end = line_count + chunk_line_count;
-        if (memcmp(base_hashes_end - chunk_end, document_hashes_end - chunk_end, chunk_line_count * sizeof(uint64_t)) != 0) break;
+        if (memcmp(base_hashes_end - chunk_end, document_hashes_end - chunk_end, chunk_line_count * sizeof(uint64_t)) != 0)
+            break;
         line_count = chunk_end;
     }
     while (line_count < line_limit && *(base_hashes_end - line_count - 1) == *(document_hashes_end - line_count - 1)) {
@@ -383,7 +384,8 @@ static void diff_lines_trim_region(DiffLinesState *state, DiffLinesRegion *regio
 }
 
 static uint64_t diff_lines_region_line_count(DiffLinesRegion region) {
-    return (uint64_t)(region.base_end_line - region.base_start_line) + (region.document_end_line - region.document_start_line);
+    return (uint64_t)(region.base_end_line - region.base_start_line) +
+           (region.document_end_line - region.document_start_line);
 }
 
 // Entries diff_lines_find_middle needs in each of its two arrays.
@@ -604,7 +606,8 @@ static bool diff_lines_match_script(DiffLinesState *state, DiffLinesRegion first
                 round_limit = maximum((uint64_t)affordable_round_limit, DIFF_LINES_SCRIPT_ROUND_LIMIT);
             }
         }
-        DiffLinesRegion smaller = {region.base_start_line, middle_base_line, region.document_start_line, middle_document_line};
+        DiffLinesRegion smaller = {region.base_start_line, middle_base_line, region.document_start_line,
+                                   middle_document_line};
         DiffLinesRegion larger = {middle_base_line, region.base_end_line, middle_document_line, region.document_end_line};
         ASSERT(diff_lines_region_line_count(smaller) > 0 && diff_lines_region_line_count(larger) > 0);
         if (diff_lines_region_line_count(smaller) > diff_lines_region_line_count(larger)) {
@@ -647,8 +650,9 @@ static bool diff_lines_split_region(DiffLinesState *state, DiffLinesRegion regio
     }
     if (!state->is_complete || rarest_pair_count == UINT64_MAX) return state->matched_line_count > matched_line_count;
 
-    bool has_anchors = unique_line_count > 0 || (rarest_pair_count <= DIFF_LINES_ANCHOR_PAIR_LIMIT &&
-                                                 diff_lines_region_line_count(region) <= DIFF_LINES_ANCHOR_REGION_LINE_LIMIT);
+    bool has_anchors =
+        unique_line_count > 0 || (rarest_pair_count <= DIFF_LINES_ANCHOR_PAIR_LIMIT &&
+                                  diff_lines_region_line_count(region) <= DIFF_LINES_ANCHOR_REGION_LINE_LIMIT);
     if (!has_anchors) {
         diff_lines_match_script(state, region, true, scratch);
         return state->matched_line_count > matched_line_count;
@@ -713,7 +717,8 @@ static void diff_lines_match_lines(DiffLinesState *state, Arena *scratch) {
             region.base_end_line += 1;
             diff_lines_is_cancelled_at(state, region.base_end_line);
         }
-        while (region.document_end_line < state->document_line_count && state->document_is_matched[region.document_end_line] == 0) {
+        while (region.document_end_line < state->document_line_count &&
+               state->document_is_matched[region.document_end_line] == 0) {
             region.document_end_line += 1;
             diff_lines_is_cancelled_at(state, region.document_end_line);
         }
@@ -753,8 +758,9 @@ static void diff_lines_match_lines(DiffLinesState *state, Arena *scratch) {
 
 // Appends a hunk behind the hunks this call has appended since `first_hunk`, or widens the last of
 // them to cover it when the array is full.
-static void diff_lines_append_hunk(Array<DiffHunk> *hunks, uint64_t first_hunk, uint64_t base_first_line, uint64_t base_line_count,
-                                   uint64_t document_first_line, uint64_t document_line_count, bool *is_complete) {
+static void diff_lines_append_hunk(Array<DiffHunk> *hunks, uint64_t first_hunk, uint64_t base_first_line,
+                                   uint64_t base_line_count, uint64_t document_first_line, uint64_t document_line_count,
+                                   bool *is_complete) {
     DiffHunk *hunk = array_append(hunks);
     if (hunk != nullptr) {
         *hunk = {base_first_line, base_line_count, document_first_line, document_line_count};
@@ -822,11 +828,13 @@ static void diff_lines_append_hunks(DiffLinesState *state, Array<DiffHunk> *hunk
 }
 
 bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uint64_t *document_hashes,
-                uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks, JobControl *control) {
+                uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks,
+                JobControl *control) {
     uint64_t first_hunk = hunks->count;
     bool is_complete = true;
     uint64_t common_line_limit = minimum(base_line_count, document_line_count);
-    uint64_t prefix_line_count = diff_lines_common_prefix(base_hashes, document_hashes, common_line_limit, control, &is_complete);
+    uint64_t prefix_line_count =
+        diff_lines_common_prefix(base_hashes, document_hashes, common_line_limit, control, &is_complete);
     uint64_t suffix_line_count = 0;
     if (is_complete) {
         suffix_line_count = diff_lines_common_suffix(base_hashes + base_line_count, document_hashes + document_line_count,

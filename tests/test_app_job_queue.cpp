@@ -93,7 +93,8 @@ static bool test_deadline_has_passed(uint64_t deadline) {
     return true;
 }
 
-static bool test_counter_wait_with_timeout(TestPool *pool, uint32_t counter_index, uint32_t target, uint64_t timeout_nanoseconds) {
+static bool test_counter_wait_with_timeout(TestPool *pool, uint32_t counter_index, uint32_t target,
+                                           uint64_t timeout_nanoseconds) {
     uint64_t deadline = test_deadline_begin(timeout_nanoseconds);
     while (pool->counters[counter_index].load() < target) {
         if (test_deadline_has_passed(deadline)) return false;
@@ -347,7 +348,8 @@ static void test_allocation_limit_with_finished_jobs() {
     TestPool pool;
     test_pool_create(&pool, JOB_LIMIT + 1);
     test_pool_start_workers(&pool, 4);
-    for (uint32_t count = 0; count < JOB_LIMIT; count += 1) test_pool_start_job(&pool, count % 3 == 0 ? 9 : JOB_LANE_NONE, TEST_JOB_EMPTY);
+    for (uint32_t count = 0; count < JOB_LIMIT; count += 1)
+        test_pool_start_job(&pool, count % 3 == 0 ? 9 : JOB_LANE_NONE, TEST_JOB_EMPTY);
     CHECK(job_queue_allocate(&pool.queue) == INVALID_INDEX);
     CHECK(test_queue_wait_for_unfinished_count(&pool.queue, 0));
     CHECK(job_queue_allocate(&pool.queue) == INVALID_INDEX);
@@ -444,7 +446,8 @@ static void test_jobs_without_lane_run_in_parallel() {
     for (uint32_t count = 0; count < TEST_WORKER_LIMIT; count += 1) {
         test_pool_start_job(&pool, JOB_LANE_NONE, test_job_gated(0, 0, TEST_WORKER_LIMIT));
     }
-    for (uint32_t count = 0; count < TEST_WORKER_LIMIT; count += 1) CHECK(test_pool_wait_and_take_job(&pool) != INVALID_INDEX);
+    for (uint32_t count = 0; count < TEST_WORKER_LIMIT; count += 1)
+        CHECK(test_pool_wait_and_take_job(&pool) != INVALID_INDEX);
     job_queue_close(&pool.queue);
     test_pool_join_workers(&pool);
     bool has_worker_run[TEST_WORKER_LIMIT] = {};
@@ -471,7 +474,8 @@ static void test_take_order_is_finish_order() {
     test_pool_start_workers(&pool, JOB_COUNT);
     uint64_t random_state = 5;
     for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
-        for (uint32_t counter_index = 0; counter_index < TEST_COUNTER_COUNT; counter_index += 1) pool.counters[counter_index].store(0);
+        for (uint32_t counter_index = 0; counter_index < TEST_COUNTER_COUNT; counter_index += 1)
+            pool.counters[counter_index].store(0);
         uint32_t record_indices[JOB_COUNT];
         for (uint32_t count = 0; count < JOB_COUNT; count += 1) {
             record_indices[count] = test_pool_start_job(&pool, JOB_LANE_NONE, test_job_gated(JOB_COUNT, count, 1));
@@ -549,7 +553,8 @@ static void test_lane_blocks_only_its_own_jobs() {
     CHECK(records[first_of_lane].end_time < records[second_of_lane].begin_time);
     CHECK(records[second_of_lane].end_time < records[third_of_lane].begin_time);
     for (uint32_t record_index = 0; record_index < pool.record_count; record_index += 1) {
-        CHECK(records[record_index].run_count == 1 && records[record_index].take_count == 1 && !records[record_index].has_timed_out);
+        CHECK(records[record_index].run_count == 1 && records[record_index].take_count == 1 &&
+              !records[record_index].has_timed_out);
     }
     test_pool_destroy(&pool);
 }
@@ -652,12 +657,14 @@ static void test_background_jobs_leave_workers() {
     CHECK(pool.counters[1].load() == 2 && job_queue_unfinished_count(&pool.queue) == BACKGROUND_COUNT);
 
     pool.counters[0].store(1);
-    for (uint32_t count = 0; count < BACKGROUND_COUNT; count += 1) CHECK(test_pool_wait_and_take_job(&pool) < BACKGROUND_COUNT);
+    for (uint32_t count = 0; count < BACKGROUND_COUNT; count += 1)
+        CHECK(test_pool_wait_and_take_job(&pool) < BACKGROUND_COUNT);
     job_queue_close(&pool.queue);
     test_pool_join_workers(&pool);
     TestRecord *records = pool.records;
     for (uint32_t record_index = 0; record_index < pool.record_count; record_index += 1) {
-        CHECK(records[record_index].run_count == 1 && records[record_index].take_count == 1 && !records[record_index].has_timed_out);
+        CHECK(records[record_index].run_count == 1 && records[record_index].take_count == 1 &&
+              !records[record_index].has_timed_out);
     }
     for (uint32_t record_index = BACKGROUND_COUNT; record_index < pool.record_count; record_index += 1) {
         CHECK(records[record_index].worker_index != records[0].worker_index);
@@ -712,7 +719,8 @@ static void test_background_limit_raised() {
     test_pool_create(&pool, 3);
     job_queue_set_background_limit(&pool.queue, 0);
     test_pool_start_workers(&pool, 3);
-    for (uint32_t count = 0; count < 3; count += 1) test_pool_start_background_job(&pool, JOB_LANE_NONE, test_job_gated(1, 0, 1));
+    for (uint32_t count = 0; count < 3; count += 1)
+        test_pool_start_background_job(&pool, JOB_LANE_NONE, test_job_gated(1, 0, 1));
     // A limit of 0 is taken as 1.
     CHECK(test_counter_wait(&pool, 1, 1));
     CHECK(test_queue_wait_for_waiting_workers(&pool.queue, 2));
@@ -803,7 +811,8 @@ enum struct TestTakeMode : uint8_t {
 static void test_random_check(bool condition, const char *what, uint32_t worker_count, uint64_t seed, uint64_t round) {
     CHECK(condition);
     if (!condition && test_failure_count <= 20) {
-        printf("  %s: %u workers, seed %llu, round %llu\n", what, worker_count, (unsigned long long)seed, (unsigned long long)round);
+        printf("  %s: %u workers, seed %llu, round %llu\n", what, worker_count, (unsigned long long)seed,
+               (unsigned long long)round);
     }
 }
 
@@ -837,8 +846,10 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
             uint32_t job_index = job_queue_allocate(&pool.queue);
             if (job_index == INVALID_INDEX) {
                 is_full = true;
-                test_random_check(untaken_count == JOB_LIMIT, "allocation failed below JOB_LIMIT", worker_count, seed, round);
-                if (untaken_count == 0) test_abandon("no job can be allocated although every started job was taken and released");
+                test_random_check(untaken_count == JOB_LIMIT, "allocation failed below JOB_LIMIT", worker_count, seed,
+                                  round);
+                if (untaken_count == 0)
+                    test_abandon("no job can be allocated although every started job was taken and released");
             } else if (random % 16 == 0) {
                 test_random_check(!is_started[job_index], "allocated a job that is in use", worker_count, seed, round);
                 job_queue_release(&pool.queue, job_index);
@@ -873,7 +884,8 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
         if (mode == TestTakeMode::Mixed) take_limit = (uint32_t)(random >> 48) % 4;
         if (should_wait) take_limit = maximum<uint32_t>(take_limit, 1);
         for (uint32_t take = 0; take < take_limit && untaken_count > 0; take += 1) {
-            uint32_t record_index = should_wait && take == 0 ? test_pool_wait_and_take_job(&pool) : test_pool_take_job(&pool);
+            uint32_t record_index =
+                should_wait && take == 0 ? test_pool_wait_and_take_job(&pool) : test_pool_take_job(&pool);
             if (record_index == INVALID_INDEX) {
                 if (should_wait && take == 0) test_abandon("no job finished within the timeout");
                 break;
@@ -919,8 +931,8 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
         uint64_t blocked_until_time = 0;
         for (uint32_t lane_index = 0; lane_index < TEST_LANE_COUNT; lane_index += 1) {
             if (record->lane != TEST_LANES[lane_index]) continue;
-            test_random_check(lane_end_times[lane_index] < record->begin_time, "jobs of a lane overlapped or ran out of order",
-                              worker_count, seed, record_index);
+            test_random_check(lane_end_times[lane_index] < record->begin_time,
+                              "jobs of a lane overlapped or ran out of order", worker_count, seed, record_index);
             blocked_until_time = lane_finished_times[lane_index];
             lane_end_times[lane_index] = record->end_time;
             lane_finished_times[lane_index] = record->finished_time;
@@ -929,18 +941,20 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
         // worker even called job_queue_wait. That is an error when this job could have run at that
         // moment: when the job of its lane before it had finished before the other job's worker
         // called job_queue_wait.
-        uint32_t window_end_index = (uint32_t)minimum<uint64_t>((uint64_t)record_index + 1 + ORDER_WINDOW_COUNT, pool.record_count);
+        uint32_t window_end_index =
+            (uint32_t)minimum<uint64_t>((uint64_t)record_index + 1 + ORDER_WINDOW_COUNT, pool.record_count);
         for (uint32_t later_index = record_index + 1; later_index < window_end_index; later_index += 1) {
             TestRecord *later = &pool.records[later_index];
             bool is_passed_over = later->begin_time < record->wait_time && blocked_until_time < later->wait_time;
             if (is_passed_over) {
-                test_random_check(false, "a job ran before a job that was started earlier and could run", worker_count, seed, record_index);
+                test_random_check(false, "a job ran before a job that was started earlier and could run", worker_count, seed,
+                                  record_index);
                 break;
             }
         }
         if (worker_count == 1) {
-            test_random_check(previous_begin_time < record->begin_time, "one worker did not run in start order", worker_count,
-                              seed, record_index);
+            test_random_check(previous_begin_time < record->begin_time, "one worker did not run in start order",
+                              worker_count, seed, record_index);
             test_random_check(record->take_sequence == record_index, "one worker's jobs were not taken in start order",
                               worker_count, seed, record_index);
             previous_begin_time = record->begin_time;
@@ -952,8 +966,8 @@ static void test_random_jobs(uint32_t worker_count, uint32_t job_count, uint64_t
     uint64_t latest_end_time = 0;
     for (uint32_t take_sequence = 0; take_sequence < job_count; take_sequence += 1) {
         TestRecord *record = &pool.records[taken_record_indices[take_sequence]];
-        test_random_check(record->finished_time > latest_end_time, "a job was taken after one that finished later", worker_count,
-                          seed, take_sequence);
+        test_random_check(record->finished_time > latest_end_time, "a job was taken after one that finished later",
+                          worker_count, seed, take_sequence);
         latest_end_time = maximum(latest_end_time, record->end_time);
     }
     printf("random jobs: %u jobs, %u workers (%u ran jobs), seed %llu\n", job_count, worker_count, busy_worker_count,
@@ -975,7 +989,8 @@ static void test_measure_round_trip() {
     ASSERT(durations != nullptr && rounds != nullptr);
     uint64_t total_duration = 0;
     for (uint32_t round = 0; round < round_count; round += 1) {
-        if (!test_queue_wait_for_waiting_workers(&pool.queue, 1)) test_abandon("the worker did not return to job_queue_wait");
+        if (!test_queue_wait_for_waiting_workers(&pool.queue, 1))
+            test_abandon("the worker did not return to job_queue_wait");
         uint64_t start_time = time_now_nanoseconds();
         uint32_t job_index = job_queue_allocate(&pool.queue);
         ASSERT(job_index != INVALID_INDEX);
@@ -986,7 +1001,8 @@ static void test_measure_round_trip() {
         uint64_t deadline = start_time + TEST_TIMEOUT_NANOSECONDS;
         while (taken_index == INVALID_INDEX) {
             taken_index = job_queue_take_finished(&pool.queue);
-            if (taken_index == INVALID_INDEX && time_now_nanoseconds() > deadline) test_abandon("the job did not finish within the timeout");
+            if (taken_index == INVALID_INDEX && time_now_nanoseconds() > deadline)
+                test_abandon("the job did not finish within the timeout");
         }
         durations[round] = time_now_nanoseconds() - start_time;
         total_duration += durations[round];
@@ -1001,8 +1017,9 @@ static void test_measure_round_trip() {
     printf("round trip of an empty job with an idle worker: minimum %.2f, median %.2f, mean %.2f, 99th percentile %.2f, "
            "maximum %.2f microseconds (%u rounds)\n",
            (double)durations[0] / 1000.0, (double)durations[round_count / 2] / 1000.0,
-           (double)total_duration / 1000.0 / (double)round_count, (double)durations[(uint64_t)round_count * 99 / 100] / 1000.0,
-           (double)durations[round_count - 1] / 1000.0, round_count);
+           (double)total_duration / 1000.0 / (double)round_count,
+           (double)durations[(uint64_t)round_count * 99 / 100] / 1000.0, (double)durations[round_count - 1] / 1000.0,
+           round_count);
     arena_destroy(&arena);
     test_pool_destroy(&pool);
 }
@@ -1036,7 +1053,8 @@ static void test_measure_throughput(uint32_t worker_count) {
     TestCountingWorker workers[TEST_WORKER_LIMIT] = {};
     for (uint32_t worker_index = 0; worker_index < worker_count; worker_index += 1) {
         workers[worker_index].queue = &queue;
-        int32_t result = pthread_create(&workers[worker_index].thread, nullptr, test_counting_worker_run, &workers[worker_index]);
+        int32_t result =
+            pthread_create(&workers[worker_index].thread, nullptr, test_counting_worker_run, &workers[worker_index]);
         ASSERT(result == 0);
     }
     uint64_t started_count = 0;

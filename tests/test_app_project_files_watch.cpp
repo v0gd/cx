@@ -53,7 +53,8 @@ static void run_until_unreadable(uint32_t project_index) {
     uint64_t start = time_now_nanoseconds();
     while (test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
         const ProjectFileIndex *index = project_files_index(&app, project_index);
-        if (index->entry_count == 1 && index->entries[0].is_unreadable && !project_files_is_building(&app, project_index)) break;
+        if (index->entry_count == 1 && index->entries[0].is_unreadable && !project_files_is_building(&app, project_index))
+            break;
         run_for(50000000);
     }
 }

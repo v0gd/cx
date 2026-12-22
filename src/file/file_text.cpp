@@ -207,7 +207,8 @@ FileResult file_text_detect(String file_bytes, FileTextFormat *format, JobContro
     bool is_utf32 = bytes_start_with(file_bytes, UTF32_LITTLE_ENDIAN_MARK, sizeof(UTF32_LITTLE_ENDIAN_MARK)) ||
                     bytes_start_with(file_bytes, UTF32_BIG_ENDIAN_MARK, sizeof(UTF32_BIG_ENDIAN_MARK));
     bool is_big_endian = bytes_start_with(file_bytes, UTF16_BIG_ENDIAN_MARK, sizeof(UTF16_BIG_ENDIAN_MARK));
-    bool is_utf16 = is_big_endian || bytes_start_with(file_bytes, UTF16_LITTLE_ENDIAN_MARK, sizeof(UTF16_LITTLE_ENDIAN_MARK));
+    bool is_utf16 =
+        is_big_endian || bytes_start_with(file_bytes, UTF16_LITTLE_ENDIAN_MARK, sizeof(UTF16_LITTLE_ENDIAN_MARK));
     if (!is_utf32 && !is_utf16) return FileResult::Ok;
 
     format->is_unconverted = true;
@@ -324,7 +325,7 @@ FileResult file_text_scan(FileText *text, JobControl *control) {
         }
     }
     text->line_terminator = carriage_return_line_feed_count > line_feed_count ? LineTerminator::CarriageReturnLineFeed
-                                                                               : LineTerminator::LineFeed;
+                                                                              : LineTerminator::LineFeed;
     text->has_mixed_line_terminators = carriage_return_line_feed_count > 0 && line_feed_count > 0;
 
     text->is_valid_utf8 = true;

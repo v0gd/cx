@@ -173,7 +173,8 @@ static bool test_link_target_resolve(const char *directory, const char *target, 
         } else if (name_size > 0 && !(name_size == 1 && name[0] == '.')) {
             char next[PATH_MAX];
             if (current_size + 1 + name_size >= PATH_MAX) return false;
-            int32_t next_size = snprintf(next, sizeof(next), "%s/%.*s", current_size == 1 ? "" : current, (int)name_size, name);
+            int32_t next_size =
+                snprintf(next, sizeof(next), "%s/%.*s", current_size == 1 ? "" : current, (int)name_size, name);
             struct stat status;
             char next_target[PATH_MAX];
             ssize_t next_target_size = -1;
@@ -237,7 +238,9 @@ bool test_directory_links_stay_inside(String directory) {
         // Links that have no end, as a loop of them, lead nowhere and so not out.
         bool is_resolved = test_link_target_resolve(link_directory, target, 0, resolved);
         is_staying = !is_resolved || test_directory_index(resolved, &is_itself) != INVALID_INDEX;
-        if (!is_staying) fprintf(stderr, "the symbolic link \"%s\" to \"%s\" leads out of the test directories\n", entry->fts_path, target);
+        if (!is_staying)
+            fprintf(stderr, "the symbolic link \"%s\" to \"%s\" leads out of the test directories\n", entry->fts_path,
+                    target);
     }
     fts_close(tree);
     return is_staying;
@@ -369,7 +372,8 @@ int32_t test_command_run(String command, Arena *arena, uint64_t output_capacity,
 uint64_t test_thread_time_nanoseconds_of(pthread_t thread) {
     thread_basic_info_data_t info = {};
     mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
-    if (thread_info(pthread_mach_thread_np(thread), THREAD_BASIC_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    if (thread_info(pthread_mach_thread_np(thread), THREAD_BASIC_INFO, (thread_info_t)&info, &count) != KERN_SUCCESS)
+        return 0;
     uint64_t seconds = (uint64_t)info.user_time.seconds + (uint64_t)info.system_time.seconds;
     uint64_t microseconds = (uint64_t)info.user_time.microseconds + (uint64_t)info.system_time.microseconds;
     return seconds * 1000000000 + microseconds * 1000;

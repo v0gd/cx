@@ -164,6 +164,6 @@ struct GitChangedFilesRequest {
 // error, or the directory that was walked is no longer the one at the path of the work tree when
 // the run ends (an untracked directory that cannot be opened lists nothing);
 // TooLarge when the scratch cannot hold the entries of the directories on one path; Cancelled.
-GitResult git_changed_files_list(GitRepository *repository, const GitChangedFilesRequest *request, GitChangedFiles *changed_files,
-                                 JobControl *control);
+GitResult git_changed_files_list(GitRepository *repository, const GitChangedFilesRequest *request,
+                                 GitChangedFiles *changed_files, JobControl *control);
 void git_changed_files_destroy(GitChangedFiles *changed_files);

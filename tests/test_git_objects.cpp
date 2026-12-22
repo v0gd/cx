@@ -32,13 +32,13 @@ static bool test_objects_equal(GitRepository *repository, const TestGitObject *o
                         repository->scratch.used_size == 0;
         String content = {};
         GitResult read_result = git_object_read(repository, object->id, UINT64_MAX, &test_arena, &kind, &content, nullptr);
-        is_equal = is_equal && read_result == GitResult::Ok && kind == object->kind && string_equals(content, object->content) &&
-                   repository->scratch.used_size == 0;
+        is_equal = is_equal && read_result == GitResult::Ok && kind == object->kind &&
+                   string_equals(content, object->content) && repository->scratch.used_size == 0;
         arena_rewind(&test_arena, arena_mark);
         if (!is_equal) {
             test_print_id("object differs:", object->id, repository->object_id_size);
-            printf("  header result %u, read result %u, kind %u, size %llu\n", (uint32_t)header_result, (uint32_t)read_result,
-                   (uint32_t)kind, (unsigned long long)size);
+            printf("  header result %u, read result %u, kind %u, size %llu\n", (uint32_t)header_result,
+                   (uint32_t)read_result, (uint32_t)kind, (unsigned long long)size);
             return false;
         }
     }
@@ -71,7 +71,8 @@ static bool test_tree_equals_git(GitRepository *repository, GitObjectId tree_id)
             mode = mode * 8 + (uint64_t)(listing.data[digit_offset] - '0');
         }
         GitObjectId id = test_git_id(string_slice(listing, tab_offset - 2 * (uint64_t)id_size, tab_offset), id_size);
-        is_equal = entry_index < entry_count && entries[entry_index].mode == mode && git_object_id_equals(entries[entry_index].id, id) &&
+        is_equal = entry_index < entry_count && entries[entry_index].mode == mode &&
+                   git_object_id_equals(entries[entry_index].id, id) &&
                    string_equals(entries[entry_index].name, string_slice(listing, tab_offset + 1, end_offset));
         entry_index += 1;
         offset = end_offset + 1;
@@ -89,9 +90,11 @@ static bool test_commit_equals_git(GitRepository *repository, GitObjectId commit
     uint64_t digit_count = 2 * (uint64_t)id_size;
     uint8_t digits[2 * GIT_SHA256_SIZE + 1] = {};
     git_object_id_format(commit_id, id_size, digits);
-    String shown = test_git_run(&test_arena, repository->work_tree_path, "git show -s --format='%%T %%ct %%P%%n%%s' %s", (const char *)digits);
+    String shown = test_git_run(&test_arena, repository->work_tree_path, "git show -s --format='%%T %%ct %%P%%n%%s' %s",
+                                (const char *)digits);
     GitCommit commit;
-    bool is_equal = git_commit_read(repository, commit_id, &test_arena, &commit) == GitResult::Ok && repository->scratch.used_size == 0;
+    bool is_equal =
+        git_commit_read(repository, commit_id, &test_arena, &commit) == GitResult::Ok && repository->scratch.used_size == 0;
     uint64_t line_end_offset = string_find_byte(shown, '\n', 0);
     if (line_end_offset == INVALID_OFFSET) line_end_offset = shown.size;
     String first_line = string_slice(shown, 0, line_end_offset);
@@ -99,7 +102,8 @@ static bool test_commit_equals_git(GitRepository *repository, GitObjectId commit
     uint64_t time_end_offset = string_find_byte(first_line, ' ', digit_count + 1);
     if (time_end_offset == INVALID_OFFSET) time_end_offset = first_line.size;
     uint64_t committer_time = 0;
-    is_equal = is_equal && string_parse_uint64(string_slice(first_line, digit_count + 1, time_end_offset), &committer_time) &&
+    is_equal = is_equal &&
+               string_parse_uint64(string_slice(first_line, digit_count + 1, time_end_offset), &committer_time) &&
                commit.committer_time_seconds == (int64_t)committer_time &&
                git_object_id_equals(commit.tree_id, test_git_id(string_slice(first_line, 0, digit_count), id_size)) &&
                string_equals(commit.summary, string_trim(summary));
@@ -144,16 +148,16 @@ static bool test_tree_files_equal_git(GitRepository *repository, const char *rev
         }
         GitObjectId id = test_git_id(string_slice(listing, tab_offset - 2 * (uint64_t)id_size, tab_offset), id_size);
         String file_path = string_slice(listing, tab_offset + 1, end_offset);
-        is_equal = file_index < file_count && files[file_index].mode == mode && git_object_id_equals(files[file_index].id, id) &&
-                   string_equals(files[file_index].path, file_path);
+        is_equal = file_index < file_count && files[file_index].mode == mode &&
+                   git_object_id_equals(files[file_index].id, id) && string_equals(files[file_index].path, file_path);
         is_equal = is_equal && git_tree_files_find(files, file_count, file_path) == file_index;
         // Every 16th file is also looked up by its path, and so is the directory it lies in.
         if (is_equal && file_index % 16 == 0) {
             uint64_t find_mark = test_arena.used_size;
             GitTreeEntry entry;
             is_equal = git_tree_find_path(repository, tree_id, file_path, &test_arena, &entry) == GitResult::Ok &&
-                       entry.mode == mode && git_object_id_equals(entry.id, id) && string_equals(entry.name, path_file_name(file_path)) &&
-                       repository->scratch.used_size == 0;
+                       entry.mode == mode && git_object_id_equals(entry.id, id) &&
+                       string_equals(entry.name, path_file_name(file_path)) && repository->scratch.used_size == 0;
             String directory = path_directory(file_path);
             if (is_equal && directory.size > 0) {
                 is_equal = git_tree_find_path(repository, tree_id, directory, &test_arena, &entry) == GitResult::Ok &&
@@ -177,7 +181,8 @@ constexpr uint32_t TEST_PARSED_OBJECT_COUNT_BRIEF = 3;
 // Compares everything the reader says about the objects of a repository with the git program:
 // every object, the first `parsed_object_count` trees and commits in their parsed form, and the
 // files of HEAD.
-static bool test_repository_equals_git(GitRepository *repository, uint32_t parsed_object_count = TEST_PARSED_OBJECT_COUNT_BRIEF) {
+static bool test_repository_equals_git(GitRepository *repository,
+                                       uint32_t parsed_object_count = TEST_PARSED_OBJECT_COUNT_BRIEF) {
     uint64_t arena_mark = test_arena.used_size;
     TestGitObject *objects = nullptr;
     uint32_t object_count = 0;
@@ -213,17 +218,21 @@ static bool test_path_equals_git(String path) {
 static String test_history_create(const char *name, const char *init_options) {
     String path = test_git_path(&test_arena, test_root, name);
     test_git_run(&test_arena, test_root, "git init -q -b main %s '%s'", init_options, name);
-    test_git_run(&test_arena, path,
-                 "mkdir -p src/deep/er docs foo 'with space' && seq 1 3000 > src/big.txt && seq 1 500 > docs/notes.txt && "
-                 "echo leaf > src/deep/er/leaf.c && echo a > foo/inner && echo b > foo.c && echo c > foo-bar && : > empty && "
-                 "echo d > 'with space/caf\xC3\xA9.txt' && printf '#!/bin/sh\\n' > run.sh && chmod +x run.sh && ln -s docs/notes.txt link && "
-                 "git add . && git commit -q -m 'commit 0'");
-    test_git_run(&test_arena, path,
-                 "i=1; while [ $i -le 24 ]; do echo \"change $i\" >> src/big.txt; sed -i '' \"${i}s/.*/changed in $i/\" docs/notes.txt; "
-                 "echo $i > src/deep/er/file$((i %% 5)).c; git add -A; "
-                 "GIT_COMMITTER_DATE=\"$((1700000000 + i * 60)) +0000\" git commit -q -m \"commit $i\" -m 'body of the message'; "
-                 "i=$((i + 1)); done");
-    test_git_run(&test_arena, path, "git tag -a -m 'annotated tag' v1 HEAD~3 && git tag -a -m 'tag of a tag' v1-again v1 && git branch side HEAD~5");
+    test_git_run(
+        &test_arena, path,
+        "mkdir -p src/deep/er docs foo 'with space' && seq 1 3000 > src/big.txt && seq 1 500 > docs/notes.txt && "
+        "echo leaf > src/deep/er/leaf.c && echo a > foo/inner && echo b > foo.c && echo c > foo-bar && : > empty && "
+        "echo d > 'with space/caf\xC3\xA9.txt' && printf '#!/bin/sh\\n' > run.sh && chmod +x run.sh && ln -s docs/notes.txt link && "
+        "git add . && git commit -q -m 'commit 0'");
+    test_git_run(
+        &test_arena, path,
+        "i=1; while [ $i -le 24 ]; do echo \"change $i\" >> src/big.txt; sed -i '' \"${i}s/.*/changed in $i/\" docs/notes.txt; "
+        "echo $i > src/deep/er/file$((i %% 5)).c; git add -A; "
+        "GIT_COMMITTER_DATE=\"$((1700000000 + i * 60)) +0000\" git commit -q -m \"commit $i\" -m 'body of the message'; "
+        "i=$((i + 1)); done");
+    test_git_run(
+        &test_arena, path,
+        "git tag -a -m 'annotated tag' v1 HEAD~3 && git tag -a -m 'tag of a tag' v1-again v1 && git branch side HEAD~5");
     return path;
 }
 
@@ -243,8 +252,9 @@ static String test_repository_copy(const char *source_name, const char *name) {
 
 // The longest delta chain among the packed objects, as `git verify-pack -v` counts it.
 static uint64_t test_delta_depth_maximum(String path) {
-    String depth = test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | "
-                                                   "awk 'NF == 7 && $6 > m { m = $6 } END { print m + 0 }'");
+    String depth = test_git_run(&test_arena, path,
+                                "git verify-pack -v .git/objects/pack/*.idx | "
+                                "awk 'NF == 7 && $6 > m { m = $6 } END { print m + 0 }'");
     uint64_t value = 0;
     CHECK(string_parse_uint64(depth, &value));
     return value;
@@ -269,7 +279,8 @@ static void test_packed_objects() {
     // Reference deltas: the base is named by its object id.
     path = test_repository_copy("loose", "reference-deltas");
     test_git_run(&test_arena, path, "git -c repack.useDeltaBaseOffset=false repack -a -d -f -q --depth=20 --window=20");
-    String delta_offset = test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk 'NF == 7 { print $5; exit }'");
+    String delta_offset =
+        test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk 'NF == 7 { print $5; exit }'");
     String pack_content;
     test_file_read(test_git_run(&test_arena, path, "ls \"$PWD\"/.git/objects/pack/*.pack"), &test_arena, &pack_content);
     uint64_t offset = 0;
@@ -281,13 +292,15 @@ static void test_packed_objects() {
     // Offset deltas, and an index file whose offsets above 16 are stored in its table of 64-bit offsets.
     path = test_repository_copy("loose", "large-offsets");
     test_git_run(&test_arena, path, "git repack -a -d -f -q --depth=20 --window=20");
-    delta_offset = test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk 'NF == 7 { print $5; exit }'");
+    delta_offset =
+        test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk 'NF == 7 { print $5; exit }'");
     test_file_read(test_git_run(&test_arena, path, "ls \"$PWD\"/.git/objects/pack/*.pack"), &test_arena, &pack_content);
     CHECK(string_parse_uint64(delta_offset, &offset) && offset < pack_content.size);
     CHECK(((pack_content.data[offset] >> 4) & 7) == 6);
     String index_size_before = test_git_run(&test_arena, path, "stat -f %%z .git/objects/pack/*.idx");
-    test_git_run(&test_arena, path, "pack=$(ls .git/objects/pack/*.pack) && rm -f .git/objects/pack/*.idx && "
-                                    "git index-pack --index-version=2,16 $pack >/dev/null");
+    test_git_run(&test_arena, path,
+                 "pack=$(ls .git/objects/pack/*.pack) && rm -f .git/objects/pack/*.idx && "
+                 "git index-pack --index-version=2,16 $pack >/dev/null");
     String index_size_after = test_git_run(&test_arena, path, "stat -f %%z .git/objects/pack/*.idx");
     String object_count_text = test_git_run(&test_arena, path, "git count-objects -v | awk '/^in-pack/ { print $2 }'");
     uint64_t size_before = 0;
@@ -304,8 +317,11 @@ static void test_many_packs() {
     uint64_t arena_mark = test_arena.used_size;
     String path = test_repository_copy("loose", "many-packs");
     uint32_t pack_count = GIT_OPEN_PACK_LIMIT + 6;
-    test_git_run(&test_arena, path, "git repack -q -d && i=1; while [ $i -lt %u ]; do echo \"pack $i\" >> src/big.txt; echo $i > docs/in-pack-$i; "
-                                    "git add -A; git commit -q -m \"pack $i\"; git repack -q -d; i=$((i + 1)); done", pack_count);
+    test_git_run(
+        &test_arena, path,
+        "git repack -q -d && i=1; while [ $i -lt %u ]; do echo \"pack $i\" >> src/big.txt; echo $i > docs/in-pack-$i; "
+        "git add -A; git commit -q -m \"pack $i\"; git repack -q -d; i=$((i + 1)); done",
+        pack_count);
     test_git_run(&test_arena, path, "echo loose >> src/big.txt && git add -A && git commit -q -m 'loose again'");
     String counted = test_git_run(&test_arena, path, "ls .git/objects/pack/*.pack | wc -l | tr -d ' '");
     uint64_t counted_packs = 0;
@@ -334,12 +350,15 @@ static void test_many_packs() {
     CHECK(test_repository_equals_git(&repository));
     test_git_run(&test_arena, path, "git repack -a -d -q -f && git prune-packed -q");
     CHECK(test_repository_equals_git(&repository));
-    test_git_run(&test_arena, path, "echo even more >> docs/notes.txt && git add -A && git commit -q -m 'even more' && git repack -q -d");
+    test_git_run(&test_arena, path,
+                 "echo even more >> docs/notes.txt && git add -A && git commit -q -m 'even more' && git repack -q -d");
     CHECK(test_repository_equals_git(&repository));
     CHECK(repository.open_pack_count == 2 && repository.scratch.used_size == 0);
     uint64_t repository_arena_used_size = repository.arena.used_size;
     for (uint32_t round = 0; round < 3; round += 1) {
-        test_git_run(&test_arena, path, "echo round %u >> docs/notes.txt && git add -A && git commit -q -m round && git gc -q --prune=now", round);
+        test_git_run(&test_arena, path,
+                     "echo round %u >> docs/notes.txt && git add -A && git commit -q -m round && git gc -q --prune=now",
+                     round);
         CHECK(test_repository_equals_git(&repository));
     }
     CHECK(repository.arena.used_size == repository_arena_used_size);
@@ -360,10 +379,12 @@ static void test_alternates() {
     // absolute path leads to the first. Lines that name nothing are passed over.
     test_git_run(&test_arena, test_root, "git init -q -b main alternate-third");
     String third_path = test_git_path(&test_arena, test_root, "alternate-third");
-    test_git_run(&test_arena, third_path, "printf '# comment\\n\\n/nowhere/objects\\n../../../alternate-second/.git/objects\\n"
-                                          "\"../../../alternate-second/.git/\\\\157bjects\"\\n../../../alternate-third/.git/objects\\n'"
-                                          " > .git/objects/info/alternates");
-    test_git_run(&test_arena, third_path, "git -C ../alternate-second rev-parse HEAD > .git/refs/heads/main && git reset -q --hard");
+    test_git_run(&test_arena, third_path,
+                 "printf '# comment\\n\\n/nowhere/objects\\n../../../alternate-second/.git/objects\\n"
+                 "\"../../../alternate-second/.git/\\\\157bjects\"\\n../../../alternate-third/.git/objects\\n'"
+                 " > .git/objects/info/alternates");
+    test_git_run(&test_arena, third_path,
+                 "git -C ../alternate-second rev-parse HEAD > .git/refs/heads/main && git reset -q --hard");
     test_git_run(&test_arena, third_path, "echo third > third.txt && git add . && git commit -q -m 'in the third'");
     GitRepository repository;
     CHECK(git_repository_open(&repository, third_path) == GitResult::Ok);
@@ -379,13 +400,16 @@ static void test_alternates() {
     git_repository_close(&repository);
 
     // Alternates that lead in a circle, and more of them than the table holds.
-    test_git_run(&test_arena, first_path, "echo '%s/.git/objects' > .git/objects/info/alternates", (const char *)third_path.data);
+    test_git_run(&test_arena, first_path, "echo '%s/.git/objects' > .git/objects/info/alternates",
+                 (const char *)third_path.data);
     CHECK(git_repository_open(&repository, third_path) == GitResult::Ok);
     CHECK(repository.object_directory_count == 3);
     CHECK(test_repository_equals_git(&repository));
     git_repository_close(&repository);
-    test_git_run(&test_arena, test_root, "mkdir crowd && i=0; while [ $i -lt %u ]; do mkdir crowd/$i; echo \"$PWD/crowd/$i\"; i=$((i + 1)); done"
-                                         " > alternate-third/.git/objects/info/alternates", GIT_OBJECT_DIRECTORY_LIMIT);
+    test_git_run(&test_arena, test_root,
+                 "mkdir crowd && i=0; while [ $i -lt %u ]; do mkdir crowd/$i; echo \"$PWD/crowd/$i\"; i=$((i + 1)); done"
+                 " > alternate-third/.git/objects/info/alternates",
+                 GIT_OBJECT_DIRECTORY_LIMIT);
     CHECK(git_repository_open(&repository, third_path) == GitResult::LimitExceeded);
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
@@ -501,7 +525,8 @@ static String test_deflate(String data) {
 
 // Appends an entry: the header with `type` and `claimed_size`, then `link` (what a delta entry
 // names its base with) and `stream` as they are. Returns the index of the entry.
-static uint32_t test_pack_add_stream(TestPack *pack, GitObjectId id, uint8_t type, uint64_t claimed_size, String link, String stream) {
+static uint32_t test_pack_add_stream(TestPack *pack, GitObjectId id, uint8_t type, uint64_t claimed_size, String link,
+                                     String stream) {
     ASSERT(pack->entry_count < TEST_PACK_ENTRY_LIMIT);
     uint32_t entry_index = pack->entry_count;
     pack->ids[entry_index] = id;
@@ -521,8 +546,9 @@ static uint32_t test_pack_add_stream(TestPack *pack, GitObjectId id, uint8_t typ
 }
 
 static uint32_t test_pack_add_object(TestPack *pack, const char *kind_name, String content) {
-    return test_pack_add_stream(pack, test_object_id(kind_name, content), (uint8_t)test_git_kind(string_from_c_string(kind_name)),
-                                content.size, String{}, test_deflate(content));
+    return test_pack_add_stream(pack, test_object_id(kind_name, content),
+                                (uint8_t)test_git_kind(string_from_c_string(kind_name)), content.size, String{},
+                                test_deflate(content));
 }
 
 // The distance to the base of an offset delta, in the form the pack stores it.
@@ -558,7 +584,8 @@ static String test_delta_create(String base, String result) {
     test_delta_size_append(&delta, base.size);
     test_delta_size_append(&delta, result.size);
     uint64_t common_size = 0;
-    while (common_size < base.size && common_size < result.size && base.data[common_size] == result.data[common_size]) common_size += 1;
+    while (common_size < base.size && common_size < result.size && base.data[common_size] == result.data[common_size])
+        common_size += 1;
     for (uint64_t offset = 0; offset < common_size;) {
         uint64_t copy_size = minimum<uint64_t>(common_size - offset, 0xffffff);
         string_builder_append_byte(&delta, 0xff);
@@ -594,7 +621,8 @@ static void test_pack_write(TestPack *pack, String path, const char *name, bool 
     uint64_t arena_mark = test_arena.used_size;
     ASSERT(!pack->bytes.is_truncated);
     uint32_t count = pack->entry_count;
-    for (uint32_t byte_index = 0; byte_index < 4; byte_index += 1) pack->bytes.data[8 + byte_index] = (uint8_t)(count >> (24 - 8 * byte_index));
+    for (uint32_t byte_index = 0; byte_index < 4; byte_index += 1)
+        pack->bytes.data[8 + byte_index] = (uint8_t)(count >> (24 - 8 * byte_index));
     GitObjectId pack_checksum = test_sha1(string_builder_string(&pack->bytes), String{});
     String pack_content = string_builder_string(&pack->bytes);
 
@@ -603,7 +631,8 @@ static void test_pack_write(TestPack *pack, String path, const char *name, bool 
     for (uint32_t index = 1; index < count; index += 1) {
         uint32_t moved = sorted_indices[index];
         uint32_t position = index;
-        while (position > 0 && memcmp(pack->ids[sorted_indices[position - 1]].bytes, pack->ids[moved].bytes, GIT_SHA1_SIZE) > 0) {
+        while (position > 0 &&
+               memcmp(pack->ids[sorted_indices[position - 1]].bytes, pack->ids[moved].bytes, GIT_SHA1_SIZE) > 0) {
             sorted_indices[position] = sorted_indices[position - 1];
             position -= 1;
         }
@@ -614,7 +643,8 @@ static void test_pack_write(TestPack *pack, String path, const char *name, bool 
     test_big_endian_append(&index, 2, 4);
     uint32_t sorted_position = 0;
     for (uint32_t first_byte = 0; first_byte < 256; first_byte += 1) {
-        while (sorted_position < count && pack->ids[sorted_indices[sorted_position]].bytes[0] <= first_byte) sorted_position += 1;
+        while (sorted_position < count && pack->ids[sorted_indices[sorted_position]].bytes[0] <= first_byte)
+            sorted_position += 1;
         test_big_endian_append(&index, sorted_position, 4);
     }
     for (uint32_t position = 0; position < count; position += 1) {
@@ -623,11 +653,13 @@ static void test_pack_write(TestPack *pack, String path, const char *name, bool 
     for (uint32_t position = 0; position < count; position += 1) {
         uint32_t entry_index = sorted_indices[position];
         uint64_t end_offset = entry_index + 1 < count ? pack->offsets[entry_index + 1] : pack_content.size;
-        uint64_t checksum = crc32(0, pack_content.data + pack->offsets[entry_index], (uInt)(end_offset - pack->offsets[entry_index]));
+        uint64_t checksum =
+            crc32(0, pack_content.data + pack->offsets[entry_index], (uInt)(end_offset - pack->offsets[entry_index]));
         test_big_endian_append(&index, checksum, 4);
     }
     for (uint32_t position = 0; position < count; position += 1) {
-        test_big_endian_append(&index, has_large_offsets ? 0x80000000u | position : pack->offsets[sorted_indices[position]], 4);
+        test_big_endian_append(&index, has_large_offsets ? 0x80000000u | position : pack->offsets[sorted_indices[position]],
+                               4);
     }
     for (uint32_t position = 0; position < count && has_large_offsets; position += 1) {
         test_big_endian_append(&index, pack->offsets[sorted_indices[position]], 8);
@@ -657,7 +689,8 @@ static bool test_object_is(GitRepository *repository, GitObjectId id, GitObjectK
     String content = {};
     bool is_equal = git_object_read_header(repository, id, &kind, &size) == GitResult::Ok && kind == expected_kind &&
                     size == expected_content.size;
-    is_equal = is_equal && git_object_read(repository, id, UINT64_MAX, &test_arena, &kind, &content, nullptr) == GitResult::Ok &&
+    is_equal = is_equal &&
+               git_object_read(repository, id, UINT64_MAX, &test_arena, &kind, &content, nullptr) == GitResult::Ok &&
                kind == expected_kind && string_equals(content, expected_content) && repository->scratch.used_size == 0;
     arena_rewind(&test_arena, arena_mark);
     return is_equal;
@@ -696,7 +729,9 @@ static void test_delta_base_elsewhere() {
     String handmade_base = test_text_create(3, 300);
     CHECK(test_file_write(test_git_path(&test_arena, path, "loose-base"), loose_base));
     CHECK(test_file_write(test_git_path(&test_arena, path, "packed-base"), packed_base));
-    test_git_run(&test_arena, path, "git add packed-base && git commit -q -m base && git repack -q -d && git hash-object -w loose-base >/dev/null");
+    test_git_run(
+        &test_arena, path,
+        "git add packed-base && git commit -q -m base && git repack -q -d && git hash-object -w loose-base >/dev/null");
     GitObjectId loose_base_id = test_object_id("blob", loose_base);
     GitObjectId packed_base_id = test_object_id("blob", packed_base);
 
@@ -716,7 +751,8 @@ static void test_delta_base_elsewhere() {
         for (uint32_t link_index = 0; link_index < 3; link_index += 1) {
             StringBuilder content = string_builder_create(previous.size + 40000, &test_arena);
             string_builder_append(&content, string_slice(previous, 0, previous.size - previous.size / 4));
-            string_builder_append(&content, test_text_create(10 + chain_index * 3 + link_index, link_index == 1 ? 30000 : 50));
+            string_builder_append(&content,
+                                  test_text_create(10 + chain_index * 3 + link_index, link_index == 1 ? 30000 : 50));
             contents[chain_index][link_index] = string_builder_string(&content);
             ids[chain_index][link_index] = test_object_id("blob", contents[chain_index][link_index]);
             String delta = test_delta_create(previous, contents[chain_index][link_index]);
@@ -744,7 +780,8 @@ static void test_delta_base_elsewhere() {
     // Without its base a delta names an object the repository does not hold.
     uint8_t loose_base_digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(loose_base_id, GIT_SHA1_SIZE, loose_base_digits);
-    test_git_run(&test_arena, path, "rm .git/objects/%.2s/%s", (const char *)loose_base_digits, (const char *)loose_base_digits + 2);
+    test_git_run(&test_arena, path, "rm .git/objects/%.2s/%s", (const char *)loose_base_digits,
+                 (const char *)loose_base_digits + 2);
     repository.delta_cache_entry_count = 0;
     arena_rewind(&repository.delta_cache_arena, 0);
     CHECK(test_object_read_result(&repository, ids[0][2]) == GitResult::ObjectMissing);
@@ -776,18 +813,26 @@ static void test_hostile_packs() {
     uint32_t corrupt_count = 0;
 
     // Sizes that do not match the stream, streams that are not streams, kinds that do not exist.
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, base.size + 1, String{}, deflated)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, base.size - 1, String{}, deflated)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, 1ull << 62, String{}, deflated)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, UINT64_MAX, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, base.size + 1, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, base.size - 1, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, 1ull << 62, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, UINT64_MAX, String{}, deflated)];
     corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, 64, String{}, garbage)];
     corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 3, base.size, String{},
                                                                   string_slice(deflated, 0, deflated.size / 2))];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 0, base.size, String{}, deflated)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 5, base.size, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 0, base.size, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 5, base.size, String{}, deflated)];
     // The content is sound but is not what the object id says.
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_object_id("blob", garbage), 3, base.size, String{}, deflated)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_object_id("tree", base), 4, base.size, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_object_id("blob", garbage), 3, base.size, String{}, deflated)];
+    corrupt_ids[corrupt_count++] =
+        pack->ids[test_pack_add_stream(pack, test_object_id("tree", base), 4, base.size, String{}, deflated)];
 
     // Deltas: a base before the pack, the entry itself as its base, instructions that reach outside
     // the base, the delta or the result, sizes that disagree, the reserved instruction.
@@ -800,8 +845,8 @@ static void test_hostile_packs() {
                                                                   String{far_link, sizeof(far_link)}, deflated_delta)];
     corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 6, sound_delta.size,
                                                                   String{zero_link, sizeof(zero_link)}, deflated_delta)];
-    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(pack, test_fake_id(number++), 6, sound_delta.size,
-                                                                  String{endless_link, sizeof(endless_link)}, deflated_delta)];
+    corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_stream(
+        pack, test_fake_id(number++), 6, sound_delta.size, String{endless_link, sizeof(endless_link)}, deflated_delta)];
     const uint8_t base_size_low = (uint8_t)(0x80 | (base.size & 0x7f));
     const uint8_t base_size_high = (uint8_t)(base.size >> 7);
     uint8_t copy_past_base[] = {base_size_low, base_size_high, 10, 0x91, 0xcc, 10, 10};
@@ -814,20 +859,29 @@ static void test_hostile_packs() {
     uint8_t wrong_base_size[] = {5, 3, 3, 'a', 'b', 'c'};
     uint8_t cut_copy[] = {base_size_low, base_size_high, 10, 0x91};
     uint8_t endless_size[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 3, 3, 'a', 'b', 'c'};
-    uint8_t huge_result[] = {base_size_low, base_size_high, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 3, 'a', 'b', 'c'};
+    uint8_t huge_result[] = {base_size_low, base_size_high, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                             0xff,          0xff,           0x7f, 3,    'a',  'b',  'c'};
     uint8_t only_header[] = {base_size_low};
     String bad_deltas[] = {
-        {copy_past_base, sizeof(copy_past_base)},     {copy_past_base_offset, sizeof(copy_past_base_offset)},
-        {copy_past_result, sizeof(copy_past_result)}, {insert_past_delta, sizeof(insert_past_delta)},
-        {insert_past_result, sizeof(insert_past_result)}, {short_result, sizeof(short_result)},
-        {reserved_instruction, sizeof(reserved_instruction)}, {wrong_base_size, sizeof(wrong_base_size)},
-        {cut_copy, sizeof(cut_copy)},                 {endless_size, sizeof(endless_size)},
-        {huge_result, sizeof(huge_result)},           {only_header, sizeof(only_header)},
+        {copy_past_base, sizeof(copy_past_base)},
+        {copy_past_base_offset, sizeof(copy_past_base_offset)},
+        {copy_past_result, sizeof(copy_past_result)},
+        {insert_past_delta, sizeof(insert_past_delta)},
+        {insert_past_result, sizeof(insert_past_result)},
+        {short_result, sizeof(short_result)},
+        {reserved_instruction, sizeof(reserved_instruction)},
+        {wrong_base_size, sizeof(wrong_base_size)},
+        {cut_copy, sizeof(cut_copy)},
+        {endless_size, sizeof(endless_size)},
+        {huge_result, sizeof(huge_result)},
+        {only_header, sizeof(only_header)},
         {nullptr, 0},
     };
     for (uint32_t delta_index = 0; delta_index < sizeof(bad_deltas) / sizeof(bad_deltas[0]); delta_index += 1) {
-        corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_offset_delta(pack, base_entry, test_fake_id(number++), bad_deltas[delta_index])];
-        corrupt_ids[corrupt_count++] = pack->ids[test_pack_add_reference_delta(pack, base_id, test_fake_id(number++), bad_deltas[delta_index])];
+        corrupt_ids[corrupt_count++] =
+            pack->ids[test_pack_add_offset_delta(pack, base_entry, test_fake_id(number++), bad_deltas[delta_index])];
+        corrupt_ids[corrupt_count++] =
+            pack->ids[test_pack_add_reference_delta(pack, base_id, test_fake_id(number++), bad_deltas[delta_index])];
     }
     // A sound delta comes last: the entries before it do no harm to it.
     GitObjectId other_id = test_object_id("blob", other);
@@ -849,7 +903,8 @@ static void test_hostile_packs() {
         for (uint32_t corrupt_index = 0; corrupt_index < corrupt_count; corrupt_index += 1) {
             GitResult result = test_object_read_result(&repository, corrupt_ids[corrupt_index]);
             CHECK(result == GitResult::Corrupt || result == GitResult::TooLarge);
-            if (result != GitResult::Corrupt && result != GitResult::TooLarge) printf("  hostile entry %u: result %u\n", corrupt_index, (uint32_t)result);
+            if (result != GitResult::Corrupt && result != GitResult::TooLarge)
+                printf("  hostile entry %u: result %u\n", corrupt_index, (uint32_t)result);
             GitObjectKind kind;
             uint64_t size;
             GitResult header_result = git_object_read_header(&repository, corrupt_ids[corrupt_index], &kind, &size);
@@ -868,15 +923,17 @@ static void test_mistyped_pack_entries() {
     uint64_t arena_mark = test_arena.used_size;
     String path = test_git_path(&test_arena, test_root, "mistyped");
     test_git_run(&test_arena, test_root, "git init -q -b main mistyped");
-    test_git_run(&test_arena, path, "echo content > file && git add file && git commit -q -m commit && git tag -a -m tag tagged");
+    test_git_run(&test_arena, path,
+                 "echo content > file && git add file && git commit -q -m commit && git tag -a -m tag tagged");
     GitObjectId commit_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD");
-    String blob = string_literal("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ncommitter C <c@example.com> 5 +0000\n\nnot a commit\n");
+    String blob = string_literal(
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ncommitter C <c@example.com> 5 +0000\n\nnot a commit\n");
     GitObjectId blob_id = test_object_id("blob", blob);
     char tag_text[256];
     uint8_t digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(commit_id, GIT_SHA1_SIZE, digits);
-    snprintf(tag_text, sizeof(tag_text), "object %s\ntype commit\ntag mistyped\ntagger C <c@example.com> 5 +0000\n\nmessage\n",
-             (const char *)digits);
+    snprintf(tag_text, sizeof(tag_text),
+             "object %s\ntype commit\ntag mistyped\ntagger C <c@example.com> 5 +0000\n\nmessage\n", (const char *)digits);
     String tag = string_from_c_string(tag_text);
     GitObjectId tag_id = test_object_id("tag", tag);
     TestPack *pack = test_pack_create(1 << 16);
@@ -884,9 +941,11 @@ static void test_mistyped_pack_entries() {
     test_pack_add_stream(pack, tag_id, 1, tag.size, String{}, test_deflate(tag));
     test_pack_write(pack, path, "pack-mistyped", false);
     git_object_id_format(blob_id, GIT_SHA1_SIZE, digits);
-    CHECK(test_file_write(test_git_path(&test_arena, path, ".git/refs/heads/blob"), string_from_c_string((const char *)digits)));
+    CHECK(test_file_write(test_git_path(&test_arena, path, ".git/refs/heads/blob"),
+                          string_from_c_string((const char *)digits)));
     git_object_id_format(tag_id, GIT_SHA1_SIZE, digits);
-    CHECK(test_file_write(test_git_path(&test_arena, path, ".git/refs/tags/mistyped"), string_from_c_string((const char *)digits)));
+    CHECK(test_file_write(test_git_path(&test_arena, path, ".git/refs/tags/mistyped"),
+                          string_from_c_string((const char *)digits)));
 
     GitRepository repository;
     CHECK(git_repository_open(&repository, path) == GitResult::Ok);
@@ -896,8 +955,10 @@ static void test_mistyped_pack_entries() {
     GitObjectId peeled_id;
     CHECK(test_object_read_result(&repository, blob_id) == GitResult::Corrupt);
     CHECK(test_object_read_result(&repository, tag_id) == GitResult::Corrupt);
-    CHECK(git_object_peel_to_commit(&repository, blob_id, &peeled_id) == GitResult::Corrupt && git_object_id_is_zero(peeled_id));
-    CHECK(git_object_peel_to_commit(&repository, tag_id, &peeled_id) == GitResult::Corrupt && git_object_id_is_zero(peeled_id));
+    CHECK(git_object_peel_to_commit(&repository, blob_id, &peeled_id) == GitResult::Corrupt &&
+          git_object_id_is_zero(peeled_id));
+    CHECK(git_object_peel_to_commit(&repository, tag_id, &peeled_id) == GitResult::Corrupt &&
+          git_object_id_is_zero(peeled_id));
     CHECK(git_ref_read(&repository, GitRefKind::LocalBranch, string_literal("blob"), &peeled_id) == GitResult::Corrupt);
     CHECK(git_ref_read(&repository, GitRefKind::Tag, string_literal("mistyped"), &peeled_id) == GitResult::Corrupt);
     CHECK(git_ref_read(&repository, GitRefKind::Tag, string_literal("tagged"), &peeled_id) == GitResult::Ok);
@@ -908,7 +969,8 @@ static void test_mistyped_pack_entries() {
     GitRef *refs = nullptr;
     uint32_t ref_count = 0;
     CHECK(git_refs_list(&repository, &test_arena, &refs, &ref_count, nullptr) == GitResult::Ok && ref_count == 2);
-    CHECK(ref_count == 2 && string_equals(refs[0].name, string_literal("main")) && string_equals(refs[1].name, string_literal("tagged")));
+    CHECK(ref_count == 2 && string_equals(refs[0].name, string_literal("main")) &&
+          string_equals(refs[1].name, string_literal("tagged")));
     CHECK(repository.scratch.used_size == 0);
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
@@ -931,8 +993,9 @@ static void test_delta_circles() {
     test_pack_add_reference_delta(pack, test_fake_id(2), test_fake_id(1), delta);
     test_pack_add_reference_delta(pack, test_fake_id(1), test_fake_id(2), delta);
     for (uint32_t ring_index = 0; ring_index < RING_SIZE; ring_index += 1) {
-        test_pack_add_reference_delta(ring_index % 2 == 0 ? pack : other_pack, test_fake_id(100 + (ring_index + 1) % RING_SIZE),
-                                      test_fake_id(100 + ring_index), delta);
+        test_pack_add_reference_delta(ring_index % 2 == 0 ? pack : other_pack,
+                                      test_fake_id(100 + (ring_index + 1) % RING_SIZE), test_fake_id(100 + ring_index),
+                                      delta);
     }
     test_pack_write(pack, path, "pack-circles", false);
     test_pack_write(other_pack, path, "pack-circles-other", false);
@@ -973,7 +1036,8 @@ static void test_delta_chain_limit() {
         string_builder_append_byte(&delta, (uint8_t)((content.size - 1) >> 8));
         string_builder_append_byte(&delta, 1);
         string_builder_append_byte(&delta, content.data[content.size - 1]);
-        previous_entry = test_pack_add_offset_delta(pack, previous_entry, test_object_id("blob", content), string_builder_string(&delta));
+        previous_entry =
+            test_pack_add_offset_delta(pack, previous_entry, test_object_id("blob", content), string_builder_string(&delta));
     }
     test_pack_write(pack, path, "pack-chain", false);
 
@@ -985,11 +1049,13 @@ static void test_delta_chain_limit() {
     uint64_t start = time_now_nanoseconds();
     CHECK(test_object_read_result(&repository, pack->ids[GIT_DELTA_CHAIN_LIMIT + 1]) == GitResult::Corrupt);
     CHECK(git_object_read_header(&repository, pack->ids[GIT_DELTA_CHAIN_LIMIT + 1], &kind, &size) == GitResult::Corrupt);
-    CHECK(test_object_is(&repository, pack->ids[GIT_DELTA_CHAIN_LIMIT], GitObjectKind::Blob, string_slice(whole, 0, 3000 + GIT_DELTA_CHAIN_LIMIT)));
+    CHECK(test_object_is(&repository, pack->ids[GIT_DELTA_CHAIN_LIMIT], GitObjectKind::Blob,
+                         string_slice(whole, 0, 3000 + GIT_DELTA_CHAIN_LIMIT)));
     test_git_print_time("object at the end of a chain of 4096 deltas", time_now_nanoseconds() - start);
     // With bases in the cache the chains are short, and the object beyond the limit is within reach.
     for (uint32_t entry_index = 0; entry_index <= link_count; entry_index += 97) {
-        CHECK(test_object_is(&repository, pack->ids[entry_index], GitObjectKind::Blob, string_slice(whole, 0, 3000 + entry_index)));
+        CHECK(test_object_is(&repository, pack->ids[entry_index], GitObjectKind::Blob,
+                             string_slice(whole, 0, 3000 + entry_index)));
     }
     CHECK(test_object_is(&repository, pack->ids[link_count], GitObjectKind::Blob, whole));
     CHECK(repository.scratch.used_size == 0);
@@ -1097,8 +1163,10 @@ static void test_unusable_packs() {
     const char *commands[] = {"cd .git/objects/pack && head -c 1000 pack-u.idx > cut && mv cut pack-u.idx",
                               "cd .git/objects/pack && head -c 40 pack-u.pack > cut && mv cut pack-u.pack",
                               "cd .git/objects/pack && head -c 20 pack-u.pack > cut && mv cut pack-u.pack",
-                              "cd .git/objects/pack && : > pack-u.pack", "cd .git/objects/pack && : > pack-u.idx",
-                              "rm .git/objects/pack/pack-u.pack", "rm .git/objects/pack/pack-u.idx",
+                              "cd .git/objects/pack && : > pack-u.pack",
+                              "cd .git/objects/pack && : > pack-u.idx",
+                              "rm .git/objects/pack/pack-u.pack",
+                              "rm .git/objects/pack/pack-u.idx",
                               "cd .git/objects/pack && rm pack-u.pack && mkdir pack-u.pack"};
     for (uint32_t command_index = 0; command_index < sizeof(commands) / sizeof(commands[0]); command_index += 1) {
         test_git_run(&test_arena, path, "rm -rf .git/objects/pack/*");
@@ -1155,12 +1223,14 @@ static void test_coarse_pack_directory_time() {
         is_listed_in_step = time_now_nanoseconds() - start < 1000000000;
     }
     CHECK(is_listed_in_step);
-    test_git_run(&test_arena, path, "echo coarse > coarse.txt && git add coarse.txt && git commit -q -m coarse && git repack -q -d");
+    test_git_run(&test_arena, path,
+                 "echo coarse > coarse.txt && git add coarse.txt && git commit -q -m coarse && git repack -q -d");
     CHECK(utimes((const char *)pack_directory_path.data, times) == 0);
     GitObjectId blob_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:coarse.txt");
     uint8_t digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(blob_id, GIT_SHA1_SIZE, digits);
-    CHECK(test_git_status(&test_arena, path, "test ! -e .git/objects/%.2s/%s", (const char *)digits, (const char *)digits + 2) == 0);
+    CHECK(test_git_status(&test_arena, path, "test ! -e .git/objects/%.2s/%s", (const char *)digits,
+                          (const char *)digits + 2) == 0);
     CHECK(test_object_is(&repository, blob_id, GitObjectKind::Blob, string_literal("coarse\n")));
 
     // A directory that was listed long after its last change is not listed for every object that is absent.
@@ -1192,7 +1262,8 @@ static void test_stale_open_packs() {
     TestPack *pack = test_pack_create(1 << 16);
     uint32_t base_entry_index = test_pack_add_object(pack, "blob", base);
     uint32_t plain_entry_index = test_pack_add_object(pack, "blob", plain);
-    uint32_t changed_entry_index = test_pack_add_offset_delta(pack, base_entry_index, changed_id, test_delta_create(base, changed));
+    uint32_t changed_entry_index =
+        test_pack_add_offset_delta(pack, base_entry_index, changed_id, test_delta_create(base, changed));
     test_pack_write(pack, path, "pack-s", false);
     uint8_t junk[16];
     memset(junk, 0xa5, sizeof(junk));
@@ -1335,8 +1406,8 @@ static void test_loose_object_shapes() {
     }
     uint8_t digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(id, GIT_SHA1_SIZE, digits);
-    test_git_run(&test_arena, path, "cd .git/objects/%.2s && rm %s && mkdir %s", (const char *)digits, (const char *)digits + 2,
-                 (const char *)digits + 2);
+    test_git_run(&test_arena, path, "cd .git/objects/%.2s && rm %s && mkdir %s", (const char *)digits,
+                 (const char *)digits + 2, (const char *)digits + 2);
     GitResult directory_result = test_object_read_result(&repository, id);
     CHECK(directory_result == GitResult::Corrupt || directory_result == GitResult::ObjectMissing);
 
@@ -1404,7 +1475,8 @@ static void test_limits_and_cancellation() {
         String content;
         // One byte too small a limit refuses the object; the exact size admits it.
         if (expected.size > 0) {
-            CHECK(git_object_read(&repository, id, expected.size - 1, &test_arena, &kind, &content, nullptr) == GitResult::TooLarge);
+            CHECK(git_object_read(&repository, id, expected.size - 1, &test_arena, &kind, &content, nullptr) ==
+                  GitResult::TooLarge);
             CHECK(content.data == nullptr && kind == GitObjectKind::None && repository.scratch.used_size == 0);
             too_large_count += 1;
         }
@@ -1419,13 +1491,16 @@ static void test_limits_and_cancellation() {
         arena_allocate(&small_arena, small_used_size, 1);
         GitResult small_result = git_object_read(&repository, id, UINT64_MAX, &small_arena, &kind, &content, nullptr);
         if (expected.size > 4000) {
-            CHECK(small_result == GitResult::ArenaFull && small_arena.used_size == small_used_size && content.data == nullptr);
+            CHECK(small_result == GitResult::ArenaFull && small_arena.used_size == small_used_size &&
+                  content.data == nullptr);
             arena_full_count += 1;
         } else {
             CHECK(small_result == GitResult::Ok && string_equals(content, expected));
         }
-        GitResult cancelled_result = git_object_read(&repository, id, UINT64_MAX, &test_arena, &kind, &content, &cancelled_control);
-        CHECK(cancelled_result == GitResult::Cancelled || (cancelled_result == GitResult::Ok && string_equals(content, expected)));
+        GitResult cancelled_result =
+            git_object_read(&repository, id, UINT64_MAX, &test_arena, &kind, &content, &cancelled_control);
+        CHECK(cancelled_result == GitResult::Cancelled ||
+              (cancelled_result == GitResult::Ok && string_equals(content, expected)));
         if (cancelled_result == GitResult::Cancelled) {
             CHECK(content.data == nullptr && test_arena.used_size == read_mark && repository.scratch.used_size == 0);
             cancelled_count += 1;
@@ -1433,7 +1508,8 @@ static void test_limits_and_cancellation() {
         arena_rewind(&test_arena, read_mark);
     }
     CHECK(too_large_count > 100 && arena_full_count >= 20 && cancelled_count >= 20);
-    printf("  refused: %u too large, %u for a full arena, %u cancelled\n", too_large_count, arena_full_count, cancelled_count);
+    printf("  refused: %u too large, %u for a full arena, %u cancelled\n", too_large_count, arena_full_count,
+           cancelled_count);
     arena_destroy(&small_arena);
     git_repository_close(&repository);
 
@@ -1453,48 +1529,58 @@ static void test_limits_and_cancellation() {
 static void test_tags_and_commits() {
     uint64_t arena_mark = test_arena.used_size;
     String path = test_repository_copy("loose", "tags");
-    test_git_run(&test_arena, path, "git tag -a -m tree tree-tag 'HEAD^{tree}' && git tag -a -m blob blob-tag HEAD:foo.c && "
-                                    "i=0; previous=HEAD; while [ $i -le %u ]; do git tag -a -m nested nested-$i $previous; previous=nested-$i; "
-                                    "i=$((i + 1)); done", GIT_TAG_CHAIN_LIMIT);
+    test_git_run(&test_arena, path,
+                 "git tag -a -m tree tree-tag 'HEAD^{tree}' && git tag -a -m blob blob-tag HEAD:foo.c && "
+                 "i=0; previous=HEAD; while [ $i -le %u ]; do git tag -a -m nested nested-$i $previous; previous=nested-$i; "
+                 "i=$((i + 1)); done",
+                 GIT_TAG_CHAIN_LIMIT);
     GitRepository repository;
     CHECK(git_repository_open(&repository, path) == GitResult::Ok);
     GitObjectId head_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD");
     GitObjectId commit_id;
-    CHECK(git_object_peel_to_commit(&repository, head_id, &commit_id) == GitResult::Ok && git_object_id_equals(commit_id, head_id));
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "v1-again"), &commit_id) ==
-          GitResult::Ok);
+    CHECK(git_object_peel_to_commit(&repository, head_id, &commit_id) == GitResult::Ok &&
+          git_object_id_equals(commit_id, head_id));
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "v1-again"),
+                                    &commit_id) == GitResult::Ok);
     CHECK(git_object_id_equals(commit_id, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "v1^{commit}")));
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "tree-tag"), &commit_id) ==
-          GitResult::NotFound);
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "tree-tag"),
+                                    &commit_id) == GitResult::NotFound);
     CHECK(git_object_id_is_zero(commit_id));
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "blob-tag"), &commit_id) ==
-          GitResult::NotFound);
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD^{tree}"), &commit_id) ==
-          GitResult::NotFound);
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:foo.c"), &commit_id) ==
-          GitResult::NotFound);
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "blob-tag"),
+                                    &commit_id) == GitResult::NotFound);
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD^{tree}"),
+                                    &commit_id) == GitResult::NotFound);
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:foo.c"),
+                                    &commit_id) == GitResult::NotFound);
     CHECK(git_object_peel_to_commit(&repository, test_fake_id(5), &commit_id) == GitResult::ObjectMissing);
     char name[64];
     snprintf(name, sizeof(name), "nested-%u", GIT_TAG_CHAIN_LIMIT - 1);
-    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, name), &commit_id) == GitResult::Ok);
+    CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, name), &commit_id) ==
+          GitResult::Ok);
     CHECK(git_object_id_equals(commit_id, head_id));
     snprintf(name, sizeof(name), "nested-%u", GIT_TAG_CHAIN_LIMIT);
     CHECK(git_object_peel_to_commit(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, name), &commit_id) ==
           GitResult::LimitExceeded);
     CHECK(repository.scratch.used_size == 0);
-    const char *bad_tags[] = {"", "object", "object 0123\n", "objec 0123456789012345678901234567890123456789\n",
-                              "object 0123456789012345678901234567890123456789", "object 012345678901234567890123456789012345678g\n"};
+    const char *bad_tags[] = {"",
+                              "object",
+                              "object 0123\n",
+                              "objec 0123456789012345678901234567890123456789\n",
+                              "object 0123456789012345678901234567890123456789",
+                              "object 012345678901234567890123456789012345678g\n"};
     for (uint32_t index = 0; index < 6; index += 1) {
         GitObjectId tag_id = test_loose_object_write(path, "tag", string_from_c_string(bad_tags[index]));
         CHECK(git_object_peel_to_commit(&repository, tag_id, &commit_id) == GitResult::Corrupt);
     }
-    GitObjectId dangling_tag_id = test_loose_object_write(path, "tag", string_literal("object 0123456789012345678901234567890123456789\ntype commit\n"));
+    GitObjectId dangling_tag_id = test_loose_object_write(
+        path, "tag", string_literal("object 0123456789012345678901234567890123456789\ntype commit\n"));
     CHECK(git_object_peel_to_commit(&repository, dangling_tag_id, &commit_id) == GitResult::ObjectMissing);
 
     // Commits of every shape: a root, a merge of three, and texts the git program would not write.
-    test_git_run(&test_arena, path, "git checkout -q -b one HEAD~2 && echo 1 > one && git add . && git commit -q -m one && "
-                                    "git checkout -q -b two HEAD~1 && echo 2 > two && git add . && git commit -q -m two && "
-                                    "git checkout -q main && git merge -q --no-edit -m '  octopus  ' one two");
+    test_git_run(&test_arena, path,
+                 "git checkout -q -b one HEAD~2 && echo 1 > one && git add . && git commit -q -m one && "
+                 "git checkout -q -b two HEAD~1 && echo 2 > two && git add . && git commit -q -m two && "
+                 "git checkout -q main && git merge -q --no-edit -m '  octopus  ' one two");
     GitObjectId merge_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD");
     GitCommit commit;
     CHECK(test_commit_equals_git(&repository, merge_id));
@@ -1522,12 +1608,15 @@ static void test_tags_and_commits() {
         const char *summary;
     };
     TestCommitShape shapes[] = {
-        {"author A <a@b> 5 +0000\ncommitter C <c@d> 1234567890 +0100\n\nsummary line\n\nbody\n", true, 0, 1234567890, "summary line"},
-        {"author A <a@b> 5 +0000\ncommitter C <c@d> -86400 +0000\n\n\n\n  later line  \nmore\n", true, 0, -86400, "later line"},
+        {"author A <a@b> 5 +0000\ncommitter C <c@d> 1234567890 +0100\n\nsummary line\n\nbody\n", true, 0, 1234567890,
+         "summary line"},
+        {"author A <a@b> 5 +0000\ncommitter C <c@d> -86400 +0000\n\n\n\n  later line  \nmore\n", true, 0, -86400,
+         "later line"},
         {"committer C <c@d> 99999999999999999999999999 +0000\n\nx", true, 0, INT64_MAX, "x"},
         {"committer no time here\n", true, 0, 0, ""},
         {"author A <a@b> 5 +0000\n", true, 0, 0, ""},
-        {"committer C <c> d> 7 +0000\ngpgsig -----BEGIN\n committer C <c@d> 9 +0000\n -----END\n\nsigned\n", true, 0, 7, "signed"},
+        {"committer C <c> d> 7 +0000\ngpgsig -----BEGIN\n committer C <c@d> 9 +0000\n -----END\n\nsigned\n", true, 0, 7,
+         "signed"},
         {"", true, 0, 0, ""},
         {"\n", true, 0, 0, ""},
     };
@@ -1541,17 +1630,23 @@ static void test_tags_and_commits() {
             string_builder_append(&text, string_from_c_string(shapes[shape_index].rest));
             GitObjectId id = test_loose_object_write(path, "commit", string_builder_string(&text));
             CHECK(git_commit_read(&repository, id, &test_arena, &commit) == GitResult::Ok);
-            CHECK(commit.parent_count == parent_count && commit.committer_time_seconds == shapes[shape_index].committer_time_seconds);
+            CHECK(commit.parent_count == parent_count &&
+                  commit.committer_time_seconds == shapes[shape_index].committer_time_seconds);
             CHECK(string_equals(commit.summary, string_from_c_string(shapes[shape_index].summary)));
             CHECK(parent_count == 0 || commit.parent_ids[parent_count - 1].bytes[0] == 0x01);
         }
     }
-    const char *bad_commits[] = {"", "tree", "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904", "tree 4b825dc642cb6eb9a060e54bf8d69288fbee490\n",
-                                 "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904 \n", "parent 0123456789012345678901234567890123456789\n",
-                                 "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123\n",
-                                 "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123456789012345678901234567890123456789",
-                                 "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123456789012345678901234567890123456789x\n",
-                                 "tree 4b825dc642cb6eb9a060e54bf8d69288fbee49zz\n"};
+    const char *bad_commits[] = {
+        "",
+        "tree",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee490\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904 \n",
+        "parent 0123456789012345678901234567890123456789\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123456789012345678901234567890123456789",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0123456789012345678901234567890123456789x\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee49zz\n"};
     for (uint32_t index = 0; index < sizeof(bad_commits) / sizeof(bad_commits[0]); index += 1) {
         GitObjectId id = test_loose_object_write(path, "commit", string_from_c_string(bad_commits[index]));
         CHECK(git_commit_read(&repository, id, &test_arena, &commit) == GitResult::Corrupt);
@@ -1583,7 +1678,8 @@ static GitObjectId test_tree_write(String path, const TestTreeEntry *entries, ui
     return id;
 }
 
-static GitResult test_tree_find_result(GitRepository *repository, GitObjectId tree_id, const char *path, GitTreeEntry *entry) {
+static GitResult test_tree_find_result(GitRepository *repository, GitObjectId tree_id, const char *path,
+                                       GitTreeEntry *entry) {
     GitResult result = git_tree_find_path(repository, tree_id, string_from_c_string(path), &test_arena, entry);
     CHECK(repository->scratch.used_size == 0);
     CHECK(result == GitResult::Ok || result == GitResult::InSubmodule || entry->name.data == nullptr);
@@ -1596,13 +1692,17 @@ static void test_tree_shapes() {
     test_git_run(&test_arena, test_root, "git init -q -b main trees");
     GitObjectId blob_id = test_loose_object_write(path, "blob", string_literal("content\n"));
     GitObjectId empty_tree_id = test_loose_object_write(path, "tree", String{});
-    TestTreeEntry inner_entries[] = {{"100644", "README", blob_id}, {"100644", "Readme", blob_id}, {"100644", "x", blob_id}, {"100644", "y", blob_id}};
+    TestTreeEntry inner_entries[] = {
+        {"100644", "README", blob_id}, {"100644", "Readme", blob_id}, {"100644", "x", blob_id}, {"100644", "y", blob_id}};
     GitObjectId inner_id = test_tree_write(path, inner_entries, 4);
     GitObjectId submodule_commit_id = test_fake_id(9);
     TestTreeEntry root_entries[] = {
-        {"100644", "a", blob_id},     {"40000", "empty", empty_tree_id}, {"100644", "foo-bar", blob_id}, {"100644", "foo.c", blob_id},
-        {"40000", "foo", inner_id},   {"100644", "foo0", blob_id},       {"120000", "link", blob_id},    {"100644", "plain", blob_id},
-        {"100755", "run", blob_id},   {"160000", "sub", submodule_commit_id}, {"100644", "sub.x", blob_id},
+        {"100644", "a", blob_id},       {"40000", "empty", empty_tree_id},
+        {"100644", "foo-bar", blob_id}, {"100644", "foo.c", blob_id},
+        {"40000", "foo", inner_id},     {"100644", "foo0", blob_id},
+        {"120000", "link", blob_id},    {"100644", "plain", blob_id},
+        {"100755", "run", blob_id},     {"160000", "sub", submodule_commit_id},
+        {"100644", "sub.x", blob_id},
     };
     GitObjectId root_id = test_tree_write(path, root_entries, 11);
     uint8_t root_digits[2 * GIT_SHA1_SIZE + 1] = {};
@@ -1621,32 +1721,41 @@ static void test_tree_shapes() {
     TestTreeEntry old_entries[] = {{"100664", "old", blob_id}, {"0100644", "zeros", blob_id}};
     GitObjectId old_id = test_tree_write(path, old_entries, 2);
     GitTreeEntry *old_tree_entries = nullptr;
-    CHECK(git_tree_read(&repository, old_id, &test_arena, &old_tree_entries, &entry_count) == GitResult::Ok && entry_count == 2);
-    CHECK(old_tree_entries[0].mode == 0100664 && (old_tree_entries[0].mode & GIT_MODE_KIND_MASK) == (GIT_MODE_FILE & GIT_MODE_KIND_MASK));
+    CHECK(git_tree_read(&repository, old_id, &test_arena, &old_tree_entries, &entry_count) == GitResult::Ok &&
+          entry_count == 2);
+    CHECK(old_tree_entries[0].mode == 0100664 &&
+          (old_tree_entries[0].mode & GIT_MODE_KIND_MASK) == (GIT_MODE_FILE & GIT_MODE_KIND_MASK));
     CHECK(old_tree_entries[1].mode == GIT_MODE_FILE);
-    CHECK(git_tree_read(&repository, empty_tree_id, &test_arena, &entries, &entry_count) == GitResult::Ok && entry_count == 0);
-    CHECK(git_tree_read(&repository, blob_id, &test_arena, &entries, &entry_count) == GitResult::Corrupt && entries == nullptr);
+    CHECK(git_tree_read(&repository, empty_tree_id, &test_arena, &entries, &entry_count) == GitResult::Ok &&
+          entry_count == 0);
+    CHECK(git_tree_read(&repository, blob_id, &test_arena, &entries, &entry_count) == GitResult::Corrupt &&
+          entries == nullptr);
     CHECK(git_tree_read(&repository, test_fake_id(3), &test_arena, &entries, &entry_count) == GitResult::ObjectMissing);
     GitTreeFile *files = nullptr;
     uint32_t file_count = 0;
-    CHECK(git_tree_list_files(&repository, root_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok && file_count == 13);
-    CHECK(string_equals(files[3].path, string_literal("foo/README")) && string_equals(files[10].path, string_literal("run")));
+    CHECK(git_tree_list_files(&repository, root_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok &&
+          file_count == 13);
+    CHECK(string_equals(files[3].path, string_literal("foo/README")) &&
+          string_equals(files[10].path, string_literal("run")));
     CHECK(string_equals(files[11].path, string_literal("sub")) && files[11].mode == GIT_MODE_SUBMODULE);
     CHECK(git_tree_files_find(files, file_count, string_literal("foo/y")) == 6);
     CHECK(git_tree_files_find(files, file_count, string_literal("foo")) == INVALID_INDEX);
     CHECK(git_tree_files_find(files, 0, string_literal("a")) == INVALID_INDEX);
-    CHECK(git_tree_list_files(&repository, empty_tree_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok && file_count == 0);
+    CHECK(git_tree_list_files(&repository, empty_tree_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok &&
+          file_count == 0);
     CHECK(git_tree_list_files(&repository, blob_id, &test_arena, &files, &file_count, nullptr) == GitResult::Corrupt);
 
     GitTreeEntry entry;
-    CHECK(test_tree_find_result(&repository, root_id, "foo/x", &entry) == GitResult::Ok && string_equals(entry.name, string_literal("x")));
-    CHECK(test_tree_find_result(&repository, root_id, "foo", &entry) == GitResult::Ok && git_object_id_equals(entry.id, inner_id));
+    CHECK(test_tree_find_result(&repository, root_id, "foo/x", &entry) == GitResult::Ok &&
+          string_equals(entry.name, string_literal("x")));
+    CHECK(test_tree_find_result(&repository, root_id, "foo", &entry) == GitResult::Ok &&
+          git_object_id_equals(entry.id, inner_id));
     CHECK(test_tree_find_result(&repository, root_id, "sub", &entry) == GitResult::Ok && entry.mode == GIT_MODE_SUBMODULE);
     CHECK(test_tree_find_result(&repository, root_id, "sub/inside/file", &entry) == GitResult::InSubmodule);
     CHECK(string_equals(entry.name, string_literal("sub")) && git_object_id_equals(entry.id, submodule_commit_id));
     CHECK(test_tree_find_result(&repository, root_id, "empty", &entry) == GitResult::Ok && entry.mode == GIT_MODE_DIRECTORY);
-    const char *absent_paths[] = {"", "/", "/a", "a/", "a/b", "link/x", "foo//x", "foo/", "nope", "foo/nope", "empty/x", "FOO/x", "A",
-                                  "foo/readme", "foo/x/", "foo/x/y", ".", "foo/.."};
+    const char *absent_paths[] = {"",         "/",       "/a",    "a/", "a/b",        "link/x", "foo//x",  "foo/", "nope",
+                                  "foo/nope", "empty/x", "FOO/x", "A",  "foo/readme", "foo/x/", "foo/x/y", ".",    "foo/.."};
     for (uint32_t index = 0; index < sizeof(absent_paths) / sizeof(absent_paths[0]); index += 1) {
         CHECK(test_tree_find_result(&repository, root_id, absent_paths[index], &entry) == GitResult::NotFound);
     }
@@ -1657,25 +1766,32 @@ static void test_tree_shapes() {
     CHECK(git_tree_find_path(&repository, root_id, string_literal("foo/x"), &tiny_arena, &entry) == GitResult::ArenaFull);
     CHECK(git_tree_read(&repository, root_id, &tiny_arena, &entries, &entry_count) == GitResult::ArenaFull);
     CHECK(git_tree_list_files(&repository, root_id, &tiny_arena, &files, &file_count, nullptr) == GitResult::ArenaFull);
-    CHECK(tiny_arena.used_size == tiny_arena.reserved_size && repository.scratch.used_size == 0 && files == nullptr && entries == nullptr);
+    CHECK(tiny_arena.used_size == tiny_arena.reserved_size && repository.scratch.used_size == 0 && files == nullptr &&
+          entries == nullptr);
     arena_destroy(&tiny_arena);
 
     // Ignoring case: an entry spelled the same wins; else the one entry that differs only in case.
     repository.is_case_insensitive = true;
-    CHECK(test_tree_find_result(&repository, root_id, "FOO/X", &entry) == GitResult::Ok && string_equals(entry.name, string_literal("x")));
-    CHECK(test_tree_find_result(&repository, root_id, "A", &entry) == GitResult::Ok && string_equals(entry.name, string_literal("a")));
-    CHECK(test_tree_find_result(&repository, root_id, "Foo/README", &entry) == GitResult::Ok && string_equals(entry.name, string_literal("README")));
-    CHECK(test_tree_find_result(&repository, root_id, "foo/Readme", &entry) == GitResult::Ok && string_equals(entry.name, string_literal("Readme")));
+    CHECK(test_tree_find_result(&repository, root_id, "FOO/X", &entry) == GitResult::Ok &&
+          string_equals(entry.name, string_literal("x")));
+    CHECK(test_tree_find_result(&repository, root_id, "A", &entry) == GitResult::Ok &&
+          string_equals(entry.name, string_literal("a")));
+    CHECK(test_tree_find_result(&repository, root_id, "Foo/README", &entry) == GitResult::Ok &&
+          string_equals(entry.name, string_literal("README")));
+    CHECK(test_tree_find_result(&repository, root_id, "foo/Readme", &entry) == GitResult::Ok &&
+          string_equals(entry.name, string_literal("Readme")));
     CHECK(test_tree_find_result(&repository, root_id, "foo/readme", &entry) == GitResult::NotFound);
-    CHECK(test_tree_find_result(&repository, root_id, "SUB/inside", &entry) == GitResult::InSubmodule && string_equals(entry.name, string_literal("sub")));
+    CHECK(test_tree_find_result(&repository, root_id, "SUB/inside", &entry) == GitResult::InSubmodule &&
+          string_equals(entry.name, string_literal("sub")));
     CHECK(test_tree_find_result(&repository, root_id, "foo/nope", &entry) == GitResult::NotFound);
     repository.is_case_insensitive = false;
 
     // Trees that do not follow the format are not used at all.
     uint8_t id_bytes[GIT_SHA1_SIZE];
     memcpy(id_bytes, blob_id.bytes, GIT_SHA1_SIZE);
-    const char *bad_starts[] = {"100644 b\0", "100644 a\0", "40000 a\0", "100644 a/b\0", "100644 \0", "100644 .\0", "100644 ..\0",
-                                "10x644 a\0",  " a\0",        "100644a\0",  "1006440000 a\0", "100644 a",  "-100644 a\0"};
+    const char *bad_starts[] = {"100644 b\0",     "100644 a\0",  "40000 a\0",  "100644 a/b\0", "100644 \0",
+                                "100644 .\0",     "100644 ..\0", "10x644 a\0", " a\0",         "100644a\0",
+                                "1006440000 a\0", "100644 a",    "-100644 a\0"};
     uint64_t bad_start_sizes[] = {9, 9, 8, 11, 8, 9, 10, 9, 3, 8, 13, 8, 10};
     for (uint32_t index = 0; index < sizeof(bad_start_sizes) / sizeof(bad_start_sizes[0]); index += 1) {
         // A sound entry "b" first, then the entry under test: out of order, twice, or malformed.
@@ -1694,12 +1810,14 @@ static void test_tree_shapes() {
         StringBuilder content = string_builder_create(256, &test_arena);
         string_builder_append(&content, String{(const uint8_t *)"100644 b\0", 9});
         string_builder_append(&content, String{id_bytes, GIT_SHA1_SIZE});
-        GitObjectId cut_id = test_loose_object_write(path, "tree", string_slice(string_builder_string(&content), 0, cut_size));
+        GitObjectId cut_id =
+            test_loose_object_write(path, "tree", string_slice(string_builder_string(&content), 0, cut_size));
         CHECK(git_tree_read(&repository, cut_id, &test_arena, &entries, &entry_count) == GitResult::Corrupt);
         CHECK(git_tree_list_files(&repository, cut_id, &test_arena, &files, &file_count, nullptr) == GitResult::Corrupt);
     }
     // A directory that is not there, and one that is a blob.
-    TestTreeEntry broken_entries[] = {{"100644", "a", blob_id}, {"40000", "gone", test_fake_id(4)}, {"40000", "not-a-tree", blob_id}};
+    TestTreeEntry broken_entries[] = {
+        {"100644", "a", blob_id}, {"40000", "gone", test_fake_id(4)}, {"40000", "not-a-tree", blob_id}};
     GitObjectId gone_id = test_tree_write(path, broken_entries, 2);
     CHECK(git_tree_list_files(&repository, gone_id, &test_arena, &files, &file_count, nullptr) == GitResult::ObjectMissing);
     CHECK(test_tree_find_result(&repository, gone_id, "gone/x", &entry) == GitResult::ObjectMissing);
@@ -1728,7 +1846,7 @@ static void test_tree_bombs() {
     GitTreeEntry entry;
     constexpr uint32_t WIDTH = 1000;
     TestTreeEntry *wide_entries = arena_allocate_array<TestTreeEntry>(&test_arena, WIDTH);
-    char (*names)[8] = (char (*)[8])arena_allocate(&test_arena, WIDTH * 8, 1);
+    char(*names)[8] = (char(*)[8])arena_allocate(&test_arena, WIDTH * 8, 1);
     for (uint32_t index = 0; index < WIDTH; index += 1) {
         snprintf(names[index], 8, "n%04u", index);
         wide_entries[index] = {"100644", names[index], blob_id};
@@ -1769,7 +1887,7 @@ static void test_tree_file_limit() {
     constexpr uint32_t DIRECTORY_WIDTH = 64;
     ASSERT(DIRECTORY_WIDTH * DIRECTORY_WIDTH * LEAF_WIDTH == GIT_TREE_FILE_LIMIT);
     TestTreeEntry *entries = arena_allocate_array<TestTreeEntry>(&test_arena, LEAF_WIDTH + 1);
-    char (*names)[8] = (char (*)[8])arena_allocate(&test_arena, LEAF_WIDTH * 8, 1);
+    char(*names)[8] = (char(*)[8])arena_allocate(&test_arena, LEAF_WIDTH * 8, 1);
     for (uint32_t index = 0; index < LEAF_WIDTH; index += 1) {
         snprintf(names[index], 8, "f%04u", index);
         entries[index] = {"100644", names[index], blob_id};
@@ -1807,7 +1925,8 @@ static void test_tree_file_limit() {
         CHECK(git_tree_files_find(files, file_count, string_literal("d63/d00/f0512")) == 63u * 64 * 1024 + 512);
     }
     arena_rewind(&test_arena, list_mark);
-    CHECK(git_tree_list_files(&repository, larger_root_id, &test_arena, &files, &file_count, nullptr) == GitResult::LimitExceeded);
+    CHECK(git_tree_list_files(&repository, larger_root_id, &test_arena, &files, &file_count, nullptr) ==
+          GitResult::LimitExceeded);
     CHECK(files == nullptr && file_count == 0 && test_arena.used_size == list_mark && repository.scratch.used_size == 0);
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
@@ -1883,7 +2002,8 @@ static void test_dag_model_create(TestDagModel *model, const TestDagNode *nodes,
         model->ancestors[node_index][node_index / 64] |= 1ull << (node_index % 64);
         for (uint32_t parent_index = 0; parent_index < nodes[node_index].parent_count; parent_index += 1) {
             const uint64_t *parent_set = model->ancestors[nodes[node_index].parent_indices[parent_index]];
-            for (uint32_t word = 0; word < TEST_DAG_WORD_COUNT; word += 1) model->ancestors[node_index][word] |= parent_set[word];
+            for (uint32_t word = 0; word < TEST_DAG_WORD_COUNT; word += 1)
+                model->ancestors[node_index][word] |= parent_set[word];
         }
     }
 }
@@ -1891,8 +2011,9 @@ static void test_dag_model_create(TestDagModel *model, const TestDagNode *nodes,
 // The best common ancestors of two nodes by their definition: common ancestors that are not an
 // ancestor of another common ancestor. Returns how many there are; `*chosen_index` is the one
 // git_merge_base must name: the latest committer time, then the smallest object id.
-static uint32_t test_dag_model_merge_base(const TestDagModel *model, const TestDagNode *nodes, uint32_t node_count, uint32_t first_index,
-                                          uint32_t second_index, uint8_t *is_best, uint32_t *chosen_index) {
+static uint32_t test_dag_model_merge_base(const TestDagModel *model, const TestDagNode *nodes, uint32_t node_count,
+                                          uint32_t first_index, uint32_t second_index, uint8_t *is_best,
+                                          uint32_t *chosen_index) {
     uint64_t common[TEST_DAG_WORD_COUNT];
     for (uint32_t word = 0; word < TEST_DAG_WORD_COUNT; word += 1) {
         common[word] = model->ancestors[first_index][word] & model->ancestors[second_index][word];
@@ -1904,7 +2025,8 @@ static uint32_t test_dag_model_merge_base(const TestDagModel *model, const TestD
         if (!test_dag_model_has(common, candidate)) continue;
         bool is_ancestor_of_other = false;
         for (uint32_t other = candidate + 1; other < node_count && !is_ancestor_of_other; other += 1) {
-            is_ancestor_of_other = test_dag_model_has(common, other) && test_dag_model_has(model->ancestors[other], candidate);
+            is_ancestor_of_other =
+                test_dag_model_has(common, other) && test_dag_model_has(model->ancestors[other], candidate);
         }
         if (is_ancestor_of_other) continue;
         is_best[candidate] = 1;
@@ -1927,7 +2049,8 @@ static bool test_dag_model_equals_git(String path, const TestDagNode *nodes, uin
     git_object_id_format(nodes[first_index].id, GIT_SHA1_SIZE, first_digits);
     git_object_id_format(nodes[second_index].id, GIT_SHA1_SIZE, second_digits);
     char command[256];
-    snprintf(command, sizeof(command), "git merge-base --all %s %s", (const char *)first_digits, (const char *)second_digits);
+    snprintf(command, sizeof(command), "git merge-base --all %s %s", (const char *)first_digits,
+             (const char *)second_digits);
     String output = {};
     int32_t status = test_git_command_run(&test_arena, path, string_from_c_string(command), 1 << 16, &output);
     bool is_equal = (status == 0) == (best_count > 0) && output.size == (uint64_t)best_count * (2 * GIT_SHA1_SIZE + 1);
@@ -1968,7 +2091,8 @@ static void test_merge_base_random() {
             TestDagNode *node = &nodes[node_index];
             *node = {};
             uint32_t chance = (uint32_t)(random_next(&random_state) % 100);
-            uint32_t wanted_count = node_index == 0 || chance < root_chance ? 0 : (chance < root_chance + merge_chance ? 2 : 1);
+            uint32_t wanted_count =
+                node_index == 0 || chance < root_chance ? 0 : (chance < root_chance + merge_chance ? 2 : 1);
             if (wanted_count == 2 && random_next(&random_state) % 8 == 0) wanted_count = 3;
             for (uint32_t parent = 0; parent < wanted_count; parent += 1) {
                 uint32_t distance = 1 + (uint32_t)(random_next(&random_state) % reach);
@@ -1999,19 +2123,25 @@ static void test_merge_base_random() {
         for (uint32_t pair_index = 0; pair_index < pair_count && failure_count == 0; pair_index += 1) {
             uint32_t first_index = (uint32_t)(random_next(&random_state) % node_count);
             uint32_t second_index = (uint32_t)(random_next(&random_state) % node_count);
-            if (pair_index % 4 == 0) first_index = node_count - 1 - (uint32_t)(random_next(&random_state) % minimum<uint32_t>(node_count, 6));
-            if (pair_index % 8 == 0) second_index = node_count - 1 - (uint32_t)(random_next(&random_state) % minimum<uint32_t>(node_count, 6));
+            if (pair_index % 4 == 0)
+                first_index = node_count - 1 - (uint32_t)(random_next(&random_state) % minimum<uint32_t>(node_count, 6));
+            if (pair_index % 8 == 0)
+                second_index = node_count - 1 - (uint32_t)(random_next(&random_state) % minimum<uint32_t>(node_count, 6));
             uint32_t chosen_index = INVALID_INDEX;
-            uint32_t best_count = test_dag_model_merge_base(model, nodes, node_count, first_index, second_index, is_best, &chosen_index);
+            uint32_t best_count =
+                test_dag_model_merge_base(model, nodes, node_count, first_index, second_index, is_best, &chosen_index);
             several_best_count += best_count > 1 ? 1 : 0;
             not_found_count += best_count == 0 ? 1 : 0;
             GitObjectId merge_base_id;
-            GitResult result = git_merge_base(&repository, nodes[first_index].id, nodes[second_index].id, UINT32_MAX, &merge_base_id, nullptr);
-            bool is_valid = best_count == 0 ? result == GitResult::NotFound && git_object_id_is_zero(merge_base_id)
-                                            : result == GitResult::Ok && git_object_id_equals(merge_base_id, nodes[chosen_index].id);
+            GitResult result = git_merge_base(&repository, nodes[first_index].id, nodes[second_index].id, UINT32_MAX,
+                                              &merge_base_id, nullptr);
+            bool is_valid = best_count == 0
+                                ? result == GitResult::NotFound && git_object_id_is_zero(merge_base_id)
+                                : result == GitResult::Ok && git_object_id_equals(merge_base_id, nodes[chosen_index].id);
             is_valid = is_valid && repository.scratch.used_size == 0;
             if (is_valid && pair_index % 100 == 0) {
-                is_valid = test_dag_model_equals_git(path, nodes, node_count, first_index, second_index, is_best, best_count);
+                is_valid =
+                    test_dag_model_equals_git(path, nodes, node_count, first_index, second_index, is_best, best_count);
             }
             CHECK(is_valid);
             if (!is_valid) {
@@ -2020,24 +2150,26 @@ static void test_merge_base_random() {
                 for (uint32_t node_index = 0; node_index < node_count; node_index += 1) {
                     if (git_object_id_equals(nodes[node_index].id, merge_base_id)) named_index = node_index;
                 }
-                bool is_model_right = test_dag_model_equals_git(path, nodes, node_count, first_index, second_index, is_best, best_count);
-                printf("  merge base: seed 0x%llx graph %u pair %u (nodes %u and %u of %u): result %u names node %u, the model has %u best "
-                       "and chooses node %u, and %s with git\n",
-                       (unsigned long long)seed, graph_index, pair_index, first_index, second_index, node_count, (uint32_t)result,
-                       named_index, best_count, chosen_index, is_model_right ? "agrees" : "disagrees");
+                bool is_model_right =
+                    test_dag_model_equals_git(path, nodes, node_count, first_index, second_index, is_best, best_count);
+                printf(
+                    "  merge base: seed 0x%llx graph %u pair %u (nodes %u and %u of %u): result %u names node %u, the model has %u best "
+                    "and chooses node %u, and %s with git\n",
+                    (unsigned long long)seed, graph_index, pair_index, first_index, second_index, node_count,
+                    (uint32_t)result, named_index, best_count, chosen_index, is_model_right ? "agrees" : "disagrees");
             }
         }
         git_repository_close(&repository);
     }
-    printf("  merge base pairs with several best common ancestors: %llu, without any: %llu\n", (unsigned long long)several_best_count,
-           (unsigned long long)not_found_count);
+    printf("  merge base pairs with several best common ancestors: %llu, without any: %llu\n",
+           (unsigned long long)several_best_count, (unsigned long long)not_found_count);
     uint64_t pair_total = (uint64_t)graph_count * pair_count;
     CHECK(several_best_count * 50 > pair_total && not_found_count * 50 > pair_total);
     arena_rewind(&test_arena, arena_mark);
 }
 
-static GitResult test_merge_base_result(GitRepository *repository, GitObjectId first_id, GitObjectId second_id, uint32_t commit_limit,
-                                        GitObjectId *merge_base_id) {
+static GitResult test_merge_base_result(GitRepository *repository, GitObjectId first_id, GitObjectId second_id,
+                                        uint32_t commit_limit, GitObjectId *merge_base_id) {
     GitResult result = git_merge_base(repository, first_id, second_id, commit_limit, merge_base_id, nullptr);
     CHECK(repository->scratch.used_size == 0);
     CHECK(result == GitResult::Ok || git_object_id_is_zero(*merge_base_id));
@@ -2064,7 +2196,8 @@ static void test_merge_base_cases() {
     nodes[8] = {{6, 5}, 2, 500, {}};
     nodes[9] = {{}, 0, 100, {}};
     for (uint32_t chain_index = 0; chain_index < CHAIN_SIZE; chain_index += 1) {
-        nodes[CHAIN_START + chain_index] = {{chain_index == 0 ? 0 : CHAIN_START + chain_index - 1}, 1, 1000 + (int64_t)chain_index, {}};
+        nodes[CHAIN_START + chain_index] = {
+            {chain_index == 0 ? 0 : CHAIN_START + chain_index - 1}, 1, 1000 + (int64_t)chain_index, {}};
     }
     test_git_run(&test_arena, test_root, "git init -q -b main merge-cases");
     String path = test_git_path(&test_arena, test_root, "merge-cases");
@@ -2085,7 +2218,8 @@ static void test_merge_base_cases() {
     CHECK(git_object_id_equals(base_id, nodes[smaller].id));
     CHECK(test_merge_base_result(&repository, nodes[3].id, nodes[7].id, 1000, &base_id) == GitResult::Ok);
     CHECK(git_object_id_equals(base_id, nodes[0].id));
-    CHECK(test_merge_base_result(&repository, tip_id, tip_id, 1000, &base_id) == GitResult::Ok && git_object_id_equals(base_id, tip_id));
+    CHECK(test_merge_base_result(&repository, tip_id, tip_id, 1000, &base_id) == GitResult::Ok &&
+          git_object_id_equals(base_id, tip_id));
     CHECK(test_merge_base_result(&repository, tip_id, nodes[CHAIN_START + 7].id, 1000, &base_id) == GitResult::Ok);
     CHECK(git_object_id_equals(base_id, nodes[CHAIN_START + 7].id));
     CHECK(test_merge_base_result(&repository, nodes[CHAIN_START + 7].id, tip_id, 1000, &base_id) == GitResult::Ok);
@@ -2109,11 +2243,14 @@ static void test_merge_base_cases() {
     uint8_t digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(nodes[CHAIN_START + 5].id, GIT_SHA1_SIZE, digits);
     char text[512];
-    snprintf(text, sizeof(text), "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n"
-                                 "committer C <c@example.com> 5000 +0000\n\nabsent parent\n");
+    snprintf(text, sizeof(text),
+             "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n"
+             "committer C <c@example.com> 5000 +0000\n\nabsent parent\n");
     GitObjectId cut_off_id = test_loose_object_write(path, "commit", string_from_c_string(text));
-    snprintf(text, sizeof(text), "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nparent %s\n"
-                                 "committer C <c@example.com> 5000 +0000\n\none absent parent\n", (const char *)digits);
+    snprintf(text, sizeof(text),
+             "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\nparent %s\n"
+             "committer C <c@example.com> 5000 +0000\n\none absent parent\n",
+             (const char *)digits);
     GitObjectId half_cut_off_id = test_loose_object_write(path, "commit", string_from_c_string(text));
     CHECK(test_merge_base_result(&repository, test_fake_id(1), tip_id, 1000, &base_id) == GitResult::ObjectMissing);
     CHECK(test_merge_base_result(&repository, tip_id, test_fake_id(1), 1000, &base_id) == GitResult::ObjectMissing);
@@ -2131,19 +2268,24 @@ static void test_merge_base_cases() {
     uint8_t side_digits[2 * GIT_SHA1_SIZE + 1] = {};
     git_object_id_format(nodes[4].id, GIT_SHA1_SIZE, side_digits);
     git_object_id_format(tip_id, GIT_SHA1_SIZE, digits);
-    test_git_run(&test_arena, path, "git update-ref refs/heads/main %s && git update-ref refs/heads/side %s && git symbolic-ref HEAD refs/heads/main",
-                 (const char *)digits, (const char *)side_digits);
-    test_git_run(&test_arena, test_root, "git clone -q --depth 3 --no-single-branch 'file://%s' merge-shallow", (const char *)path.data);
+    test_git_run(
+        &test_arena, path,
+        "git update-ref refs/heads/main %s && git update-ref refs/heads/side %s && git symbolic-ref HEAD refs/heads/main",
+        (const char *)digits, (const char *)side_digits);
+    test_git_run(&test_arena, test_root, "git clone -q --depth 3 --no-single-branch 'file://%s' merge-shallow",
+                 (const char *)path.data);
     CHECK(git_repository_open(&repository, test_git_path(&test_arena, test_root, "merge-shallow")) == GitResult::Ok);
     CHECK(repository.is_shallow);
     CHECK(test_merge_base_result(&repository, tip_id, nodes[4].id, 1000, &base_id) == GitResult::ObjectMissing);
     CHECK(test_merge_base_result(&repository, tip_id, nodes[NODE_COUNT - 3].id, 1000, &base_id) == GitResult::Ok);
     CHECK(git_object_id_equals(base_id, nodes[NODE_COUNT - 3].id));
     GitCommit commit;
-    CHECK(git_commit_read(&repository, nodes[NODE_COUNT - 3].id, &test_arena, &commit) == GitResult::Ok && commit.parent_count == 1);
+    CHECK(git_commit_read(&repository, nodes[NODE_COUNT - 3].id, &test_arena, &commit) == GitResult::Ok &&
+          commit.parent_count == 1);
     CHECK(git_commit_read(&repository, commit.parent_ids[0], &test_arena, &commit) == GitResult::ObjectMissing);
     git_repository_close(&repository);
-    test_git_run(&test_arena, test_root, "git clone -q --depth 100 --no-single-branch 'file://%s' merge-deep", (const char *)path.data);
+    test_git_run(&test_arena, test_root, "git clone -q --depth 100 --no-single-branch 'file://%s' merge-deep",
+                 (const char *)path.data);
     CHECK(git_repository_open(&repository, test_git_path(&test_arena, test_root, "merge-deep")) == GitResult::Ok);
     CHECK(test_merge_base_result(&repository, tip_id, nodes[4].id, 1000, &base_id) == GitResult::Ok);
     CHECK(git_object_id_equals(base_id, nodes[0].id));
@@ -2153,7 +2295,8 @@ static void test_merge_base_cases() {
 
 // A commit that names `parent_count` parents the repository does not hold. Their object ids are
 // random, or agree in `equal_offset` and the seven bytes behind it.
-static GitObjectId test_wide_commit_write(String path, uint32_t parent_count, uint64_t seed, bool has_equal_bytes, uint32_t equal_offset) {
+static GitObjectId test_wide_commit_write(String path, uint32_t parent_count, uint64_t seed, bool has_equal_bytes,
+                                          uint32_t equal_offset) {
     uint64_t arena_mark = test_arena.used_size;
     StringBuilder text = string_builder_create((uint64_t)parent_count * 48 + 256, &test_arena);
     string_builder_append(&text, string_literal("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"));
@@ -2189,7 +2332,8 @@ static void test_merge_base_wide_commits() {
     CHECK(git_repository_open(&repository, path) == GitResult::Ok);
     GitObjectId base_id;
     GitCommit commit;
-    CHECK(git_commit_read(&repository, random_id, &test_arena, &commit) == GitResult::Ok && commit.parent_count == PARENT_COUNT);
+    CHECK(git_commit_read(&repository, random_id, &test_arena, &commit) == GitResult::Ok &&
+          commit.parent_count == PARENT_COUNT);
     // Two commits are read and no parent: what is timed is the making of the parents' nodes.
     uint64_t random_elapsed = UINT64_MAX;
     uint64_t random_thread_elapsed = UINT64_MAX;
@@ -2208,7 +2352,8 @@ static void test_merge_base_wide_commits() {
         TestTimes equal_times = test_times_since(start);
         uint64_t equal_elapsed = equal_times.clock_nanoseconds;
         CHECK(equal_times.thread_nanoseconds < 10 * random_thread_elapsed + 100000000);
-        if (equal_offset == 0) test_git_print_time("git_merge_base meets 50000 parents that agree in 8 bytes", equal_elapsed);
+        if (equal_offset == 0)
+            test_git_print_time("git_merge_base meets 50000 parents that agree in 8 bytes", equal_elapsed);
     }
     // Absent parents end the walk as a boundary does, however many there are.
     CHECK(test_merge_base_result(&repository, random_id, other_id, UINT32_MAX, &base_id) == GitResult::ObjectMissing);
@@ -2222,7 +2367,8 @@ static void test_merge_base_wide_commits() {
 
 // Counts what a function answered with little scratch: the right answer, or a refusal for want of
 // memory. True when scratch is as the call found it; empties scratch for the next call.
-static bool test_scratch_result_count(GitRepository *repository, uint64_t free_size, GitResult result, bool is_right, uint64_t *result_counts) {
+static bool test_scratch_result_count(GitRepository *repository, uint64_t free_size, GitResult result, bool is_right,
+                                      uint64_t *result_counts) {
     Arena *scratch = &repository->scratch;
     bool is_valid = scratch->used_size == scratch->reserved_size - free_size;
     arena_rewind(scratch, 0);
@@ -2253,7 +2399,8 @@ static void test_little_scratch() {
         Arena *scratch = &repository.scratch;
         GitTreeFile *expected_files = nullptr;
         uint32_t expected_file_count = 0;
-        CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &expected_files, &expected_file_count, nullptr) == GitResult::Ok);
+        CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &expected_files, &expected_file_count, nullptr) ==
+              GitResult::Ok);
         uint64_t free_sizes[] = {0, 1, 40, 300, 2000, 5000, 20000, 70000, 300000, 2 << 20};
         for (uint32_t size_index = 0; size_index < sizeof(free_sizes) / sizeof(free_sizes[0]); size_index += 1) {
             uint64_t free_size = free_sizes[size_index];
@@ -2263,7 +2410,8 @@ static void test_little_scratch() {
                 GitObjectKind kind;
                 String content;
                 scratch->used_size = fill_size;
-                GitResult result = git_object_read(&repository, objects[object_index].id, UINT64_MAX, &test_arena, &kind, &content, nullptr);
+                GitResult result = git_object_read(&repository, objects[object_index].id, UINT64_MAX, &test_arena, &kind,
+                                                   &content, nullptr);
                 bool is_right = kind == objects[object_index].kind && string_equals(content, objects[object_index].content);
                 if (result != GitResult::Ok) is_right = content.data == nullptr && test_arena.used_size == round_mark;
                 if (!test_scratch_result_count(&repository, free_size, result, is_right, result_counts)) wrong_count += 1;
@@ -2303,13 +2451,19 @@ static void test_little_scratch() {
             GitObjectId commit_id;
             scratch->used_size = fill_size;
             result = git_object_peel_to_commit(&repository, tag_id, &commit_id);
-            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, tagged_id), result_counts)) wrong_count += 1;
+            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, tagged_id),
+                                           result_counts))
+                wrong_count += 1;
             scratch->used_size = fill_size;
             result = git_merge_base(&repository, head_id, side_id, 1000, &commit_id, nullptr);
-            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, side_id), result_counts)) wrong_count += 1;
+            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, side_id),
+                                           result_counts))
+                wrong_count += 1;
             scratch->used_size = fill_size;
             result = git_ref_read(&repository, GitRefKind::Tag, string_literal("v1-again"), &commit_id);
-            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, tagged_id), result_counts)) wrong_count += 1;
+            if (!test_scratch_result_count(&repository, free_size, result, git_object_id_equals(commit_id, tagged_id),
+                                           result_counts))
+                wrong_count += 1;
             GitRef *refs = nullptr;
             uint32_t ref_count = 0;
             scratch->used_size = fill_size;
@@ -2319,9 +2473,11 @@ static void test_little_scratch() {
             for (uint32_t ref_index = 0; ref_index < ref_count; ref_index += 1) {
                 bool is_tag = refs[ref_index].kind == GitRefKind::Tag;
                 bool is_side = string_equals(refs[ref_index].name, string_literal("side"));
-                is_right = is_right && git_object_id_equals(refs[ref_index].commit_id, is_tag ? tagged_id : (is_side ? side_id : head_id));
+                is_right = is_right && git_object_id_equals(refs[ref_index].commit_id,
+                                                            is_tag ? tagged_id : (is_side ? side_id : head_id));
             }
-            if (!test_scratch_result_count(&repository, free_size, result, is_right || ref_count < 4, result_counts)) wrong_count += 1;
+            if (!test_scratch_result_count(&repository, free_size, result, is_right || ref_count < 4, result_counts))
+                wrong_count += 1;
             arena_rewind(&test_arena, round_mark);
         }
         git_repository_close(&repository);
@@ -2329,7 +2485,9 @@ static void test_little_scratch() {
     CHECK(wrong_count == 0);
     CHECK(result_counts[(uint32_t)GitResult::Ok] > 1000 && result_counts[(uint32_t)GitResult::TooLarge] > 100);
     for (uint32_t result_index = 0; result_index < 12; result_index += 1) {
-        if (result_counts[result_index] > 0) printf("  little scratch: result %u %llu times\n", result_index, (unsigned long long)result_counts[result_index]);
+        if (result_counts[result_index] > 0)
+            printf("  little scratch: result %u %llu times\n", result_index,
+                   (unsigned long long)result_counts[result_index]);
     }
     arena_rewind(&test_arena, arena_mark);
 }
@@ -2362,7 +2520,8 @@ static void *test_git_disturber_run(void *argument) {
     Arena arena = arena_create(1 << 20);
     disturber->is_running.store(true);
     for (uint32_t step = 0; !disturber->should_stop.load(); step += 1) {
-        if (test_git_command_run(&arena, disturber->path, string_from_c_string(commands[step % COMMAND_COUNT]), 0, nullptr) != 0) {
+        if (test_git_command_run(&arena, disturber->path, string_from_c_string(commands[step % COMMAND_COUNT]), 0,
+                                 nullptr) != 0) {
             disturber->failed_command_count.fetch_add(1);
         }
         if (step % COMMAND_COUNT == COMMAND_COUNT - 1) disturber->round_count.fetch_add(1);
@@ -2386,7 +2545,8 @@ struct TestRaceExpectation {
 // Reads what the commands of the disturber leave alone: the objects of the history as it was, the
 // branch "side" and the tags. Returns the name of the first call that did not give the one right
 // answer, or nullptr.
-static const char *test_race_read(GitRepository *repository, const TestRaceExpectation *expected, uint64_t *random_state, GitResult *result) {
+static const char *test_race_read(GitRepository *repository, const TestRaceExpectation *expected, uint64_t *random_state,
+                                  GitResult *result) {
     uint64_t arena_mark = test_arena.used_size;
     const char *failed_call = nullptr;
     for (uint32_t sample = 0; sample < 24 && failed_call == nullptr; sample += 1) {
@@ -2394,7 +2554,8 @@ static const char *test_race_read(GitRepository *repository, const TestRaceExpec
         GitObjectKind kind;
         String content;
         *result = git_object_read(repository, object->id, UINT64_MAX, &test_arena, &kind, &content, nullptr);
-        if (*result != GitResult::Ok || kind != object->kind || !string_equals(content, object->content)) failed_call = "git_object_read";
+        if (*result != GitResult::Ok || kind != object->kind || !string_equals(content, object->content))
+            failed_call = "git_object_read";
         uint64_t size = 0;
         if (failed_call == nullptr) *result = git_object_read_header(repository, object->id, &kind, &size);
         if (failed_call == nullptr && (*result != GitResult::Ok || kind != object->kind || size != object->content.size)) {
@@ -2405,11 +2566,13 @@ static const char *test_race_read(GitRepository *repository, const TestRaceExpec
     GitObjectId commit_id = {};
     if (failed_call == nullptr) {
         *result = git_ref_read(repository, GitRefKind::LocalBranch, string_literal("side"), &commit_id);
-        if (*result != GitResult::Ok || !git_object_id_equals(commit_id, expected->side_id)) failed_call = "git_ref_read of a branch";
+        if (*result != GitResult::Ok || !git_object_id_equals(commit_id, expected->side_id))
+            failed_call = "git_ref_read of a branch";
     }
     if (failed_call == nullptr) {
         *result = git_ref_read(repository, GitRefKind::Tag, string_literal("v1-again"), &commit_id);
-        if (*result != GitResult::Ok || !git_object_id_equals(commit_id, expected->tagged_id)) failed_call = "git_ref_read of a tag";
+        if (*result != GitResult::Ok || !git_object_id_equals(commit_id, expected->tagged_id))
+            failed_call = "git_ref_read of a tag";
     }
     if (failed_call == nullptr) {
         *result = git_ref_read(repository, GitRefKind::LocalBranch, string_literal("main"), &commit_id);
@@ -2421,7 +2584,8 @@ static const char *test_race_read(GitRepository *repository, const TestRaceExpec
         bool is_valid = *result == GitResult::Ok && !head.is_unborn && !git_object_id_is_zero(head.commit_id);
         if (is_valid && !head.is_detached) {
             bool is_side = string_equals(head.branch_name, string_literal("side"));
-            is_valid = is_side ? git_object_id_equals(head.commit_id, expected->side_id) : string_equals(head.branch_name, string_literal("main"));
+            is_valid = is_side ? git_object_id_equals(head.commit_id, expected->side_id)
+                               : string_equals(head.branch_name, string_literal("main"));
         }
         if (!is_valid) failed_call = "git_head_read";
     }
@@ -2433,7 +2597,8 @@ static const char *test_race_read(GitRepository *repository, const TestRaceExpec
         for (uint32_t ref_index = 0; ref_index < ref_count; ref_index += 1) {
             const GitRef *ref = &refs[ref_index];
             bool is_side = ref->kind == GitRefKind::LocalBranch && string_equals(ref->name, string_literal("side"));
-            bool is_tag = ref->kind == GitRefKind::Tag && (string_equals(ref->name, string_literal("v1")) || string_equals(ref->name, string_literal("v1-again")));
+            bool is_tag = ref->kind == GitRefKind::Tag && (string_equals(ref->name, string_literal("v1")) ||
+                                                           string_equals(ref->name, string_literal("v1-again")));
             bool is_main = ref->kind == GitRefKind::LocalBranch && string_equals(ref->name, string_literal("main"));
             if (is_side && git_object_id_equals(ref->commit_id, expected->side_id)) found_count += 1;
             if (is_tag && git_object_id_equals(ref->commit_id, expected->tagged_id)) found_count += 1;
@@ -2468,8 +2633,9 @@ static void test_reads_during_git_commands() {
     uint64_t arena_mark = test_arena.used_size;
     String path = test_repository_copy("loose", "race");
     test_repository_copy("loose", "race-origin");
-    test_git_run(&test_arena, path, "git remote add origin ../race-origin && git fetch -q origin && git repack -q -d && "
-                                    "echo loose >> docs/notes.txt && git add -A && git commit -q -m loose");
+    test_git_run(&test_arena, path,
+                 "git remote add origin ../race-origin && git fetch -q origin && git repack -q -d && "
+                 "echo loose >> docs/notes.txt && git add -A && git commit -q -m loose");
     TestRaceExpectation expected = {};
     TestGitObject *objects = nullptr;
     test_git_objects_read(&test_arena, path, GIT_SHA1_SIZE, &objects, &expected.object_count);
@@ -2481,7 +2647,8 @@ static void test_reads_during_git_commands() {
     GitRepository kept_repository;
     CHECK(git_repository_open(&kept_repository, path) == GitResult::Ok);
     GitTreeFile *files = nullptr;
-    CHECK(git_tree_list_files(&kept_repository, expected.tree_id, &test_arena, &files, &expected.file_count, nullptr) == GitResult::Ok);
+    CHECK(git_tree_list_files(&kept_repository, expected.tree_id, &test_arena, &files, &expected.file_count, nullptr) ==
+          GitResult::Ok);
     expected.files = files;
 
     uint32_t round_count = (uint32_t)test_git_scale(3, 1);
@@ -2490,8 +2657,7 @@ static void test_reads_during_git_commands() {
     pthread_t thread;
     int32_t thread_result = pthread_create(&thread, nullptr, test_git_disturber_run, &disturber);
     ASSERT(thread_result == 0);
-    while (!disturber.is_running.load()) {
-    }
+    while (!disturber.is_running.load()) {}
     uint64_t random_state = 0x72616365;
     uint64_t read_round_count = 0;
     const char *failed_call = nullptr;
@@ -2504,8 +2670,9 @@ static void test_reads_during_git_commands() {
             GitRepository fresh_repository;
             failed_result = git_repository_open(&fresh_repository, path);
             failed_repository = "a repository opened meanwhile";
-            failed_call = failed_result == GitResult::Ok ? test_race_read(&fresh_repository, &expected, &random_state, &failed_result)
-                                                         : "git_repository_open";
+            failed_call = failed_result == GitResult::Ok
+                              ? test_race_read(&fresh_repository, &expected, &random_state, &failed_result)
+                              : "git_repository_open";
             git_repository_close(&fresh_repository);
         }
         read_round_count += 1;
@@ -2514,12 +2681,12 @@ static void test_reads_during_git_commands() {
     pthread_join(thread, nullptr);
     CHECK(failed_call == nullptr);
     if (failed_call != nullptr) {
-        printf("  reads during git commands: %s answered wrongly with result %u in %s, in round %llu of the reads\n", failed_call,
-               (uint32_t)failed_result, failed_repository, (unsigned long long)read_round_count);
+        printf("  reads during git commands: %s answered wrongly with result %u in %s, in round %llu of the reads\n",
+               failed_call, (uint32_t)failed_result, failed_repository, (unsigned long long)read_round_count);
     }
     CHECK(disturber.failed_command_count.load() == 0 && read_round_count >= 10);
-    printf("  reads during git commands: %llu rounds of reads during %u rounds of commands\n", (unsigned long long)read_round_count,
-           disturber.round_count.load());
+    printf("  reads during git commands: %llu rounds of reads during %u rounds of commands\n",
+           (unsigned long long)read_round_count, disturber.round_count.load());
     CHECK(test_git_status(&test_arena, path, "git fsck --strict >/dev/null") == 0);
     CHECK(test_race_read(&kept_repository, &expected, &random_state, &failed_result) == nullptr);
     git_repository_close(&kept_repository);
@@ -2530,9 +2697,12 @@ static void test_reads_during_git_commands() {
 static void test_partial_clones() {
     uint64_t arena_mark = test_arena.used_size;
     String source_path = test_repository_copy("packed", "partial-source");
-    test_git_run(&test_arena, source_path, "git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true");
-    test_git_run(&test_arena, test_root, "git clone -q --no-checkout --filter=blob:none 'file://%s' partial-blobs", (const char *)source_path.data);
-    test_git_run(&test_arena, test_root, "git clone -q --no-checkout --filter=tree:0 'file://%s' partial-trees", (const char *)source_path.data);
+    test_git_run(&test_arena, source_path,
+                 "git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true");
+    test_git_run(&test_arena, test_root, "git clone -q --no-checkout --filter=blob:none 'file://%s' partial-blobs",
+                 (const char *)source_path.data);
+    test_git_run(&test_arena, test_root, "git clone -q --no-checkout --filter=tree:0 'file://%s' partial-trees",
+                 (const char *)source_path.data);
     GitObjectId head_id = test_git_rev_parse(&test_arena, source_path, GIT_SHA1_SIZE, "HEAD");
     GitObjectId tree_id = test_git_rev_parse(&test_arena, source_path, GIT_SHA1_SIZE, "HEAD^{tree}");
     GitObjectId blob_id = test_git_rev_parse(&test_arena, source_path, GIT_SHA1_SIZE, "HEAD:src/big.txt");
@@ -2549,21 +2719,25 @@ static void test_partial_clones() {
     CHECK(repository.is_partial_clone && !repository.is_shallow);
     CHECK(test_object_read_result(&repository, blob_id) == GitResult::ObjectMissing);
     CHECK(git_object_read_header(&repository, blob_id, &kind, &size) == GitResult::ObjectMissing);
-    CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok && file_count == 15);
+    CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &files, &file_count, nullptr) == GitResult::Ok &&
+          file_count == 15);
     CHECK(git_tree_find_path(&repository, tree_id, string_literal("src/big.txt"), &test_arena, &entry) == GitResult::Ok);
     CHECK(git_object_id_equals(entry.id, blob_id));
-    CHECK(test_merge_base_result(&repository, head_id, old_id, 1000, &base_id) == GitResult::Ok && git_object_id_equals(base_id, old_id));
+    CHECK(test_merge_base_result(&repository, head_id, old_id, 1000, &base_id) == GitResult::Ok &&
+          git_object_id_equals(base_id, old_id));
     git_repository_close(&repository);
 
     CHECK(git_repository_open(&repository, test_git_path(&test_arena, test_root, "partial-trees")) == GitResult::Ok);
     CHECK(repository.is_partial_clone);
     CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &files, &file_count, nullptr) == GitResult::ObjectMissing);
     CHECK(files == nullptr && repository.scratch.used_size == 0);
-    CHECK(git_tree_find_path(&repository, tree_id, string_literal("src/big.txt"), &test_arena, &entry) == GitResult::ObjectMissing);
+    CHECK(git_tree_find_path(&repository, tree_id, string_literal("src/big.txt"), &test_arena, &entry) ==
+          GitResult::ObjectMissing);
     GitTreeEntry *entries = nullptr;
     uint32_t entry_count = 0;
     CHECK(git_tree_read(&repository, tree_id, &test_arena, &entries, &entry_count) == GitResult::ObjectMissing);
-    CHECK(test_merge_base_result(&repository, head_id, old_id, 1000, &base_id) == GitResult::Ok && git_object_id_equals(base_id, old_id));
+    CHECK(test_merge_base_result(&repository, head_id, old_id, 1000, &base_id) == GitResult::Ok &&
+          git_object_id_equals(base_id, old_id));
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
 }
@@ -2582,18 +2756,23 @@ static void test_large_delta_blob() {
     String first = {bytes, size};
     CHECK(test_file_write(test_git_path(&test_arena, path, "large.bin"), first));
     // Stored, not deflated: the fixture is about the delta, and deflating random bytes takes seconds.
-    test_git_run(&test_arena, path, "git config core.compression 0 && git config pack.compression 0 && "
-                                    "git add large.bin && git commit -q -m first");
+    test_git_run(&test_arena, path,
+                 "git config core.compression 0 && git config pack.compression 0 && "
+                 "git add large.bin && git commit -q -m first");
     GitObjectId first_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:large.bin");
     memcpy(bytes + size, "the end\n", 8);
     memset(bytes + size / 2, 'x', 100);
     String second = {bytes, size + 8};
     CHECK(test_file_write(test_git_path(&test_arena, path, "large.bin"), second));
-    test_git_run(&test_arena, path, "git add large.bin && git commit -q -m second && git repack -a -d -f -q --window=5 --depth=5");
+    test_git_run(&test_arena, path,
+                 "git add large.bin && git commit -q -m second && git repack -a -d -f -q --window=5 --depth=5");
     GitObjectId second_id = test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:large.bin");
-    String delta_count = test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk '$2 == \"blob\" && NF == 7' | wc -l | tr -d ' '");
+    String delta_count =
+        test_git_run(&test_arena, path,
+                     "git verify-pack -v .git/objects/pack/*.idx | awk '$2 == \"blob\" && NF == 7' | wc -l | tr -d ' '");
     CHECK(string_equals(delta_count, string_literal("1")));
-    String delta_id_text = test_git_run(&test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk '$2 == \"blob\" && NF == 7 { print $1 }'");
+    String delta_id_text = test_git_run(
+        &test_arena, path, "git verify-pack -v .git/objects/pack/*.idx | awk '$2 == \"blob\" && NF == 7 { print $1 }'");
     GitObjectId delta_id = test_git_id(delta_id_text, GIT_SHA1_SIZE);
     bool is_first_delta = git_object_id_equals(delta_id, first_id);
     CHECK(is_first_delta || git_object_id_equals(delta_id, second_id));
@@ -2607,15 +2786,18 @@ static void test_large_delta_blob() {
     CHECK(kind == GitObjectKind::Blob && header_size == delta_object_size);
     String content;
     uint64_t pread_count_before = git_pread_call_count.load();
-    CHECK(git_object_read(&repository, delta_id, delta_object_size - 1, &test_arena, &kind, &content, nullptr) == GitResult::TooLarge);
+    CHECK(git_object_read(&repository, delta_id, delta_object_size - 1, &test_arena, &kind, &content, nullptr) ==
+          GitResult::TooLarge);
     CHECK(git_pread_call_count.load() - pread_count_before <= 8 && repository.scratch.used_size == 0);
     Arena small_arena = arena_create(1 << 20);
-    CHECK(git_object_read(&repository, delta_id, UINT64_MAX, &small_arena, &kind, &content, nullptr) == GitResult::ArenaFull);
+    CHECK(git_object_read(&repository, delta_id, UINT64_MAX, &small_arena, &kind, &content, nullptr) ==
+          GitResult::ArenaFull);
     CHECK(small_arena.used_size == 0 && repository.scratch.used_size == 0);
     arena_destroy(&small_arena);
     JobControl control = {};
     control.is_cancel_requested.store(true);
-    CHECK(git_object_read(&repository, delta_id, UINT64_MAX, &test_arena, &kind, &content, &control) == GitResult::Cancelled);
+    CHECK(git_object_read(&repository, delta_id, UINT64_MAX, &test_arena, &kind, &content, &control) ==
+          GitResult::Cancelled);
 
     // The memory of the second version is used for the first again: restore it before comparing.
     uint64_t read_mark = test_arena.used_size;
@@ -2644,12 +2826,14 @@ static void test_large_delta_blob() {
 
 static void test_stream_append_file(StringBuilder *stream, uint32_t file_index, uint32_t version) {
     char text[128];
-    snprintf(text, sizeof(text), "M 100644 inline dir%02u/sub%02u/file%04u.txt\n", file_index % 20, (file_index / 20) % 10, file_index);
+    snprintf(text, sizeof(text), "M 100644 inline dir%02u/sub%02u/file%04u.txt\n", file_index % 20, (file_index / 20) % 10,
+             file_index);
     string_builder_append(stream, string_from_c_string(text));
     uint8_t content_bytes[4096];
     StringBuilder content = {content_bytes, 0, sizeof(content_bytes), false};
     for (uint32_t line = 0; line < 40; line += 1) {
-        snprintf(text, sizeof(text), "file %u line %u revision %u of the text in this line\n", file_index, line, version / (line + 1));
+        snprintf(text, sizeof(text), "file %u line %u revision %u of the text in this line\n", file_index, line,
+                 version / (line + 1));
         string_builder_append(&content, string_from_c_string(text));
     }
     ASSERT(!content.is_truncated);
@@ -2661,7 +2845,8 @@ static void test_stream_append_file(StringBuilder *stream, uint32_t file_index, 
 }
 
 // Reads every object once and prints how fast that went.
-static void test_objects_measure(GitRepository *repository, const TestGitObject *objects, uint32_t object_count, const char *label) {
+static void test_objects_measure(GitRepository *repository, const TestGitObject *objects, uint32_t object_count,
+                                 const char *label) {
     uint64_t pread_count_before = git_pread_call_count.load();
     uint64_t system_call_count_before = git_system_call_count.load();
     uint64_t total_size = 0;
@@ -2671,7 +2856,8 @@ static void test_objects_measure(GitRepository *repository, const TestGitObject 
         uint64_t arena_mark = test_arena.used_size;
         GitObjectKind kind;
         String content;
-        if (git_object_read(repository, objects[object_index].id, UINT64_MAX, &test_arena, &kind, &content, nullptr) != GitResult::Ok) {
+        if (git_object_read(repository, objects[object_index].id, UINT64_MAX, &test_arena, &kind, &content, nullptr) !=
+            GitResult::Ok) {
             failure_count += 1;
         }
         total_size += content.size;
@@ -2679,8 +2865,8 @@ static void test_objects_measure(GitRepository *repository, const TestGitObject 
     }
     double seconds = (double)(time_now_nanoseconds() - start) / 1e9;
     CHECK(failure_count == 0);
-    printf("  %-34s %7u objects %9.0f objects/s %7.1f MB/s %5.2f pread and %5.2f system calls per object\n", label, object_count,
-           (double)object_count / seconds, (double)total_size / 1e6 / seconds,
+    printf("  %-34s %7u objects %9.0f objects/s %7.1f MB/s %5.2f pread and %5.2f system calls per object\n", label,
+           object_count, (double)object_count / seconds, (double)total_size / 1e6 / seconds,
            (double)(git_pread_call_count.load() - pread_count_before) / (double)object_count,
            (double)(git_system_call_count.load() - system_call_count_before) / (double)object_count);
 }
@@ -2696,7 +2882,8 @@ static void test_more_packs_than_open() {
     for (uint32_t pack_index = 0; pack_index < pack_count; pack_index += 1) {
         uint64_t stream_mark = test_arena.used_size;
         StringBuilder stream = string_builder_create((uint64_t)FILE_COUNT * 2600 + 65536, &test_arena);
-        string_builder_append(&stream, string_literal("commit refs/heads/main\ncommitter C <c@example.com> 1700000000 +0000\ndata 5\npack\n"));
+        string_builder_append(
+            &stream, string_literal("commit refs/heads/main\ncommitter C <c@example.com> 1700000000 +0000\ndata 5\npack\n"));
         if (pack_index > 0) string_builder_append(&stream, string_literal("from refs/heads/main^0\n"));
         for (uint32_t file_index = 0; file_index < FILE_COUNT; file_index += 1) {
             test_stream_append_file(&stream, pack_index * FILE_COUNT + file_index, pack_index);
@@ -2727,8 +2914,10 @@ static void test_more_packs_than_open() {
         wrong_count += test_object_is(&repository, object->id, object->kind, object->content) ? 0 : 1;
     }
     double calls_per_object = (double)(git_system_call_count.load() - system_call_count) / object_count;
-    printf("%u packs of %u objects, %u may be open:\n  every object in id order: %.0f objects/s, %.1f system calls per object\n", pack_count,
-           object_count / pack_count, GIT_OPEN_PACK_LIMIT, (double)object_count / ((double)(time_now_nanoseconds() - start) / 1e9), calls_per_object);
+    printf(
+        "%u packs of %u objects, %u may be open:\n  every object in id order: %.0f objects/s, %.1f system calls per object\n",
+        pack_count, object_count / pack_count, GIT_OPEN_PACK_LIMIT,
+        (double)object_count / ((double)(time_now_nanoseconds() - start) / 1e9), calls_per_object);
     CHECK(wrong_count == 0);
     CHECK(repository.open_pack_count == GIT_OPEN_PACK_LIMIT && repository.scratch.used_size == 0);
     // One pack that is always open costs about 20 calls per object of this kind.
@@ -2741,7 +2930,8 @@ static void test_more_packs_than_open() {
     for (uint32_t index = 0; index < ABSENT_COUNT; index += 1) {
         GitObjectKind kind;
         uint64_t size;
-        missing_count += git_object_read_header(&repository, test_fake_id(index), &kind, &size) == GitResult::ObjectMissing ? 1 : 0;
+        missing_count +=
+            git_object_read_header(&repository, test_fake_id(index), &kind, &size) == GitResult::ObjectMissing ? 1 : 0;
     }
     double calls_per_absent_object = (double)(git_system_call_count.load() - system_call_count) / ABSENT_COUNT;
     printf("  %u objects the repository does not hold: %.1f ms, %.1f system calls per object\n", ABSENT_COUNT,
@@ -2776,9 +2966,10 @@ static void test_more_packs_than_open() {
     }
 
     // A pack that arrives later is found: what was read of the others says nothing about it.
-    test_git_run(&test_arena, path, "echo later > later.txt && git add later.txt && git commit -q -m later && git repack -q -d");
-    CHECK(test_object_is(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:later.txt"), GitObjectKind::Blob,
-                         string_literal("later\n")));
+    test_git_run(&test_arena, path,
+                 "echo later > later.txt && git add later.txt && git commit -q -m later && git repack -q -d");
+    CHECK(test_object_is(&repository, test_git_rev_parse(&test_arena, path, GIT_SHA1_SIZE, "HEAD:later.txt"),
+                         GitObjectKind::Blob, string_literal("later\n")));
     CHECK(repository.packs.count == pack_count + 1);
     git_repository_close(&repository);
     arena_rewind(&test_arena, arena_mark);
@@ -2791,7 +2982,8 @@ static void test_large_history() {
     constexpr uint32_t DEEP_LEVEL_COUNT = 40;
     test_git_run(&test_arena, test_root, "git init -q -b main history && git init -q -b main history-loose");
     String path = test_git_path(&test_arena, test_root, "history");
-    StringBuilder stream = string_builder_create(((uint64_t)file_count + 3 * (uint64_t)commit_count) * 2600 + 65536, &test_arena);
+    StringBuilder stream =
+        string_builder_create(((uint64_t)file_count + 3 * (uint64_t)commit_count) * 2600 + 65536, &test_arena);
     StringBuilder deep_path = string_builder_create(1024, &test_arena);
     string_builder_append(&deep_path, string_literal("deep"));
     for (uint32_t level = 0; level < DEEP_LEVEL_COUNT; level += 1) {
@@ -2805,7 +2997,8 @@ static void test_large_history() {
         string_builder_append_uint64(&stream, 1700000000 + commit_index * 60);
         string_builder_append(&stream, string_literal(" +0000\ndata 7\ncommit\n"));
         if (commit_index == 0) {
-            for (uint32_t file_index = 0; file_index < file_count; file_index += 1) test_stream_append_file(&stream, file_index, 0);
+            for (uint32_t file_index = 0; file_index < file_count; file_index += 1)
+                test_stream_append_file(&stream, file_index, 0);
             string_builder_append(&stream, string_literal("M 100644 inline "));
             string_builder_append(&stream, string_builder_string(&deep_path));
             string_builder_append(&stream, string_literal("\ndata 5\nleaf\n\n"));
@@ -2816,7 +3009,8 @@ static void test_large_history() {
             if (commit_index % 50 == 0) {
                 char text[128];
                 uint32_t removed_index = (uint32_t)(random_next(&random_state) % file_count);
-                snprintf(text, sizeof(text), "D dir%02u/sub%02u/file%04u.txt\n", removed_index % 20, (removed_index / 20) % 10, removed_index);
+                snprintf(text, sizeof(text), "D dir%02u/sub%02u/file%04u.txt\n", removed_index % 20,
+                         (removed_index / 20) % 10, removed_index);
                 string_builder_append(&stream, string_from_c_string(text));
             }
         }
@@ -2845,7 +3039,8 @@ static void test_large_history() {
     uint64_t start = time_now_nanoseconds();
     for (uint32_t find_index = 0; find_index < find_count; find_index += 1) {
         uint64_t find_mark = test_arena.used_size;
-        CHECK(git_tree_find_path(&repository, tree_id, string_builder_string(&deep_path), &test_arena, &entry) == GitResult::Ok);
+        CHECK(git_tree_find_path(&repository, tree_id, string_builder_string(&deep_path), &test_arena, &entry) ==
+              GitResult::Ok);
         CHECK(string_equals(entry.name, string_literal("leaf.txt")) && entry.mode == GIT_MODE_FILE);
         arena_rewind(&test_arena, find_mark);
     }
@@ -2878,25 +3073,30 @@ static void test_large_tree_and_merge_base() {
     uint32_t commit_count = (uint32_t)test_git_scale(100000, 4000);
     test_git_run(&test_arena, test_root, "git init -q -b main large");
     String path = test_git_path(&test_arena, test_root, "large");
-    StringBuilder stream = string_builder_create((uint64_t)file_count * 80 + (uint64_t)commit_count * 160 + 65536, &test_arena);
+    StringBuilder stream =
+        string_builder_create((uint64_t)file_count * 80 + (uint64_t)commit_count * 160 + 65536, &test_arena);
     string_builder_append(&stream, string_literal("blob\nmark :1\ndata 5\nfile\n\n"));
-    string_builder_append(&stream, string_literal("commit refs/heads/files\ncommitter C <c@example.com> 1700000000 +0000\ndata 6\nfiles\n\n"));
+    string_builder_append(
+        &stream, string_literal("commit refs/heads/files\ncommitter C <c@example.com> 1700000000 +0000\ndata 6\nfiles\n\n"));
     char text[160];
     for (uint32_t file_index = 0; file_index < file_count; file_index += 1) {
-        snprintf(text, sizeof(text), "M 100644 :1 directory%03u/part%02u/file%06u.txt\n", file_index % 100, (file_index / 100) % 20, file_index);
+        snprintf(text, sizeof(text), "M 100644 :1 directory%03u/part%02u/file%06u.txt\n", file_index % 100,
+                 (file_index / 100) % 20, file_index);
         string_builder_append(&stream, string_from_c_string(text));
     }
     string_builder_append_byte(&stream, '\n');
     // Two lines of history that share only their first commit, with committer times in turns, and a
     // merge of the two at the end: nothing but the whole history tells that the first commit is the
     // merge base of the two tips.
-    string_builder_append(&stream, string_literal("commit refs/heads/first\nmark :2\ncommitter C <c@example.com> 1700000000 +0000\n"
-                                                  "data 5\nroot\nM 100644 :1 file\n\n"));
+    string_builder_append(&stream,
+                          string_literal("commit refs/heads/first\nmark :2\ncommitter C <c@example.com> 1700000000 +0000\n"
+                                         "data 5\nroot\nM 100644 :1 file\n\n"));
     uint32_t side_size = (commit_count - 1) / 2;
     for (uint32_t side = 0; side < 2; side += 1) {
         for (uint32_t commit_index = 0; commit_index < side_size; commit_index += 1) {
             snprintf(text, sizeof(text), "commit refs/heads/%s\ncommitter C <c@example.com> %u +0000\ndata 7\ncommit\n%s\n",
-                     side == 0 ? "first" : "second", 1700000001 + commit_index * 2 + side, commit_index == 0 ? "from :2\n" : "");
+                     side == 0 ? "first" : "second", 1700000001 + commit_index * 2 + side,
+                     commit_index == 0 ? "from :2\n" : "");
             string_builder_append(&stream, string_from_c_string(text));
         }
     }
@@ -2923,8 +3123,10 @@ static void test_large_tree_and_merge_base() {
     CHECK(listed_count == file_count);
     snprintf(text, sizeof(text), "git_tree_list_files, %u files", file_count);
     test_git_print_time(text, elapsed);
-    printf("  %-58s %10.0f files per second, %llu pread calls, %.1f MB of the arena\n", "", (double)file_count / ((double)elapsed / 1e9),
-           (unsigned long long)(git_pread_call_count.load() - pread_count_before), (double)(test_arena.used_size - list_mark) / 1e6);
+    printf("  %-58s %10.0f files per second, %llu pread calls, %.1f MB of the arena\n", "",
+           (double)file_count / ((double)elapsed / 1e9),
+           (unsigned long long)(git_pread_call_count.load() - pread_count_before),
+           (double)(test_arena.used_size - list_mark) / 1e6);
     CHECK(thread_elapsed < 20ull * 1000000000);
     start = time_now_nanoseconds();
     uint32_t found_count = 0;
@@ -2945,7 +3147,8 @@ static void test_large_tree_and_merge_base() {
     CHECK(git_object_id_equals(base_id, root_id) && repository.scratch.used_size == 0);
     snprintf(text, sizeof(text), "git_merge_base across %u commits", 2 * side_size + 1);
     test_git_print_time(text, elapsed);
-    printf("  %-58s %10.0f commits per second, %.2f pread calls per commit\n", "", (double)(2 * side_size + 1) / ((double)elapsed / 1e9),
+    printf("  %-58s %10.0f commits per second, %.2f pread calls per commit\n", "",
+           (double)(2 * side_size + 1) / ((double)elapsed / 1e9),
            (double)(git_pread_call_count.load() - pread_count_before) / (double)(2 * side_size + 1));
     CHECK(thread_elapsed < 60ull * 1000000000);
     CHECK(git_merge_base(&repository, second_id, first_id, 2 * side_size + 1, &base_id, nullptr) == GitResult::Ok);
@@ -3002,15 +3205,17 @@ static void test_damaged_object_read(GitRepository *repository, const TestGitObj
     if (result == GitResult::Ok) {
         is_valid = is_valid && kind == object->kind && string_equals(content, object->content);
     } else {
-        is_valid = is_valid && content.data == nullptr && test_arena.used_size == arena_mark &&
-                   (result == GitResult::Corrupt || result == GitResult::ObjectMissing || result == GitResult::UnsupportedFormat ||
-                    result == GitResult::TooLarge || result == GitResult::ArenaFull);
+        is_valid =
+            is_valid && content.data == nullptr && test_arena.used_size == arena_mark &&
+            (result == GitResult::Corrupt || result == GitResult::ObjectMissing || result == GitResult::UnsupportedFormat ||
+             result == GitResult::TooLarge || result == GitResult::ArenaFull);
     }
     uint64_t size = 0;
     GitResult header_result = git_object_read_header(repository, object->id, &kind, &size);
     is_valid = is_valid && repository->scratch.used_size == 0;
     // The header is not checked against the object id, so damage can show in it.
-    if (header_result == GitResult::Ok && (kind != object->kind || size != object->content.size)) counts->wrong_header_count += 1;
+    if (header_result == GitResult::Ok && (kind != object->kind || size != object->content.size))
+        counts->wrong_header_count += 1;
     if (!is_valid) counts->wrong_count += 1;
     arena_rewind(&test_arena, arena_mark);
 }
@@ -3022,10 +3227,11 @@ static void test_damaged_objects() {
     uint64_t seed = 0x0b1ec75;
     uint32_t round_count = (uint32_t)test_git_scale(2500, 250);
     String path = test_repository_copy("loose", "damage");
-    test_git_run(&test_arena, path, "git repack -a -d -q --depth=20 --window=20 && echo later >> docs/notes.txt && git add -A && "
-                                    "git commit -q -m 'in a second pack' && git repack -d -q && echo loose >> src/big.txt && "
-                                    "echo loose > foo/loose && git add -A && git commit -q -m loose && git tag -a -m loose loose-tag && "
-                                    "chmod -R u+w .git/objects");
+    test_git_run(&test_arena, path,
+                 "git repack -a -d -q --depth=20 --window=20 && echo later >> docs/notes.txt && git add -A && "
+                 "git commit -q -m 'in a second pack' && git repack -d -q && echo loose >> src/big.txt && "
+                 "echo loose > foo/loose && git add -A && git commit -q -m loose && git tag -a -m loose loose-tag && "
+                 "chmod -R u+w .git/objects");
     CHECK(test_path_equals_git(path));
     TestGitObject *objects = nullptr;
     uint32_t object_count = 0;
@@ -3048,7 +3254,8 @@ static void test_damaged_objects() {
         offset = end_offset + 1;
         file->is_pack = string_ends_with(file->path, string_literal(".pack"));
         file->is_pack_index = string_ends_with(file->path, string_literal(".idx"));
-        bool is_loose = file->path.size > 60 && file->path.data[file->path.size - 39] == '/' && !file->is_pack && !file->is_pack_index;
+        bool is_loose =
+            file->path.size > 60 && file->path.data[file->path.size - 39] == '/' && !file->is_pack && !file->is_pack_index;
         if (!file->is_pack && !file->is_pack_index && !is_loose) continue;
         if (is_loose) {
             uint8_t digits[2 * GIT_SHA1_SIZE];
@@ -3070,7 +3277,8 @@ static void test_damaged_objects() {
     CHECK(git_repository_open(&kept_repository, path) == GitResult::Ok);
     GitTreeFile *expected_files = nullptr;
     uint32_t expected_file_count = 0;
-    CHECK(git_tree_list_files(&kept_repository, tree_id, &test_arena, &expected_files, &expected_file_count, nullptr) == GitResult::Ok);
+    CHECK(git_tree_list_files(&kept_repository, tree_id, &test_arena, &expected_files, &expected_file_count, nullptr) ==
+          GitResult::Ok);
     GitObjectId expected_base_id;
     CHECK(git_merge_base(&kept_repository, head_id, side_id, 1000, &expected_base_id, nullptr) == GitResult::Ok);
     GitCommit expected_commit;
@@ -3127,7 +3335,8 @@ static void test_damaged_objects() {
             }
             GitTreeFile *listed_files = nullptr;
             uint32_t listed_count = 0;
-            GitResult result = git_tree_list_files(&fresh_repository, tree_id, &test_arena, &listed_files, &listed_count, nullptr);
+            GitResult result =
+                git_tree_list_files(&fresh_repository, tree_id, &test_arena, &listed_files, &listed_count, nullptr);
             if (result == GitResult::Ok) {
                 is_valid = is_valid && listed_count == expected_file_count;
                 for (uint32_t file_index = 0; file_index < listed_count && is_valid; file_index += 1) {
@@ -3138,27 +3347,30 @@ static void test_damaged_objects() {
             }
             parsed_ok_count += result == GitResult::Ok ? 1 : 0;
             parsed_error_count += result == GitResult::Ok ? 0 : 1;
-            is_valid = is_valid && (result == GitResult::Ok || result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
-                                    result == GitResult::UnsupportedFormat);
+            is_valid = is_valid && (result == GitResult::Ok || result == GitResult::Corrupt ||
+                                    result == GitResult::ObjectMissing || result == GitResult::UnsupportedFormat);
             GitObjectId base_id;
             result = git_merge_base(&fresh_repository, head_id, side_id, 1000, &base_id, nullptr);
-            is_valid = is_valid && (result == GitResult::Ok ? git_object_id_equals(base_id, expected_base_id)
-                                                            : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
-                                                                  result == GitResult::UnsupportedFormat);
+            is_valid =
+                is_valid && (result == GitResult::Ok ? git_object_id_equals(base_id, expected_base_id)
+                                                     : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
+                                                           result == GitResult::UnsupportedFormat);
             parsed_ok_count += result == GitResult::Ok ? 1 : 0;
             parsed_error_count += result == GitResult::Ok ? 0 : 1;
             GitCommit commit;
             result = git_commit_read(&fresh_repository, head_id, &test_arena, &commit);
-            is_valid = is_valid && (result == GitResult::Ok ? git_object_id_equals(commit.tree_id, expected_commit.tree_id) &&
-                                                                  commit.committer_time_seconds == expected_commit.committer_time_seconds &&
-                                                                  string_equals(commit.summary, expected_commit.summary)
-                                                            : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
-                                                                  result == GitResult::UnsupportedFormat);
+            is_valid = is_valid && (result == GitResult::Ok
+                                        ? git_object_id_equals(commit.tree_id, expected_commit.tree_id) &&
+                                              commit.committer_time_seconds == expected_commit.committer_time_seconds &&
+                                              string_equals(commit.summary, expected_commit.summary)
+                                        : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
+                                              result == GitResult::UnsupportedFormat);
             GitObjectId peeled_id;
             result = git_object_peel_to_commit(&fresh_repository, tag_id, &peeled_id);
-            is_valid = is_valid && (result == GitResult::Ok ? git_object_id_equals(peeled_id, head_id)
-                                                            : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
-                                                                  result == GitResult::UnsupportedFormat);
+            is_valid =
+                is_valid && (result == GitResult::Ok ? git_object_id_equals(peeled_id, head_id)
+                                                     : result == GitResult::Corrupt || result == GitResult::ObjectMissing ||
+                                                           result == GitResult::UnsupportedFormat);
             is_valid = is_valid && fresh_repository.scratch.used_size == 0;
         }
         git_repository_close(&fresh_repository);
@@ -3175,12 +3387,15 @@ static void test_damaged_objects() {
             }
         }
         for (uint32_t target = 0; target < target_count; target += 1) {
-            test_damage_file_write(&files[target_indices[target]], files[target_indices[target]].content, random_next(&random_state) % 2 == 0);
+            test_damage_file_write(&files[target_indices[target]], files[target_indices[target]].content,
+                                   random_next(&random_state) % 2 == 0);
         }
         for (uint32_t sample = 0; sample < sample_count; sample += 1) {
-            test_damaged_object_read(&kept_repository, &objects[random_next(&sample_state) % object_count], &restored_counts);
+            test_damaged_object_read(&kept_repository, &objects[random_next(&sample_state) % object_count],
+                                     &restored_counts);
         }
-        is_valid = is_valid && fresh_counts.wrong_count + kept_counts.wrong_count + restored_counts.wrong_count == wrong_count_before;
+        is_valid = is_valid &&
+                   fresh_counts.wrong_count + kept_counts.wrong_count + restored_counts.wrong_count == wrong_count_before;
         if (is_valid && round % 64 == 63) {
             // Undone means undone: a repository opened now reads everything.
             is_valid = git_repository_open(&fresh_repository, path) == GitResult::Ok &&
@@ -3209,11 +3424,16 @@ static void test_damaged_objects() {
     printf("  %u damages; object reads of a repository\n", round_count);
     for (uint32_t index = 0; index < 3; index += 1) {
         const uint64_t *results = all_counts[index]->result_counts;
-        printf("    %-28s %8llu right, %7llu Corrupt, %7llu ObjectMissing, %5llu UnsupportedFormat, %3llu TooLarge, %3llu ArenaFull, "
-               "%5llu wrong headers\n", count_labels[index], (unsigned long long)results[(uint32_t)GitResult::Ok],
-               (unsigned long long)results[(uint32_t)GitResult::Corrupt], (unsigned long long)results[(uint32_t)GitResult::ObjectMissing],
-               (unsigned long long)results[(uint32_t)GitResult::UnsupportedFormat], (unsigned long long)results[(uint32_t)GitResult::TooLarge],
-               (unsigned long long)results[(uint32_t)GitResult::ArenaFull], (unsigned long long)all_counts[index]->wrong_header_count);
+        printf(
+            "    %-28s %8llu right, %7llu Corrupt, %7llu ObjectMissing, %5llu UnsupportedFormat, %3llu TooLarge, %3llu ArenaFull, "
+            "%5llu wrong headers\n",
+            count_labels[index], (unsigned long long)results[(uint32_t)GitResult::Ok],
+            (unsigned long long)results[(uint32_t)GitResult::Corrupt],
+            (unsigned long long)results[(uint32_t)GitResult::ObjectMissing],
+            (unsigned long long)results[(uint32_t)GitResult::UnsupportedFormat],
+            (unsigned long long)results[(uint32_t)GitResult::TooLarge],
+            (unsigned long long)results[(uint32_t)GitResult::ArenaFull],
+            (unsigned long long)all_counts[index]->wrong_header_count);
     }
     printf("    files, merge base, commit and tag of HEAD: %llu right, %llu refused\n", (unsigned long long)parsed_ok_count,
            (unsigned long long)parsed_error_count);

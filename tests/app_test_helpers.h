@@ -404,7 +404,8 @@ static inline AppTreeState app_tree_state_take(String root, Arena *arena) {
 
 static inline const AppTreeDirectory *app_tree_state_find(const AppTreeState *state, const uint32_t *table,
                                                           uint32_t table_size, uint64_t id) {
-    for (uint32_t slot = (uint32_t)(id * 0x9e3779b97f4a7c15ull >> 32) & (table_size - 1);; slot = (slot + 1) & (table_size - 1)) {
+    for (uint32_t slot = (uint32_t)(id * 0x9e3779b97f4a7c15ull >> 32) & (table_size - 1);;
+         slot = (slot + 1) & (table_size - 1)) {
         if (table[slot] == INVALID_INDEX) return nullptr;
         if (state->directories[table[slot]].id == id) return &state->directories[table[slot]];
     }
@@ -448,7 +449,8 @@ static inline void app_report_tree_changes(const AppTreeState *before, Arena *ar
     }
     for (uint32_t index = 0; index < before->count; index += 1) {
         const AppTreeDirectory *then = &before->directories[index];
-        if (then->entry_count == 0 || app_tree_state_find(&after, after_table, after_table_size, then->id) != nullptr) continue;
+        if (then->entry_count == 0 || app_tree_state_find(&after, after_table, after_table_size, then->id) != nullptr)
+            continue;
         app_report_directory_change(then->path, false);
     }
 }

@@ -12,33 +12,51 @@ struct LinePool {
 
 // The first line of each pool leaves the state as it is in code, so that documents converge.
 static const String CPP_LINES[] = {
-    TEST_FRAGMENT("int x = 1;"), TEST_FRAGMENT(""),          TEST_FRAGMENT("/* open"),      TEST_FRAGMENT("close */ x"),
-    TEST_FRAGMENT("/* a */"),    TEST_FRAGMENT("// line \\"), TEST_FRAGMENT("R\"d(raw"),     TEST_FRAGMENT(")d\" y"),
-    TEST_FRAGMENT("#define A \\"), TEST_FRAGMENT("\"str\\"),  TEST_FRAGMENT("R\"other(raw"), TEST_FRAGMENT(")other\""),
+    TEST_FRAGMENT("int x = 1;"),   TEST_FRAGMENT(""),           TEST_FRAGMENT("/* open"),      TEST_FRAGMENT("close */ x"),
+    TEST_FRAGMENT("/* a */"),      TEST_FRAGMENT("// line \\"), TEST_FRAGMENT("R\"d(raw"),     TEST_FRAGMENT(")d\" y"),
+    TEST_FRAGMENT("#define A \\"), TEST_FRAGMENT("\"str\\"),    TEST_FRAGMENT("R\"other(raw"), TEST_FRAGMENT(")other\""),
 };
 static const String JAVASCRIPT_LINES[] = {
-    TEST_FRAGMENT("let a = b;"), TEST_FRAGMENT(""),      TEST_FRAGMENT("`tpl ${"), TEST_FRAGMENT("} more`"), TEST_FRAGMENT("`"),
-    TEST_FRAGMENT("/* c"),       TEST_FRAGMENT("*/ / 2"), TEST_FRAGMENT("x = {"),   TEST_FRAGMENT("}"),       TEST_FRAGMENT("'s\\"),
-    TEST_FRAGMENT("${ `"),       TEST_FRAGMENT("{"),     TEST_FRAGMENT("}`"),      TEST_FRAGMENT("x"),
+    TEST_FRAGMENT("let a = b;"), TEST_FRAGMENT(""),     TEST_FRAGMENT("`tpl ${"), TEST_FRAGMENT("} more`"),
+    TEST_FRAGMENT("`"),          TEST_FRAGMENT("/* c"), TEST_FRAGMENT("*/ / 2"),  TEST_FRAGMENT("x = {"),
+    TEST_FRAGMENT("}"),          TEST_FRAGMENT("'s\\"), TEST_FRAGMENT("${ `"),    TEST_FRAGMENT("{"),
+    TEST_FRAGMENT("}`"),         TEST_FRAGMENT("x"),
 };
 static const String BASH_LINES[] = {
-    TEST_FRAGMENT("echo x"),     TEST_FRAGMENT(""),   TEST_FRAGMENT("cat <<EOF"),   TEST_FRAGMENT("EOF"),
-    TEST_FRAGMENT("cat <<-'A' <<B"), TEST_FRAGMENT("A"), TEST_FRAGMENT("B"),        TEST_FRAGMENT("echo \"open"),
-    TEST_FRAGMENT("close\" $("), TEST_FRAGMENT(")"),  TEST_FRAGMENT("'"),           TEST_FRAGMENT("${x:-"),
-    TEST_FRAGMENT("}"),          TEST_FRAGMENT("x=$(("), TEST_FRAGMENT("))"),        TEST_FRAGMENT("foo \\"),
+    TEST_FRAGMENT("echo x"),
+    TEST_FRAGMENT(""),
+    TEST_FRAGMENT("cat <<EOF"),
+    TEST_FRAGMENT("EOF"),
+    TEST_FRAGMENT("cat <<-'A' <<B"),
+    TEST_FRAGMENT("A"),
+    TEST_FRAGMENT("B"),
+    TEST_FRAGMENT("echo \"open"),
+    TEST_FRAGMENT("close\" $("),
+    TEST_FRAGMENT(")"),
+    TEST_FRAGMENT("'"),
+    TEST_FRAGMENT("${x:-"),
+    TEST_FRAGMENT("}"),
+    TEST_FRAGMENT("x=$(("),
+    TEST_FRAGMENT("))"),
+    TEST_FRAGMENT("foo \\"),
 };
 static const String PYTHON_LINES[] = {
-    TEST_FRAGMENT("x = 1"), TEST_FRAGMENT(""), TEST_FRAGMENT("'''"), TEST_FRAGMENT("\"\"\""), TEST_FRAGMENT("f'''{"),
-    TEST_FRAGMENT("r'a\\"), TEST_FRAGMENT("# c"),
+    TEST_FRAGMENT("x = 1"), TEST_FRAGMENT(""),      TEST_FRAGMENT("'''"), TEST_FRAGMENT("\"\"\""),
+    TEST_FRAGMENT("f'''{"), TEST_FRAGMENT("r'a\\"), TEST_FRAGMENT("# c"),
 };
 static const String GO_LINES[] = {
-    TEST_FRAGMENT("x := 1"), TEST_FRAGMENT(""), TEST_FRAGMENT("`"), TEST_FRAGMENT("/*"), TEST_FRAGMENT("*/"), TEST_FRAGMENT("// c"),
+    TEST_FRAGMENT("x := 1"), TEST_FRAGMENT(""),   TEST_FRAGMENT("`"),
+    TEST_FRAGMENT("/*"),     TEST_FRAGMENT("*/"), TEST_FRAGMENT("// c"),
 };
 
-#define LINE_POOL(language, lines) LinePool{language, lines, sizeof(lines) / sizeof(lines[0])}
+#define LINE_POOL(language, lines)                                                                                          \
+    LinePool {                                                                                                              \
+        language, lines, sizeof(lines) / sizeof(lines[0])                                                                   \
+    }
 static const LinePool LINE_POOLS[] = {
-    LINE_POOL(Language::Cpp, CPP_LINES),       LINE_POOL(Language::JavaScript, JAVASCRIPT_LINES), LINE_POOL(Language::Bash, BASH_LINES),
-    LINE_POOL(Language::Python, PYTHON_LINES), LINE_POOL(Language::Go, GO_LINES),                 LINE_POOL(Language::TypeScript, JAVASCRIPT_LINES),
+    LINE_POOL(Language::Cpp, CPP_LINES),   LINE_POOL(Language::JavaScript, JAVASCRIPT_LINES),
+    LINE_POOL(Language::Bash, BASH_LINES), LINE_POOL(Language::Python, PYTHON_LINES),
+    LINE_POOL(Language::Go, GO_LINES),     LINE_POOL(Language::TypeScript, JAVASCRIPT_LINES),
 };
 constexpr uint32_t LINE_POOL_COUNT = sizeof(LINE_POOLS) / sizeof(LINE_POOLS[0]);
 
@@ -88,7 +106,8 @@ static uint16_t model_random_line(const Model *model, uint64_t *random_state) {
 
 // Replaces lines [first_line, first_line + removed_count] by inserted_count + 1 lines, which is the
 // most a change with these counts can alter.
-static void model_apply_change(Model *model, uint64_t first_line, uint64_t removed_count, uint64_t inserted_count, uint64_t *random_state) {
+static void model_apply_change(Model *model, uint64_t first_line, uint64_t removed_count, uint64_t inserted_count,
+                               uint64_t *random_state) {
     uint64_t old_line_count = model->line_count;
     uint64_t new_line_count = old_line_count - removed_count + inserted_count;
     ASSERT(first_line + removed_count < old_line_count && new_line_count <= model->capacity);
@@ -193,7 +212,8 @@ static bool states_match_model(const SyntaxStates *states, Model *model) {
 
 // Nothing is stale and every recorded state is what a fresh pass over the whole text gives.
 static bool states_are_complete(const SyntaxStates *states, const Model *model) {
-    if (states->stale_range_count != 0 || states->is_truncated || syntax_states_next_line(states) != INVALID_LINE) return false;
+    if (states->stale_range_count != 0 || states->is_truncated || syntax_states_next_line(states) != INVALID_LINE)
+        return false;
     SyntaxState state = {};
     for (uint64_t line = 0; line < model->line_count; line += 1) {
         if (!test_states_equal(syntax_states_at_line(states, line), state)) return false;
@@ -220,17 +240,20 @@ static void driver_check(Driver *driver, bool is_right, const char *what) {
     // Only the first failure of a seed is reported: everything after it follows from it.
     driver->has_failed = true;
     test_report_failure(what, __FILE__, __LINE__);
-    fprintf(stderr, "  language %.*s, seed %llu, round %llu, %llu lines\n", (int)language_name(driver->model.pool.language).size,
+    fprintf(stderr, "  language %.*s, seed %llu, round %llu, %llu lines\n",
+            (int)language_name(driver->model.pool.language).size,
             (const char *)language_name(driver->model.pool.language).data, (unsigned long long)driver->seed,
             (unsigned long long)driver->round, (unsigned long long)driver->model.line_count);
 }
 
-static void driver_create(Driver *driver, LinePool pool, uint64_t line_count, uint64_t capacity, uint64_t seed, Arena *arena) {
+static void driver_create(Driver *driver, LinePool pool, uint64_t line_count, uint64_t capacity, uint64_t seed,
+                          Arena *arena) {
     *driver = {};
     driver->seed = seed;
     driver->random_state = seed;
     model_create(&driver->model, pool, capacity, arena);
-    for (uint64_t line = 0; line < line_count; line += 1) driver->model.lines[line] = model_random_line(&driver->model, &driver->random_state);
+    for (uint64_t line = 0; line < line_count; line += 1)
+        driver->model.lines[line] = model_random_line(&driver->model, &driver->random_state);
     model_reset(&driver->model, line_count);
     syntax_states_create(&driver->states, line_count);
     driver_check(driver, states_match_model(&driver->states, &driver->model), "states after create match the model");
@@ -283,8 +306,7 @@ static bool driver_lex_line(Driver *driver) {
 }
 
 static void driver_complete(Driver *driver) {
-    while (driver_lex_line(driver)) {
-    }
+    while (driver_lex_line(driver)) {}
     driver_check(driver, states_match_model(&driver->states, &driver->model), "states after a pass match the model");
     driver_check(driver, states_are_complete(&driver->states, &driver->model), "completed states equal a fresh pass");
 }
@@ -310,8 +332,7 @@ static void test_random_changes() {
                 } else if (choice < 90) {
                     // A pass that is stopped before it is done.
                     uint64_t step_count = 1 + random_next(&driver.random_state) % 12;
-                    for (uint64_t index = 0; index < step_count && driver_lex_line(&driver); index += 1) {
-                    }
+                    for (uint64_t index = 0; index < step_count && driver_lex_line(&driver); index += 1) {}
                 } else {
                     driver_complete(&driver);
                 }
@@ -341,7 +362,8 @@ static void test_lexed_line_count_after_change() {
         Model *model = &driver.model;
         for (driver.round = 0; driver.round < round_count && !driver.has_failed; driver.round += 1) {
             uint64_t first_line = random_next(&driver.random_state) % model->line_count;
-            uint64_t removed_count = random_next(&driver.random_state) % (minimum<uint64_t>(3, model->line_count - 1 - first_line) + 1);
+            uint64_t removed_count =
+                random_next(&driver.random_state) % (minimum<uint64_t>(3, model->line_count - 1 - first_line) + 1);
             uint64_t inserted_count = model->line_count > 120 ? 0 : random_next(&driver.random_state) % 4;
             driver_apply_change(&driver, first_line, removed_count, inserted_count);
 
@@ -392,7 +414,8 @@ static void test_many_stale_ranges() {
         CHECK(driver.states.stale_ranges[0].first_line == 30 && driver.states.stale_ranges[0].end_line == 101);
         // Nearest are the two with the fewest lines between them, however long they are.
         driver_complete(&driver);
-        for (uint64_t index = 1; index < SYNTAX_STALE_RANGE_LIMIT; index += 1) driver_apply_change(&driver, index * 100, 0, 0);
+        for (uint64_t index = 1; index < SYNTAX_STALE_RANGE_LIMIT; index += 1)
+            driver_apply_change(&driver, index * 100, 0, 0);
         driver_apply_change(&driver, 1600, 0, 199);
         CHECK(driver.states.stale_range_count == SYNTAX_STALE_RANGE_LIMIT);
         driver_apply_change(&driver, 1802, 0, 0);
@@ -450,7 +473,8 @@ static void test_one_line_document() {
     syntax_states_apply_change(&states, 1, 0, UINT64_MAX);
     CHECK(states.line_count == INVALID_LINE - 1 && states_are_well_formed(&states) && syntax_states_next_line(&states) == 1);
     CHECK(syntax_states_at_line(&states, 1).mode == 1 && syntax_states_at_line(&states, 1ull << 60).mode == 1);
-    CHECK(syntax_states_at_line(&states, INVALID_LINE - 2).mode == 0 && syntax_states_at_line(&states, INVALID_LINE - 3).mode == 1);
+    CHECK(syntax_states_at_line(&states, INVALID_LINE - 2).mode == 0 &&
+          syntax_states_at_line(&states, INVALID_LINE - 3).mode == 1);
     syntax_states_apply_change(&states, UINT64_MAX, UINT64_MAX, 0);
     CHECK(states.line_count == INVALID_LINE - 1 && states_are_well_formed(&states));
     syntax_states_apply_change(&states, 0, UINT64_MAX, 0);
@@ -469,8 +493,7 @@ static void test_remove_all_lines() {
             Driver driver;
             driver_create(&driver, LINE_POOLS[pool_index], 200, 300, 9500 + pool_index, &arena);
             // Everything is removed while the first pass is at any place, and after it.
-            for (uint64_t index = 0; index < lexed_count && driver_lex_line(&driver); index += 1) {
-            }
+            for (uint64_t index = 0; index < lexed_count && driver_lex_line(&driver); index += 1) {}
             driver_apply_change(&driver, 0, driver.model.line_count - 1, 0);
             CHECK(driver.states.line_count == 1 && test_state_is_zero(syntax_states_at_line(&driver.states, 0)));
             CHECK(driver.states.gap_start == 0 && driver.states.gap_end == driver.states.runs.capacity);
@@ -482,8 +505,7 @@ static void test_remove_all_lines() {
             CHECK(driver.states.line_count == 2);
             driver_complete(&driver);
             driver_apply_change(&driver, 0, 0, 150);
-            for (uint64_t index = 0; index < lexed_count && driver_lex_line(&driver); index += 1) {
-            }
+            for (uint64_t index = 0; index < lexed_count && driver_lex_line(&driver); index += 1) {}
             driver_apply_change(&driver, 75, driver.model.line_count - 76, 0);
             driver_complete(&driver);
             driver_destroy(&driver);
@@ -530,8 +552,8 @@ static uint64_t long_document_lex(const LongDocument *document, SyntaxStates *st
         uint64_t line = syntax_states_next_line(states);
         if (line == INVALID_LINE) break;
         uint32_t token_count = 0;
-        SyntaxState state = syntax_lex_line(document->language, syntax_states_at_line(states, line), long_document_line(document, line),
-                                            nullptr, 0, &token_count);
+        SyntaxState state = syntax_lex_line(document->language, syntax_states_at_line(states, line),
+                                            long_document_line(document, line), nullptr, 0, &token_count);
         syntax_states_set_line_end_state(states, state);
         lexed_count += 1;
     }
@@ -547,9 +569,10 @@ static bool long_document_states_are_exact(const LongDocument *document, const S
         SyntaxState recorded = syntax_states_at_line(states, line);
         if (line < line_count && !test_states_equal(recorded, state)) return false;
         uint32_t token_count = 0;
-        state = syntax_lex_line(document->language, line < line_count ? state : recorded, long_document_line(document, line), nullptr, 0,
-                                &token_count);
-        bool is_linked = line + 1 == document->line_count || test_states_equal(syntax_states_at_line(states, line + 1), state);
+        state = syntax_lex_line(document->language, line < line_count ? state : recorded, long_document_line(document, line),
+                                nullptr, 0, &token_count);
+        bool is_linked =
+            line + 1 == document->line_count || test_states_equal(syntax_states_at_line(states, line + 1), state);
         if (!is_linked && !states_line_is_stale(states, line)) return false;
     }
     return true;
@@ -597,9 +620,9 @@ static void test_lines_that_all_open() {
         CHECK(long_document_states_are_exact(&document, &states, exact_line_count));
         CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
         printf("%-10.*s %llu lines of \"%.*s\": pass %8.2f ms, %llu runs%s\n", (int)language_name(document.language).size,
-               (const char *)language_name(document.language).data, (unsigned long long)line_count, (int)document.lines[0].size,
-               (const char *)document.lines[0].data, pass_time, (unsigned long long)states_run_count(&states),
-               states.is_truncated ? ", truncated" : "");
+               (const char *)language_name(document.language).data, (unsigned long long)line_count,
+               (int)document.lines[0].size, (const char *)document.lines[0].data, pass_time,
+               (unsigned long long)states_run_count(&states), states.is_truncated ? ", truncated" : "");
         syntax_states_destroy(&states);
     }
 }
@@ -625,7 +648,8 @@ static void test_run_limit() {
     CHECK(states.is_truncated && syntax_states_next_line(&states) == INVALID_LINE);
     CHECK(states_run_count(&states) == SYNTAX_RUN_LIMIT);
     // Every line from 1 to SYNTAX_RUN_LIMIT has a run, and the end state of the last of them found no room.
-    CHECK(lexed_count == SYNTAX_RUN_LIMIT + 1 && states.stale_range_count == 1 && states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT);
+    CHECK(lexed_count == SYNTAX_RUN_LIMIT + 1 && states.stale_range_count == 1 &&
+          states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT);
     CHECK(long_document_states_are_exact(&document, &states, SYNTAX_RUN_LIMIT + 1));
     CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
     printf("run limit: %llu lines alternating between two states: pass stops after %llu lines and %8.2f ms\n",
@@ -773,11 +797,14 @@ static void test_million_line_document() {
     // Line 20 of a block of fifty is code, 40 lines in front of the next comment.
     document.changed_line = line_count / 2 / 50 * 50 + 20;
     printf("one change at line %llu:\n", (unsigned long long)document.changed_line);
-    long_document_change_line(&document, &states, string_literal("int changed = 1;"), "(states stay; the gap moves to the line)");
-    long_document_change_line(&document, &states, string_literal("int changed = 2;"), "(states stay; the gap is at the line)");
+    long_document_change_line(&document, &states, string_literal("int changed = 1;"),
+                              "(states stay; the gap moves to the line)");
+    long_document_change_line(&document, &states, string_literal("int changed = 2;"),
+                              "(states stay; the gap is at the line)");
     long_document_change_line(&document, &states, string_literal("/* opened"), "(a comment opens and meets the next one)");
     CHECK(long_document_states_are_exact(&document, &states, line_count));
-    long_document_change_line(&document, &states, string_literal("auto raw = R\"never(closed"), "(a raw string opens for good)");
+    long_document_change_line(&document, &states, string_literal("auto raw = R\"never(closed"),
+                              "(a raw string opens for good)");
     CHECK(states_run_count(&states) < line_count / 50 + 4);
     CHECK(long_document_states_are_exact(&document, &states, line_count));
     long_document_change_line(&document, &states, string_literal("int changed = 3;"), "(and is removed again)");
@@ -834,8 +861,8 @@ static void test_costs_with_many_runs() {
     CHECK(state_sum > LOOKUP_COUNT / 4 && state_sum < LOOKUP_COUNT);
     printf("%llu runs: pass %.2f ms; %llu changes ascending %.2f ms, descending %.2f ms, in no order %.2f ms; "
            "syntax_states_at_line %.1f ns\n",
-           (unsigned long long)states_run_count(&states), pass_time, (unsigned long long)CHANGE_COUNT, batch_times[0], batch_times[1],
-           batch_times[2], lookup_time * 1e6 / (double)LOOKUP_COUNT);
+           (unsigned long long)states_run_count(&states), pass_time, (unsigned long long)CHANGE_COUNT, batch_times[0],
+           batch_times[1], batch_times[2], lookup_time * 1e6 / (double)LOOKUP_COUNT);
     syntax_states_destroy(&states);
 }
 

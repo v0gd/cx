@@ -154,22 +154,24 @@ bool platform_renderer_create(const PlatformOptions *options, void *metal_layer)
         // Until the atlas has pixels, glyph instances read a single empty texel.
         MTLPixelFormat formats[ATLAS_TEXTURE_COUNT] = {MTLPixelFormatR8Unorm, MTLPixelFormatBGRA8Unorm};
         for (uint32_t index = 0; index < ATLAS_TEXTURE_COUNT; index += 1) {
-            MTLTextureDescriptor *texture_descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[index]
-                                                                                                         width:1
-                                                                                                        height:1
-                                                                                                     mipmapped:NO];
+            MTLTextureDescriptor *texture_descriptor =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[index] width:1 height:1 mipmapped:NO];
             texture_descriptor.usage = MTLTextureUsageShaderRead;
             atlas_textures[index] = [device newTextureWithDescriptor:texture_descriptor];
             if (atlas_textures[index] == nil) return false;
             const uint8_t empty_texel[4] = {};
-            [atlas_textures[index] replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:empty_texel bytesPerRow:4];
+            [atlas_textures[index] replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                                     mipmapLevel:0
+                                       withBytes:empty_texel
+                                     bytesPerRow:4];
         }
 
         if (options->is_headless) {
-            MTLTextureDescriptor *target_descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                                        width:options->headless_width
-                                                                                                       height:options->headless_height
-                                                                                                    mipmapped:NO];
+            MTLTextureDescriptor *target_descriptor =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                   width:options->headless_width
+                                                                  height:options->headless_height
+                                                               mipmapped:NO];
             target_descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             target_descriptor.storageMode = MTLStorageModeShared;
             headless_texture = [device newTextureWithDescriptor:target_descriptor];
@@ -244,8 +246,9 @@ static void frames_wait_until_completed() {
 // the texture, so a texture that is kept is only written once those frames are complete.
 static void atlas_texture_upload(AtlasTexture *texture, uint32_t texture_index) {
     uint32_t texel_size = texture_index == 0 ? 1 : 4;
-    bool is_usable = texture->pixels != nullptr && texture->width > 0 && texture->height > 0 && texture->texel_size == texel_size &&
-                     texture->width <= PLATFORM_TEXTURE_SIZE_LIMIT && texture->height <= PLATFORM_TEXTURE_SIZE_LIMIT;
+    bool is_usable = texture->pixels != nullptr && texture->width > 0 && texture->height > 0 &&
+                     texture->texel_size == texel_size && texture->width <= PLATFORM_TEXTURE_SIZE_LIMIT &&
+                     texture->height <= PLATFORM_TEXTURE_SIZE_LIMIT;
     if (!is_usable) return;
     uint32_t start_x = 0;
     uint32_t start_y = 0;
@@ -349,8 +352,8 @@ static id<MTLCommandBuffer> frame_encode(id<MTLTexture> target, id<CAMetalDrawab
     pass.colorAttachments[0].texture = target;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    pass.colorAttachments[0].clearColor =
-        MTLClearColorMake(frame->background.red / 255.0, frame->background.green / 255.0, frame->background.blue / 255.0, 1.0);
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(frame->background.red / 255.0, frame->background.green / 255.0,
+                                                            frame->background.blue / 255.0, 1.0);
     id<MTLCommandBuffer> command_buffer = [command_queue commandBuffer];
     id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
     if (frame->instance_count > 0) {
@@ -363,7 +366,8 @@ static id<MTLCommandBuffer> frame_encode(id<MTLTexture> target, id<CAMetalDrawab
         for (uint64_t index = 0; index < last_batches.count; index += 1) {
             const DrawBatch *batch = &last_batches.items[index];
             MTLScissorRect scissor;
-            if (batch->first_instance >= frame->instance_count || !scissor_from_clip(batch->clip, width, height, &scissor)) continue;
+            if (batch->first_instance >= frame->instance_count || !scissor_from_clip(batch->clip, width, height, &scissor))
+                continue;
             uint32_t instance_count = minimum(batch->instance_count, frame->instance_count - batch->first_instance);
             if (instance_count == 0) continue;
             [encoder setScissorRect:scissor];
@@ -416,8 +420,7 @@ static void drawable_request(uint64_t deadline_nanoseconds) {
     pthread_mutex_lock(&shared->mutex);
     shared->is_drawable_requested = !shared->has_drawable;
     pthread_cond_signal(&shared->drawable_condition);
-    while (!shared->has_drawable && platform_condition_wait(deadline_nanoseconds)) {
-    }
+    while (!shared->has_drawable && platform_condition_wait(deadline_nanoseconds)) {}
     pthread_mutex_unlock(&shared->mutex);
 }
 
@@ -438,7 +441,8 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
             uint64_t batch_count = minimum<uint64_t>(draw_list->batches.count, DRAW_BATCH_LIMIT);
             if (!instance_buffer_fill(buffer_index, draw_list->instances.items, instance_count)) instance_count = 0;
             DrawBatch *batches = array_append(&last_batches, batch_count);
-            if (batches != nullptr && batch_count > 0) memcpy(batches, draw_list->batches.items, batch_count * sizeof(DrawBatch));
+            if (batches != nullptr && batch_count > 0)
+                memcpy(batches, draw_list->batches.items, batch_count * sizeof(DrawBatch));
         }
         last_frame = {true, true, buffer_index, instance_count, background};
 
@@ -455,8 +459,7 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
         // The first frame is drawn before the window is shown, so that it appears with its content.
         bool should_draw = shared->is_window_visible || !is_window_shown;
         // A frame nobody sees stays pending; the first thread asks for it when the window is visible again.
-        while (!should_draw && platform_condition_wait(deadline_nanoseconds)) {
-        }
+        while (!should_draw && platform_condition_wait(deadline_nanoseconds)) {}
         pthread_mutex_unlock(&shared->mutex);
         uint64_t take_start_nanoseconds = time_now_nanoseconds();
         id<CAMetalDrawable> drawable = should_draw ? drawable_take(deadline_nanoseconds) : nil;
@@ -478,9 +481,9 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
         // A window that is not on a display yet is given drawables without any wait for a refresh,
         // and the loop would spin. Calls that the display paces end a whole interval apart and are
         // not held up by this.
-        uint64_t earliest_end_nanoseconds = last_render_end_nanoseconds + shared->refresh_interval_nanoseconds.load() / 4 * 3;
-        while (platform_condition_wait(earliest_end_nanoseconds)) {
-        }
+        uint64_t earliest_end_nanoseconds =
+            last_render_end_nanoseconds + shared->refresh_interval_nanoseconds.load() / 4 * 3;
+        while (platform_condition_wait(earliest_end_nanoseconds)) {}
         last_render_end_nanoseconds = time_now_nanoseconds();
         bool is_window_change_needed = !is_window_shown || memcmp(&shared->background, &background, sizeof(Color)) != 0;
         if (is_window_change_needed) {
@@ -523,7 +526,10 @@ bool platform_read_frame(Arena *arena, uint8_t **pixels, uint32_t *width, uint32
     uint64_t row_size = (uint64_t)frame_width * 4;
     uint8_t *frame_pixels = arena_allocate(arena, row_size * frame_height, 16);
     if (frame_pixels == nullptr) return false;
-    [headless_texture getBytes:frame_pixels bytesPerRow:row_size fromRegion:MTLRegionMake2D(0, 0, frame_width, frame_height) mipmapLevel:0];
+    [headless_texture getBytes:frame_pixels
+                   bytesPerRow:row_size
+                    fromRegion:MTLRegionMake2D(0, 0, frame_width, frame_height)
+                   mipmapLevel:0];
     *pixels = frame_pixels;
     *width = frame_width;
     *height = frame_height;
@@ -543,7 +549,9 @@ void platform_test_read_frame_times(PlatformTestFrameTimes *times) {
 }
 
 bool platform_save_frame(String png_path) {
-    if (png_path.size == 0 || png_path.size >= PLATFORM_PATH_SIZE_LIMIT || string_find_byte(png_path, 0, 0) != INVALID_OFFSET) return false;
+    if (png_path.size == 0 || png_path.size >= PLATFORM_PATH_SIZE_LIMIT ||
+        string_find_byte(png_path, 0, 0) != INVALID_OFFSET)
+        return false;
     Arena arena = arena_create((uint64_t)headless_texture.width * headless_texture.height * 4 + 16);
     uint8_t *pixels = nullptr;
     uint32_t width = 0;
@@ -554,10 +562,11 @@ bool platform_save_frame(String png_path) {
         CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGDataProviderRef provider = CGDataProviderCreateWithData(nullptr, pixels, row_size * height, nullptr);
         CGImageRef image = CGImageCreate(width, height, 8, 32, row_size, color_space,
-                                         (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, provider,
-                                         nullptr, false, kCGRenderingIntentDefault);
+                                         (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst,
+                                         provider, nullptr, false, kCGRenderingIntentDefault);
         CFURLRef url = CFURLCreateFromFileSystemRepresentation(nullptr, png_path.data, (CFIndex)png_path.size, false);
-        CGImageDestinationRef destination = url != nullptr ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, nullptr) : nullptr;
+        CGImageDestinationRef destination =
+            url != nullptr ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, nullptr) : nullptr;
         if (destination != nullptr && image != nullptr) {
             CGImageDestinationAddImage(destination, image, nullptr);
             is_saved = CGImageDestinationFinalize(destination);

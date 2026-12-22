@@ -222,8 +222,8 @@ bool session_content_format(const SessionContent *content, uint64_t size_limit, 
     uint64_t text_used_size = arena->used_size;
     SessionWriter writer = {};
     writer.text = string_builder_create(session_content_text_size_bound(content), arena);
-    bool has_room = tab_offsets != nullptr && tab_sizes != nullptr && use_sequences != nullptr &&
-                    sorted_tabs != nullptr && is_left_out != nullptr && writer.text.capacity > 0;
+    bool has_room = tab_offsets != nullptr && tab_sizes != nullptr && use_sequences != nullptr && sorted_tabs != nullptr &&
+                    is_left_out != nullptr && writer.text.capacity > 0;
     if (!has_room) {
         arena_rewind(arena, used_size);
         return false;

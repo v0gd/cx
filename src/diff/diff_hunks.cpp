@@ -62,7 +62,8 @@ bool diff_hunks_apply_change(Array<DiffHunk> *hunks, uint64_t first_line, uint64
         base_start_line = diff_hunks_base_line(hunks, first_touched, first_line);
     }
     const DiffHunk *last_touched = touched_count > 0 ? &hunks->items[touched_end - 1] : nullptr;
-    if (last_touched != nullptr && last_touched->document_first_line + last_touched->document_line_count > removed_end_line) {
+    if (last_touched != nullptr &&
+        last_touched->document_first_line + last_touched->document_line_count > removed_end_line) {
         document_end_line = last_touched->document_first_line + last_touched->document_line_count;
         base_end_line = last_touched->base_first_line + last_touched->base_line_count;
     } else {

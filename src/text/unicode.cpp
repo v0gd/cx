@@ -76,9 +76,8 @@ struct ClusterStateTable {
 };
 
 static constexpr ClusterStateTable cluster_state_table_make() {
-    constexpr BreakClass CONTINUING_CLASSES[] = {BreakClass::Extend, BreakClass::ExtendOutsideConjunct,
-                                                 BreakClass::Linker, BreakClass::ZeroWidthJoiner,
-                                                 BreakClass::SpacingMark};
+    constexpr BreakClass CONTINUING_CLASSES[] = {BreakClass::Extend, BreakClass::ExtendOutsideConjunct, BreakClass::Linker,
+                                                 BreakClass::ZeroWidthJoiner, BreakClass::SpacingMark};
     ClusterStateTable table = {};
     for (uint32_t state = (uint32_t)ClusterState::Plain; state < (uint32_t)ClusterState::Count; state += 1) {
         for (uint32_t index = 0; index < sizeof(CONTINUING_CLASSES) / sizeof(BreakClass); index += 1) {

@@ -73,7 +73,8 @@ static void model_destroy(Model *model) {
     array_destroy(&model->state_ids);
 }
 
-static void model_log_change(Model *model, uint64_t offset, uint64_t removed_size, const uint8_t *inserted, uint64_t inserted_size) {
+static void model_log_change(Model *model, uint64_t offset, uint64_t removed_size, const uint8_t *inserted,
+                             uint64_t inserted_size) {
     ModelChange *change = array_append(&model->changes);
     ASSERT(change != nullptr);
     change->offset = offset;
@@ -100,9 +101,10 @@ static bool model_accepts_edits(const Model *model, const DocumentEdit *edits, u
 static void model_apply_edits(Model *model, const DocumentEdit *edits, uint64_t edit_count, uint64_t undo_group) {
     if (edits_applied_count(edits, edit_count) == 0) return;
     model->records.count = model->applied_record_count;
-    model->record_bytes.count = model->records.count == 0 ? 0 : model->records.items[model->records.count - 1].bytes_offset +
-                                                                    model->records.items[model->records.count - 1].removed_size +
-                                                                    model->records.items[model->records.count - 1].inserted_size;
+    model->record_bytes.count = model->records.count == 0 ? 0
+                                                          : model->records.items[model->records.count - 1].bytes_offset +
+                                                                model->records.items[model->records.count - 1].removed_size +
+                                                                model->records.items[model->records.count - 1].inserted_size;
     model->state_ids.count = model->applied_record_count + 1;
     for (uint64_t index = edit_count; index > 0; index -= 1) {
         const DocumentEdit *edit = &edits[index - 1];
@@ -140,14 +142,16 @@ static DocumentUndoResult model_undo(Model *model, uint64_t edit_limit, uint64_t
         bytes_replace(&model->text, record->offset, record->inserted_size, removed, record->removed_size);
         model_log_change(model, record->offset, record->inserted_size, removed, record->removed_size);
         model->applied_record_count -= 1;
-        is_group_left = model->applied_record_count > 0 && model->records.items[model->applied_record_count - 1].undo_group == group;
+        is_group_left =
+            model->applied_record_count > 0 && model->records.items[model->applied_record_count - 1].undo_group == group;
     }
     model->is_undo_unfinished = is_group_left;
     return is_group_left ? DocumentUndoResult::Unfinished : DocumentUndoResult::Finished;
 }
 
 static DocumentUndoResult model_redo(Model *model, uint64_t edit_limit, uint64_t *undo_group) {
-    if (model->is_undo_unfinished || model->applied_record_count == model->records.count) return DocumentUndoResult::NothingToDo;
+    if (model->is_undo_unfinished || model->applied_record_count == model->records.count)
+        return DocumentUndoResult::NothingToDo;
     uint64_t group = model->records.items[model->applied_record_count].undo_group;
     *undo_group = group;
     bool is_group_left = true;
@@ -179,7 +183,8 @@ struct Mirror {
 
 static uint64_t mirror_count_newlines_before(Mirror *mirror, uint64_t offset) {
     if (offset >= mirror->counted_offset) {
-        mirror->counted_newline_count += count_newlines(mirror->text.items + mirror->counted_offset, offset - mirror->counted_offset);
+        mirror->counted_newline_count +=
+            count_newlines(mirror->text.items + mirror->counted_offset, offset - mirror->counted_offset);
     } else {
         mirror->counted_newline_count -= count_newlines(mirror->text.items + offset, mirror->counted_offset - offset);
     }
@@ -230,7 +235,8 @@ static void mirror_follow(Mirror *mirror, const Document *document, const Model 
             break;
         }
         const uint8_t *inserted = model->change_bytes.items + expected->bytes_offset;
-        if (change->removed_newline_count != count_newlines(mirror->text.items + change->offset, change->removed_size)) mismatch_count += 1;
+        if (change->removed_newline_count != count_newlines(mirror->text.items + change->offset, change->removed_size))
+            mismatch_count += 1;
         if (change->inserted_newline_count != count_newlines(inserted, change->inserted_size)) mismatch_count += 1;
         if (change->first_line != mirror_count_newlines_before(mirror, change->offset)) mismatch_count += 1;
         bytes_replace(&mirror->text, change->offset, change->removed_size, inserted, change->inserted_size);
@@ -245,7 +251,8 @@ static void mirror_follow(Mirror *mirror, const Document *document, const Model 
         mirror->counted_offset = 0;
         mirror->counted_newline_count = 0;
         array_clear(&mirror->text);
-        if (model->text.count > 0) memcpy(array_append(&mirror->text, model->text.count), model->text.items, model->text.count);
+        if (model->text.count > 0)
+            memcpy(array_append(&mirror->text, model->text.count), model->text.items, model->text.count);
     }
     mirror->change_sequence = document->change_sequence;
 
@@ -299,7 +306,8 @@ static uint64_t edits_distinct_inserted_size(const DocumentEdit *edits, uint64_t
         if (edits[index].inserted.size == 0) continue;
         bool is_repeated = false;
         for (uint64_t earlier = 0; earlier < index && !is_repeated; earlier += 1) {
-            is_repeated = edits[earlier].inserted.data == edits[index].inserted.data && edits[earlier].inserted.size == edits[index].inserted.size;
+            is_repeated = edits[earlier].inserted.data == edits[index].inserted.data &&
+                          edits[earlier].inserted.size == edits[index].inserted.size;
         }
         if (!is_repeated) size += edits[index].inserted.size;
     }
@@ -314,7 +322,7 @@ struct RandomTest {
     SnapshotCheck snapshots[SNAPSHOT_SLOT_COUNT];
     Array<uint8_t> original;
     Array<DocumentEdit> edits;
-    Array<uint8_t> inserted_bytes;   // the texts of the edits of one round
+    Array<uint8_t> inserted_bytes; // the texts of the edits of one round
     uint64_t random_state;
     uint64_t undo_group;
     uint64_t round;
@@ -389,7 +397,8 @@ static void random_test_undo(RandomTest *test, bool is_redo, uint64_t edit_limit
     DocumentUndoResult expected = is_redo ? model_redo(&test->model, edit_limit, &expected_group)
                                           : model_undo(&test->model, edit_limit, &expected_group);
     uint64_t fingerprint = expected == DocumentUndoResult::NothingToDo ? document_fingerprint(document) : 0;
-    DocumentUndoResult result = is_redo ? document_redo(document, edit_limit, &group) : document_undo(document, edit_limit, &group);
+    DocumentUndoResult result =
+        is_redo ? document_redo(document, edit_limit, &group) : document_undo(document, edit_limit, &group);
     CHECK(result == expected);
     if (result != DocumentUndoResult::NothingToDo) CHECK(group == expected_group);
     if (expected == DocumentUndoResult::NothingToDo) CHECK(document_fingerprint(document) == fingerprint);
@@ -408,8 +417,10 @@ static void random_test_check(RandomTest *test) {
     String text = {model->text.items, model->text.count};
     mirror_count_changes(&test->mirror, document);
     CHECK(document->size == text.size);
-    CHECK(document->is_undo_unfinished == model->is_undo_unfinished && document->is_redo_unfinished == model->is_redo_unfinished);
-    CHECK(document->applied_undo_record_count == model->applied_record_count && document->undo_records.count == model->records.count);
+    CHECK(document->is_undo_unfinished == model->is_undo_unfinished &&
+          document->is_redo_unfinished == model->is_redo_unfinished);
+    CHECK(document->applied_undo_record_count == model->applied_record_count &&
+          document->undo_records.count == model->records.count);
     CHECK(document->change_sequence == model->first_change_sequence + model->changes.count);
     uint64_t *known_state_id = &model->state_ids.items[model->applied_record_count];
     if (*known_state_id == 0) *known_state_id = document->state_id;
@@ -477,11 +488,13 @@ static void random_test_many_edits(RandomTest *test) {
     array_clear(&test->edits);
     uint64_t offset = 0;
     for (uint64_t index = 0; index < wanted_count; index += 1) {
-        if (random_next(&test->random_state) % 4 != 0) offset += random_next(&test->random_state) % (2 * size / wanted_count + 2);
+        if (random_next(&test->random_state) % 4 != 0)
+            offset += random_next(&test->random_state) % (2 * size / wanted_count + 2);
         if (offset > size) break;
         DocumentEdit *edit = array_append(&test->edits);
         edit->offset = offset;
-        if (random_next(&test->random_state) % 2 == 0) edit->removed_size = minimum(random_next(&test->random_state) % 8, size - offset);
+        if (random_next(&test->random_state) % 2 == 0)
+            edit->removed_size = minimum(random_next(&test->random_state) % 8, size - offset);
         uint64_t roll = random_next(&test->random_state) % 10;
         if (is_all_shared) {
             edit->inserted = shared_texts[0];
@@ -504,7 +517,9 @@ static void random_test_refused_edits(RandomTest *test) {
     switch (random_next(&test->random_state) % 6) {
     case 0: edits[0] = {size + 1 + random_next(&test->random_state) % 100, 0, text}; break;
     case 1: edits[0] = {random_next(&test->random_state) % (size + 1), size + 1, text}; break;
-    case 2: edits[0] = {random_next(&test->random_state) % (size + 1), UINT64_MAX - random_next(&test->random_state) % 3, text}; break;
+    case 2:
+        edits[0] = {random_next(&test->random_state) % (size + 1), UINT64_MAX - random_next(&test->random_state) % 3, text};
+        break;
     case 3:
         edits[0] = {0, 0, text};
         edit_count = DOCUMENT_EDITS_PER_CALL_LIMIT + 1;
@@ -564,10 +579,12 @@ static void random_test_round(RandomTest *test) {
         random_test_many_edits(test);
     } else if (roll < 74) {
         uint64_t repeat_count = 1 + random_next(&test->random_state) % 3;
-        for (uint64_t repeat = 0; repeat < repeat_count; repeat += 1) random_test_undo(test, false, random_edit_limit(&test->random_state));
+        for (uint64_t repeat = 0; repeat < repeat_count; repeat += 1)
+            random_test_undo(test, false, random_edit_limit(&test->random_state));
     } else if (roll < 84) {
         uint64_t repeat_count = 1 + random_next(&test->random_state) % 3;
-        for (uint64_t repeat = 0; repeat < repeat_count; repeat += 1) random_test_undo(test, true, random_edit_limit(&test->random_state));
+        for (uint64_t repeat = 0; repeat < repeat_count; repeat += 1)
+            random_test_undo(test, true, random_edit_limit(&test->random_state));
     } else if (roll < 89) {
         random_test_refused_edits(test);
     } else if (roll < 93) {
@@ -583,8 +600,8 @@ static void random_test_round(RandomTest *test) {
     }
 }
 
-static void run_random_test(uint64_t seed, uint64_t round_count, TextKind text_kind, uint64_t initial_size, uint64_t size_limit,
-                            uint64_t full_check_interval, uint64_t edit_count_limit) {
+static void run_random_test(uint64_t seed, uint64_t round_count, TextKind text_kind, uint64_t initial_size,
+                            uint64_t size_limit, uint64_t full_check_interval, uint64_t edit_count_limit) {
     RandomTest *test = (RandomTest *)memory_reserve(sizeof(RandomTest));
     test->random_state = seed;
     test->text_kind = text_kind;
@@ -607,7 +624,8 @@ static void run_random_test(uint64_t seed, uint64_t round_count, TextKind text_k
         random_test_round(test);
         random_test_check(test);
         if (test_failure_count != failure_count_before) {
-            fprintf(stderr, "  random test failed: seed %llu, round %llu\n", (unsigned long long)seed, (unsigned long long)test->round);
+            fprintf(stderr, "  random test failed: seed %llu, round %llu\n", (unsigned long long)seed,
+                    (unsigned long long)test->round);
             break;
         }
     }
@@ -616,13 +634,16 @@ static void run_random_test(uint64_t seed, uint64_t round_count, TextKind text_k
         // Back to the original through the whole history, then forward to the last state again.
         test->full_check_interval = 1;
         uint64_t group = 0;
-        while (document_redo(&test->document, UINT64_MAX, &group) != DocumentUndoResult::NothingToDo) model_redo(&test->model, UINT64_MAX, &group);
-        while (document_undo(&test->document, 1000, &group) != DocumentUndoResult::NothingToDo) model_undo(&test->model, 1000, &group);
+        while (document_redo(&test->document, UINT64_MAX, &group) != DocumentUndoResult::NothingToDo)
+            model_redo(&test->model, UINT64_MAX, &group);
+        while (document_undo(&test->document, 1000, &group) != DocumentUndoResult::NothingToDo)
+            model_undo(&test->model, 1000, &group);
         random_test_check(test);
         CHECK(test->document.size == original.size);
         CHECK(test->document.state_id == test->model.state_ids.items[0]);
         check_content(&test->document, original);
-        while (document_redo(&test->document, 1000, &group) != DocumentUndoResult::NothingToDo) model_redo(&test->model, 1000, &group);
+        while (document_redo(&test->document, 1000, &group) != DocumentUndoResult::NothingToDo)
+            model_redo(&test->model, 1000, &group);
         random_test_check(test);
         check_stores_and_history(&test->document);
         if (full_check_interval <= 1) mirror_follow(&test->mirror, &test->document, &test->model);
@@ -677,13 +698,15 @@ static void text_test_check(TextTest *test, uint64_t sample_count) {
 }
 
 static bool line_range_equals(LineRange range, uint64_t start_offset, uint64_t content_end_offset, uint64_t end_offset) {
-    return range.start_offset == start_offset && range.content_end_offset == content_end_offset && range.end_offset == end_offset;
+    return range.start_offset == start_offset && range.content_end_offset == content_end_offset &&
+           range.end_offset == end_offset;
 }
 
 static void test_empty_document() {
     Document document;
     CHECK(document_create(&document, {}, 7, nullptr));
-    CHECK(document.size == 0 && document_line_count(&document) == 1 && document.piece_count == 0 && document.tree_height == 0);
+    CHECK(document.size == 0 && document_line_count(&document) == 1 && document.piece_count == 0 &&
+          document.tree_height == 0);
     CHECK(document.state_id != 0 && document.change_sequence == 7);
     CHECK(line_range_equals(document_line_range(&document, 0), 0, 0, 0));
     CHECK(document_line_at_offset(&document, 0) == 0);
@@ -734,7 +757,8 @@ static void test_empty_document() {
     CHECK(line_range_equals(document_line_range(&document, 1), 2, 2, 2));
     DocumentEdit removal = {0, 2, {}};
     CHECK(document_apply_edits(&document, &removal, 1, 3));
-    CHECK(document.size == 0 && document.piece_count == 0 && document.tree_height == 0 && document_line_count(&document) == 1);
+    CHECK(document.size == 0 && document.piece_count == 0 && document.tree_height == 0 &&
+          document_line_count(&document) == 1);
     check_tree(&document, true);
     check_stores_and_history(&document);
 
@@ -754,17 +778,17 @@ static void test_empty_document() {
     uint64_t change_sequence = document.change_sequence;
     CHECK(document_apply_edits(&document, mixed_edits, 3, 4));
     CHECK(document.change_sequence == change_sequence + 1 && document.undo_records.count == 3 && document.size == 3);
-    CHECK(document_changes_since(&document, change_sequence, &changes, &change_count) && change_count == 1 && changes[0].offset == 1 &&
-          changes[0].inserted_size == 1);
+    CHECK(document_changes_since(&document, change_sequence, &changes, &change_count) && change_count == 1 &&
+          changes[0].offset == 1 && changes[0].inserted_size == 1);
     CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::Finished && group == 4 && document.size == 2);
-    while (document_undo(&document, 5, &group) != DocumentUndoResult::NothingToDo) {
-    }
+    while (document_undo(&document, 5, &group) != DocumentUndoResult::NothingToDo) {}
     CHECK(document.size == 0 && document.state_id == first_state_id);
     check_tree(&document, true);
 
     arena_destroy(&arena);
     document_destroy(&document);
-    CHECK(document.leaves.items == nullptr && document.added.data == nullptr && document.undo_records.items == nullptr && document.size == 0);
+    CHECK(document.leaves.items == nullptr && document.added.data == nullptr && document.undo_records.items == nullptr &&
+          document.size == 0);
     document_destroy(&document);
     CHECK(document.leaves.items == nullptr);
 }
@@ -782,7 +806,8 @@ static void test_only_newlines() {
         if (document_line_at_offset(&test.document, line) != line) mismatch_count += 1;
     }
     CHECK(mismatch_count == 0);
-    CHECK(line_range_equals(document_line_range(&test.document, newline_count), newline_count, newline_count, newline_count));
+    CHECK(
+        line_range_equals(document_line_range(&test.document, newline_count), newline_count, newline_count, newline_count));
     CHECK(document_line_at_offset(&test.document, newline_count) == newline_count);
 
     // At random offsets: a '\r', which most often lands in front of a '\n', removed ranges and line terminators.
@@ -792,7 +817,8 @@ static void test_only_newlines() {
         if (roll == 0) {
             text_test_edit(&test, offset, 0, string_literal("\r"));
         } else if (roll == 1) {
-            text_test_edit(&test, offset, minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % 20000), {});
+            text_test_edit(&test, offset,
+                           minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % 20000), {});
         } else if (roll == 2) {
             text_test_edit(&test, offset, 0, string_literal("\n\n\n\r\n\n"));
         } else {
@@ -803,8 +829,7 @@ static void test_only_newlines() {
     text_test_edit(&test, 0, test.text.count, {});
     text_test_check(&test, 10);
     uint64_t group = 0;
-    while (document_undo(&test.document, 7, &group) != DocumentUndoResult::NothingToDo) {
-    }
+    while (document_undo(&test.document, 7, &group) != DocumentUndoResult::NothingToDo) {}
     check_content(&test.document, {original.items, original.count});
     text_test_destroy(&test);
     array_destroy(&original);
@@ -854,7 +879,8 @@ static void test_huge_line() {
     text_test_edit(&test, code_point_offset, 0, {face, 1});
     text_test_edit(&test, code_point_offset + 1, 0, {face + 1, 1});
     for (uint64_t distance = 0; distance <= 4; distance += 1) {
-        CHECK(document_utf8_step_start(document, code_point_offset + distance) == (distance < 4 ? code_point_offset : code_point_offset + 4));
+        CHECK(document_utf8_step_start(document, code_point_offset + distance) ==
+              (distance < 4 ? code_point_offset : code_point_offset + 4));
     }
 
     uint64_t time_before = test_thread_time_nanoseconds();
@@ -873,14 +899,14 @@ static void test_huge_line() {
     text_test_edit(&test, 0, 1, string_literal("\n\n"));
     for (uint64_t round = 0; round < 12; round += 1) {
         uint64_t offset = random_next(&test.random_state) % (test.text.count + 1);
-        uint64_t removed_size = minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % (line_size / 50));
+        uint64_t removed_size =
+            minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % (line_size / 50));
         text_test_edit(&test, offset, removed_size, round % 3 == 0 ? string_literal("\r\n") : string_literal("\ny\r"));
     }
     text_test_check(&test, 300);
 
     uint64_t group = 0;
-    while (document_undo(&test.document, 3, &group) != DocumentUndoResult::NothingToDo) {
-    }
+    while (document_undo(&test.document, 3, &group) != DocumentUndoResult::NothingToDo) {}
     CHECK(document->piece_count == 1 && document->tree_height == 0);
     check_content(document, {original, line_size});
     text_test_destroy(&test);
@@ -901,9 +927,13 @@ static void test_two_byte_lines() {
     uint64_t mismatch_count = 0;
     uint64_t sample_count = IS_OPTIMIZED_BUILD ? 2000000 : 200000;
     for (uint64_t index = 0; index < sample_count; index += 1) {
-        uint64_t line = index < 5000 ? index : (index < 10000 ? line_count - (index - 4999) : random_next(&test.random_state) % line_count);
-        if (!line_range_equals(document_line_range(document, line), line * 2, line * 2 + 1, line * 2 + 2)) mismatch_count += 1;
-        if (document_line_at_offset(document, line * 2) != line || document_line_at_offset(document, line * 2 + 1) != line) mismatch_count += 1;
+        uint64_t line = index < 5000
+                            ? index
+                            : (index < 10000 ? line_count - (index - 4999) : random_next(&test.random_state) % line_count);
+        if (!line_range_equals(document_line_range(document, line), line * 2, line * 2 + 1, line * 2 + 2))
+            mismatch_count += 1;
+        if (document_line_at_offset(document, line * 2) != line || document_line_at_offset(document, line * 2 + 1) != line)
+            mismatch_count += 1;
     }
     CHECK(mismatch_count == 0);
     CHECK(line_range_equals(document_line_range(document, line_count), line_count * 2, line_count * 2, line_count * 2));
@@ -917,7 +947,9 @@ static void test_two_byte_lines() {
         } else if (roll == 1) {
             text_test_edit(&test, offset, minimum<uint64_t>(test.text.count - offset, 1), {});
         } else if (roll == 2) {
-            text_test_edit(&test, offset, minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % 300000), string_literal("zz"));
+            text_test_edit(&test, offset,
+                           minimum<uint64_t>(test.text.count - offset, random_next(&test.random_state) % 300000),
+                           string_literal("zz"));
         } else if (roll == 3) {
             text_test_edit(&test, offset, 0, string_literal("\n\r\n"));
         } else {
@@ -956,8 +988,7 @@ static void test_replace_whole_content() {
     }
     text_test_check(&test, 300);
     uint64_t group = 0;
-    while (document_undo(&test.document, UINT64_MAX, &group) != DocumentUndoResult::NothingToDo) {
-    }
+    while (document_undo(&test.document, UINT64_MAX, &group) != DocumentUndoResult::NothingToDo) {}
     check_content(&test.document, {texts.items, original_size});
     CHECK(test.document.state_id == first_state_id && test.document.piece_count == 1);
     text_test_destroy(&test);
@@ -1027,8 +1058,8 @@ static bool memory_is_writable(const uint8_t *address) {
     vm_region_basic_info_data_64_t info = {};
     mach_msg_type_number_t info_count = VM_REGION_BASIC_INFO_COUNT_64;
     mach_port_t object_name = MACH_PORT_NULL;
-    kern_return_t result = mach_vm_region(mach_task_self(), &region_address, &region_size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info,
-                                          &info_count, &object_name);
+    kern_return_t result = mach_vm_region(mach_task_self(), &region_address, &region_size, VM_REGION_BASIC_INFO_64,
+                                          (vm_region_info_t)&info, &info_count, &object_name);
     ASSERT(result == KERN_SUCCESS && region_address <= (mach_vm_address_t)address);
     return (info.protection & VM_PROT_WRITE) != 0;
 }
@@ -1042,7 +1073,18 @@ static void test_added_pages_are_read_only() {
     fill_random_text(array_append(&inserted, 8 * page_size), 8 * page_size, TextKind::Mixed, &random_state);
     Document document;
     CHECK(document_create(&document, string_literal("text"), 0, nullptr));
-    const uint64_t sizes[] = {1, page_size - 2, 1, 1, page_size, 3 * page_size + 5, page_size - 5, 2 * page_size, 7, 0, page_size / 2, page_size / 2};
+    const uint64_t sizes[] = {1,
+                              page_size - 2,
+                              1,
+                              1,
+                              page_size,
+                              3 * page_size + 5,
+                              page_size - 5,
+                              2 * page_size,
+                              7,
+                              0,
+                              page_size / 2,
+                              page_size / 2};
     uint64_t mismatch_count = 0;
     for (uint64_t index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index += 1) {
         DocumentEdit edit = {random_next(&random_state) % (document.size + 1), 0, {inserted.items + index, sizes[index]}};
@@ -1099,8 +1141,7 @@ static void snapshot_reader_start(SnapshotReader *reader, const Document *docume
 }
 
 static void snapshot_reader_stop(SnapshotReader *reader) {
-    while (reader->pass_count.load() < 3) {
-    }
+    while (reader->pass_count.load() < 3) {}
     reader->should_stop.store(true);
     CHECK(pthread_join(reader->thread, nullptr) == 0);
     CHECK(reader->mismatch_count.load() == 0);
@@ -1124,7 +1165,8 @@ static void test_snapshots_on_other_threads() {
     uint64_t failure_count = 0;
     uint64_t group = 0;
     for (uint64_t round = 0; round < round_count; round += 1) {
-        if (round % (round_count / 3) == round_count / 6) snapshot_reader_start(&readers[round / (round_count / 3)], &document, &arena);
+        if (round % (round_count / 3) == round_count / 6)
+            snapshot_reader_start(&readers[round / (round_count / 3)], &document, &arena);
         uint64_t roll = random_next(&random_state) % 100;
         uint64_t offset = random_next(&random_state) % (document.size + 1);
         if (roll < 60) {
@@ -1165,7 +1207,8 @@ static void measure_memory() {
     static Document documents[DOCUMENT_COUNT];
     String original = string_literal("a small file\nof two lines\n");
     uint64_t size_before = physical_memory_size();
-    for (uint64_t index = 0; index < DOCUMENT_COUNT; index += 1) CHECK(document_create(&documents[index], original, 0, nullptr));
+    for (uint64_t index = 0; index < DOCUMENT_COUNT; index += 1)
+        CHECK(document_create(&documents[index], original, 0, nullptr));
     uint64_t size_created = physical_memory_size();
     for (uint64_t index = 0; index < DOCUMENT_COUNT; index += 1) {
         for (uint64_t keystroke = 0; keystroke < 100; keystroke += 1) {
@@ -1175,7 +1218,8 @@ static void measure_memory() {
     }
     uint64_t size_edited = physical_memory_size();
     printf("measure: physical memory of a small document: %.1f KB unedited, %.1f KB after 100 keystrokes\n",
-           (double)(size_created - size_before) / 1024.0 / DOCUMENT_COUNT, (double)(size_edited - size_before) / 1024.0 / DOCUMENT_COUNT);
+           (double)(size_created - size_before) / 1024.0 / DOCUMENT_COUNT,
+           (double)(size_edited - size_before) / 1024.0 / DOCUMENT_COUNT);
     for (uint64_t index = 0; index < DOCUMENT_COUNT; index += 1) document_destroy(&documents[index]);
 }
 
@@ -1184,7 +1228,8 @@ static void measure_documents() {
     uint64_t large_size = 1ull << 30;
     uint64_t line_size = 40;
     uint8_t *large = memory_reserve(large_size);
-    for (uint64_t offset = 0; offset < line_size; offset += 1) large[offset] = offset + 1 == line_size ? (uint8_t)'\n' : (uint8_t)('a' + offset % 26);
+    for (uint64_t offset = 0; offset < line_size; offset += 1)
+        large[offset] = offset + 1 == line_size ? (uint8_t)'\n' : (uint8_t)('a' + offset % 26);
     for (uint64_t filled_size = line_size; filled_size < large_size; filled_size *= 2) {
         memcpy(large + filled_size, large, minimum(filled_size, large_size - filled_size));
     }
@@ -1201,11 +1246,12 @@ static void measure_documents() {
     uint64_t time_before = time_now_nanoseconds();
     uint64_t sum = 0;
     uint64_t query_count = 1000000;
-    for (uint64_t index = 0; index < query_count; index += 1) sum += document_line_range(&document, random_next(&random_state) % document_line_count(&document)).end_offset;
+    for (uint64_t index = 0; index < query_count; index += 1)
+        sum += document_line_range(&document, random_next(&random_state) % document_line_count(&document)).end_offset;
     double pristine_line_range_nanoseconds = milliseconds_since(time_before) * 1e6 / (double)query_count;
     document_destroy(&document);
-    printf("measure: document_create on 1 GB of 40-byte lines: %.1f ms (%.1f GB/s); document_line_range on it: %.0f ns\n", create_milliseconds,
-           1000.0 / create_milliseconds, pristine_line_range_nanoseconds);
+    printf("measure: document_create on 1 GB of 40-byte lines: %.1f ms (%.1f GB/s); document_line_range on it: %.0f ns\n",
+           create_milliseconds, 1000.0 / create_milliseconds, pristine_line_range_nanoseconds);
 
     // Random single-byte edits in 100 MB, until a million are made or the piece limit refuses.
     String text = {large, 100ull << 20};
@@ -1226,17 +1272,21 @@ static void measure_documents() {
     check_tree(&document, false);
 
     time_before = time_now_nanoseconds();
-    for (uint64_t index = 0; index < query_count; index += 1) sum += document_line_range(&document, random_next(&random_state) % document_line_count(&document)).end_offset;
+    for (uint64_t index = 0; index < query_count; index += 1)
+        sum += document_line_range(&document, random_next(&random_state) % document_line_count(&document)).end_offset;
     double line_range_nanoseconds = milliseconds_since(time_before) * 1e6 / (double)query_count;
     time_before = time_now_nanoseconds();
-    for (uint64_t index = 0; index < query_count; index += 1) sum += document_line_at_offset(&document, random_next(&random_state) % (document.size + 1));
+    for (uint64_t index = 0; index < query_count; index += 1)
+        sum += document_line_at_offset(&document, random_next(&random_state) % (document.size + 1));
     double line_at_offset_nanoseconds = milliseconds_since(time_before) * 1e6 / (double)query_count;
     time_before = time_now_nanoseconds();
-    for (uint64_t line = 1000000; line < 1000000 + query_count; line += 1) sum += document_line_range(&document, line).end_offset;
+    for (uint64_t line = 1000000; line < 1000000 + query_count; line += 1)
+        sum += document_line_range(&document, line).end_offset;
     double sequential_line_range_nanoseconds = milliseconds_since(time_before) * 1e6 / (double)query_count;
     CHECK(sum != 0);
-    printf("measure: on the edited document: document_line_range %.0f ns (%.0f ns for lines in sequence), document_line_at_offset %.0f ns\n",
-           line_range_nanoseconds, sequential_line_range_nanoseconds, line_at_offset_nanoseconds);
+    printf(
+        "measure: on the edited document: document_line_range %.0f ns (%.0f ns for lines in sequence), document_line_at_offset %.0f ns\n",
+        line_range_nanoseconds, sequential_line_range_nanoseconds, line_at_offset_nanoseconds);
 
     Arena arena = arena_create(64ull << 20);
     DocumentSnapshot snapshot;
@@ -1247,7 +1297,8 @@ static void measure_documents() {
         CHECK(document_snapshot_create(&snapshot, &document, &arena));
         snapshot_milliseconds = minimum(snapshot_milliseconds, milliseconds_since(time_before));
     }
-    printf("measure: document_snapshot_create at %llu pieces: %.2f ms\n", (unsigned long long)snapshot.piece_count, snapshot_milliseconds);
+    printf("measure: document_snapshot_create at %llu pieces: %.2f ms\n", (unsigned long long)snapshot.piece_count,
+           snapshot_milliseconds);
     arena_destroy(&arena);
 
     DocumentEdit removal = {0, document.size, {}};
@@ -1261,8 +1312,9 @@ static void measure_documents() {
     time_before = time_now_nanoseconds();
     undo_everything(&document, 1000);
     double undo_nanoseconds = milliseconds_since(time_before) * 1e6 / (double)edit_count;
-    printf("measure: one edit that removes all %llu pieces: %.1f ms, its undo: %.1f ms; undo of the single-byte edits: %.0f ns per edit\n",
-           (unsigned long long)snapshot.piece_count, removal_milliseconds, removal_undo_milliseconds, undo_nanoseconds);
+    printf(
+        "measure: one edit that removes all %llu pieces: %.1f ms, its undo: %.1f ms; undo of the single-byte edits: %.0f ns per edit\n",
+        (unsigned long long)snapshot.piece_count, removal_milliseconds, removal_undo_milliseconds, undo_nanoseconds);
     CHECK(document.piece_count == 1 && document.size == text.size);
     document_destroy(&document);
 
@@ -1285,8 +1337,9 @@ static void measure_documents() {
         slowest_call_milliseconds = maximum(slowest_call_milliseconds, milliseconds_since(time_before));
     }
     CHECK(document.undo_records.count < DOCUMENT_UNDO_EDIT_LIMIT / 2 + 100000);
-    printf("measure: 1000000 keystrokes at one place: %.0f ns per keystroke, %llu pieces; the call that forgets half of the history: %.2f ms\n",
-           keystroke_nanoseconds, (unsigned long long)document.piece_count, slowest_call_milliseconds);
+    printf(
+        "measure: 1000000 keystrokes at one place: %.0f ns per keystroke, %llu pieces; the call that forgets half of the history: %.2f ms\n",
+        keystroke_nanoseconds, (unsigned long long)document.piece_count, slowest_call_milliseconds);
     document_destroy(&document);
 
     // 100 keystrokes at each of 10000 carets, one call per keystroke.
@@ -1297,33 +1350,38 @@ static void measure_documents() {
     double slowest_keystroke_milliseconds = 0;
     uint64_t typing_time_before = time_now_nanoseconds();
     for (uint64_t keystroke = 0; keystroke < 100; keystroke += 1) {
-        for (uint64_t caret = 0; caret < caret_count; caret += 1) edits.items[caret] = {1000 + caret * 10000 + keystroke * (caret + 1), 0, {&byte, 1}};
+        for (uint64_t caret = 0; caret < caret_count; caret += 1)
+            edits.items[caret] = {1000 + caret * 10000 + keystroke * (caret + 1), 0, {&byte, 1}};
         time_before = time_now_nanoseconds();
         CHECK(document_apply_edits(&document, edits.items, caret_count, 1));
         slowest_keystroke_milliseconds = maximum(slowest_keystroke_milliseconds, milliseconds_since(time_before));
     }
-    printf("measure: 100 keystrokes at each of 10000 carets: %.2f ms per keystroke on average, %.2f ms the slowest, %llu pieces, %llu bytes added\n",
-           milliseconds_since(typing_time_before) / 100.0, slowest_keystroke_milliseconds, (unsigned long long)document.piece_count,
-           (unsigned long long)document.added.size);
+    printf(
+        "measure: 100 keystrokes at each of 10000 carets: %.2f ms per keystroke on average, %.2f ms the slowest, %llu pieces, %llu bytes added\n",
+        milliseconds_since(typing_time_before) / 100.0, slowest_keystroke_milliseconds,
+        (unsigned long long)document.piece_count, (unsigned long long)document.added.size);
     CHECK(document.piece_count == 2 * caret_count + 1 && document.added.size == 100);
     check_tree(&document, false);
     document_destroy(&document);
 
     // 65536 edits in one call: the same replacement for every edit, then a different one for each.
     CHECK(document_create(&document, text, 0, nullptr));
-    for (uint64_t index = 0; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1) edits.items[index] = {index * 1500 + 7, 2, string_literal("/* */")};
+    for (uint64_t index = 0; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1)
+        edits.items[index] = {index * 1500 + 7, 2, string_literal("/* */")};
     time_before = time_now_nanoseconds();
     CHECK(document_apply_edits(&document, edits.items, DOCUMENT_EDITS_PER_CALL_LIMIT, 1));
     double shared_milliseconds = milliseconds_since(time_before);
-    for (uint64_t index = 0; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1) edits.items[index] = {index * 1500 + 700, 2, {large + index * 8, 5}};
+    for (uint64_t index = 0; index < DOCUMENT_EDITS_PER_CALL_LIMIT; index += 1)
+        edits.items[index] = {index * 1500 + 700, 2, {large + index * 8, 5}};
     time_before = time_now_nanoseconds();
     CHECK(document_apply_edits(&document, edits.items, DOCUMENT_EDITS_PER_CALL_LIMIT, 2));
     double distinct_milliseconds = milliseconds_since(time_before);
     time_before = time_now_nanoseconds();
     CHECK(document_undo(&document, UINT64_MAX, &group) == DocumentUndoResult::Finished);
     double group_undo_milliseconds = milliseconds_since(time_before);
-    printf("measure: 65536 edits in one call: %.1f ms with one shared text, %.1f ms with 65536 texts; undo of such a call: %.1f ms\n",
-           shared_milliseconds, distinct_milliseconds, group_undo_milliseconds);
+    printf(
+        "measure: 65536 edits in one call: %.1f ms with one shared text, %.1f ms with 65536 texts; undo of such a call: %.1f ms\n",
+        shared_milliseconds, distinct_milliseconds, group_undo_milliseconds);
     check_tree(&document, false);
     document_destroy(&document);
     array_destroy(&edits);
@@ -1355,18 +1413,23 @@ int32_t main() {
     for (uint64_t seed = 1; seed <= 20; seed += 1) {
         run_random_test(seed, 2000 / round_divisor, TextKind::Mixed, seed % 4 == 0 ? 0 : 500 * seed, 8000, 1, 200);
     }
-    for (uint64_t seed = 21; seed <= 26; seed += 1) run_random_test(seed, 2000 / round_divisor, TextKind::LineTerminators, 300 * (seed - 21), 4000, 1, 100);
-    for (uint64_t seed = 27; seed <= 29; seed += 1) run_random_test(seed, 2000 / round_divisor, TextKind::Letters, 20000, 60000, 1, 500);
+    for (uint64_t seed = 21; seed <= 26; seed += 1)
+        run_random_test(seed, 2000 / round_divisor, TextKind::LineTerminators, 300 * (seed - 21), 4000, 1, 100);
+    for (uint64_t seed = 27; seed <= 29; seed += 1)
+        run_random_test(seed, 2000 / round_divisor, TextKind::Letters, 20000, 60000, 1, 500);
     report_duration("random, small", &time_before);
-    printf("random, small: %llu rounds, tree height up to %llu, up to %llu pieces\n", (unsigned long long)random_test_operation_count,
-           (unsigned long long)random_test_tree_height_maximum, (unsigned long long)random_test_piece_count_maximum);
+    printf("random, small: %llu rounds, tree height up to %llu, up to %llu pieces\n",
+           (unsigned long long)random_test_operation_count, (unsigned long long)random_test_tree_height_maximum,
+           (unsigned long long)random_test_piece_count_maximum);
     // Large texts and calls of thousands of edits, to split and merge branches; a full check now and then.
     for (uint64_t seed = 30; seed <= 35; seed += 1) {
-        run_random_test(seed, 1200 / round_divisor, seed % 2 == 0 ? TextKind::Mixed : TextKind::LineTerminators, 150000, 300000, 40, 6000);
+        run_random_test(seed, 1200 / round_divisor, seed % 2 == 0 ? TextKind::Mixed : TextKind::LineTerminators, 150000,
+                        300000, 40, 6000);
     }
     report_duration("random, large", &time_before);
-    printf("random, all: %llu rounds, tree height up to %llu, up to %llu pieces\n", (unsigned long long)random_test_operation_count,
-           (unsigned long long)random_test_tree_height_maximum, (unsigned long long)random_test_piece_count_maximum);
+    printf("random, all: %llu rounds, tree height up to %llu, up to %llu pieces\n",
+           (unsigned long long)random_test_operation_count, (unsigned long long)random_test_tree_height_maximum,
+           (unsigned long long)random_test_piece_count_maximum);
 
     if (IS_OPTIMIZED_BUILD && !memory_is_guarded()) {
         measure_memory();

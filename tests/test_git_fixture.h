@@ -46,7 +46,8 @@ inline void test_git_environment_set(String home_path) {
 // Runs a shell command in `directory`, which must be a test directory or lie inside one. Its
 // standard output, up to `output_capacity` bytes, is returned in `arena`. Returns the exit status,
 // or -1 when the command was not run.
-inline int32_t test_git_command_run(Arena *arena, String directory, String command, uint64_t output_capacity, String *output) {
+inline int32_t test_git_command_run(Arena *arena, String directory, String command, uint64_t output_capacity,
+                                    String *output) {
     if (output != nullptr) *output = {};
     if (!test_path_is_inside_test_directory(directory)) {
         fprintf(stderr, "test_git_command_run: \"%.*s\" is not inside a test directory: the command is not run\n",
@@ -78,7 +79,8 @@ __attribute__((format(printf, 3, 4))) inline String test_git_run(Arena *arena, S
     va_end(arguments);
     ASSERT(size >= 0 && (uint64_t)size < sizeof(command));
     String output = {};
-    int32_t status = test_git_command_run(arena, directory, string_from_c_string(command), TEST_GIT_OUTPUT_CAPACITY, &output);
+    int32_t status =
+        test_git_command_run(arena, directory, string_from_c_string(command), TEST_GIT_OUTPUT_CAPACITY, &output);
     test_check_count += 1;
     if (status != 0) {
         fprintf(stderr, "command failed with status %d: %s\n", status, command);
@@ -89,7 +91,8 @@ __attribute__((format(printf, 3, 4))) inline String test_git_run(Arena *arena, S
 }
 
 // The exit status of a command that may fail.
-__attribute__((format(printf, 3, 4))) inline int32_t test_git_status(Arena *arena, String directory, const char *format, ...) {
+__attribute__((format(printf, 3, 4))) inline int32_t test_git_status(Arena *arena, String directory, const char *format,
+                                                                     ...) {
     char command[TEST_GIT_COMMAND_SIZE_LIMIT];
     va_list arguments;
     va_start(arguments, format);
@@ -141,12 +144,14 @@ inline void test_git_objects_read(Arena *arena, String directory, uint32_t objec
                                   uint32_t *object_count) {
     *objects = nullptr;
     *object_count = 0;
-    String sizes = test_git_run(arena, directory,
-                                "git cat-file --batch-check='%%(objectsize)' --batch-all-objects | awk '{ s += $1 + 128 } END { print s + 0, NR }'");
+    String sizes = test_git_run(
+        arena, directory,
+        "git cat-file --batch-check='%%(objectsize)' --batch-all-objects | awk '{ s += $1 + 128 } END { print s + 0, NR }'");
     uint64_t space_offset = string_find_byte(sizes, ' ', 0);
     uint64_t capacity = 0;
     uint64_t count = 0;
-    bool is_parsed = space_offset != INVALID_OFFSET && string_parse_uint64(string_slice(sizes, 0, space_offset), &capacity) &&
+    bool is_parsed = space_offset != INVALID_OFFSET &&
+                     string_parse_uint64(string_slice(sizes, 0, space_offset), &capacity) &&
                      string_parse_uint64(string_slice(sizes, space_offset + 1, sizes.size), &count);
     CHECK(is_parsed);
     if (!is_parsed || count == 0) return;
@@ -237,7 +242,8 @@ inline String test_damage_apply(String content, uint64_t *random_state, Arena *a
     if (kind == 4) {
         *label = "garbage put in";
         memmove(bytes + position + garbage_size, bytes + position, content.size - position);
-        for (uint64_t offset = 0; offset < garbage_size; offset += 1) bytes[position + offset] = (uint8_t)random_next(random_state);
+        for (uint64_t offset = 0; offset < garbage_size; offset += 1)
+            bytes[position + offset] = (uint8_t)random_next(random_state);
         return String{bytes, content.size + garbage_size};
     }
     *label = "all garbage";
@@ -267,7 +273,8 @@ inline void test_git_end_test(const char *test_name) {
         printf("%-44s %8.0f ms\n", test_name, (double)(now_nanoseconds - last_nanoseconds) / 1e6);
         uint32_t count = test_git_descriptor_count();
         CHECK(count == descriptor_count);
-        if (count != descriptor_count) printf("  %s left %d descriptors open\n", test_name, (int32_t)count - (int32_t)descriptor_count);
+        if (count != descriptor_count)
+            printf("  %s left %d descriptors open\n", test_name, (int32_t)count - (int32_t)descriptor_count);
     }
     last_nanoseconds = time_now_nanoseconds();
 }

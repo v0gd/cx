@@ -116,11 +116,11 @@ struct GitPack {
     uint64_t pack_size;
     uint32_t object_count;
     uint32_t fan_out[256];      // of the index file, read when the pack is first opened
-    uint8_t *id_filter;         // GIT_PACK_ID_FILTER_SIZE bytes in the repository arena that stay with the slot, or nullptr
+    uint8_t *id_filter; // GIT_PACK_ID_FILTER_SIZE bytes in the repository arena that stay with the slot, or nullptr
     uint64_t last_used;
-    bool is_in_use;             // the slot holds a pack
+    bool is_in_use; // the slot holds a pack
     bool has_read_fan_out;
-    bool has_id_filter;         // only with has_read_fan_out
+    bool has_id_filter; // only with has_read_fan_out
 };
 
 // A recently reconstructed object that other objects are stored as differences against.
@@ -128,22 +128,22 @@ struct GitDeltaCacheEntry {
     uint32_t pack_index;
     uint64_t pack_offset;
     GitObjectKind kind;
-    String content;   // in delta_cache_arena
+    String content; // in delta_cache_arena
 };
 
 struct GitRepository {
-    Arena arena;                     // paths and tables that live as long as the repository is open
-    String work_tree_path;           // absolute, without a trailing '/'
-    String git_directory_path;       // holds HEAD and index (for a linked work tree: .git/worktrees/<name>)
-    String common_directory_path;    // holds objects, refs, packed-refs, config
-    String info_exclude_path;        // common_directory_path + "/info/exclude"
-    String global_excludes_path;     // core.excludesFile, or its default; may name a file that does not exist
-    uint32_t object_id_size;         // GIT_SHA1_SIZE or GIT_SHA256_SIZE
-    bool is_case_insensitive;        // core.ignorecase
-    bool is_precomposing_unicode;    // core.precomposeunicode
-    bool is_partial_clone;           // a remote is marked promisor or extensions.partialClone is set: objects may be absent on purpose
-    bool is_shallow;                 // common_directory_path/shallow exists
-    bool is_sparse_checkout;         // core.sparseCheckout
+    Arena arena; // paths and tables that live as long as the repository is open
+    String work_tree_path; // absolute, without a trailing '/'
+    String git_directory_path; // holds HEAD and index (for a linked work tree: .git/worktrees/<name>)
+    String common_directory_path; // holds objects, refs, packed-refs, config
+    String info_exclude_path; // common_directory_path + "/info/exclude"
+    String global_excludes_path; // core.excludesFile, or its default; may name a file that does not exist
+    uint32_t object_id_size; // GIT_SHA1_SIZE or GIT_SHA256_SIZE
+    bool is_case_insensitive; // core.ignorecase
+    bool is_precomposing_unicode; // core.precomposeunicode
+    bool is_partial_clone; // a remote is marked promisor or extensions.partialClone is set: objects may be absent on purpose
+    bool is_shallow; // common_directory_path/shallow exists
+    bool is_sparse_checkout; // core.sparseCheckout
     // core.symlinks is false, as git sets it on a volume without symbolic links: a symbolic link
     // of the git index is checked out as a file that holds the path the link leads to.
     bool has_links_as_files;
@@ -175,7 +175,7 @@ struct GitRepository {
     String packed_refs;
     uint64_t packed_refs_fingerprint;
 
-    Arena scratch;                   // working memory of one call; empty between calls
+    Arena scratch; // working memory of one call; empty between calls
 };
 
 // Opens the repository whose work tree `path` (absolute; a file or directory that need not exist)
@@ -218,14 +218,14 @@ GitResult git_work_tree_find(String path, Arena *arena, String *work_tree_path);
 bool git_path_precompose(const GitRepository *repository, String path, Arena *arena, String *precomposed_path);
 
 enum struct GitRefKind : uint8_t {
-    LocalBranch,    // refs/heads/
-    RemoteBranch,   // refs/remotes/, except the symbolic <remote>/HEAD
-    Tag,            // refs/tags/
+    LocalBranch, // refs/heads/
+    RemoteBranch, // refs/remotes/, except the symbolic <remote>/HEAD
+    Tag, // refs/tags/
 };
 
 struct GitRef {
-    String name;            // without the refs/<kind>/ prefix: "main", "origin/main", "v1.0"
-    GitObjectId commit_id;  // annotated tags are followed to their commit
+    String name; // without the refs/<kind>/ prefix: "main", "origin/main", "v1.0"
+    GitObjectId commit_id; // annotated tags are followed to their commit
     GitRefKind kind;
 };
 
@@ -257,10 +257,10 @@ GitResult git_refs_list(GitRepository *repository, Arena *arena, GitRef **refs, 
 GitResult git_ref_read(GitRepository *repository, GitRefKind kind, String name, GitObjectId *commit_id);
 
 struct GitHead {
-    GitObjectId commit_id;   // zero when is_unborn; the object id HEAD or its branch holds, see git_head_read
-    String branch_name;      // "main"; empty when is_detached
-    bool is_detached;        // HEAD names a commit directly
-    bool is_unborn;          // HEAD names a branch that has no commit yet
+    GitObjectId commit_id; // zero when is_unborn; the object id HEAD or its branch holds, see git_head_read
+    String branch_name; // "main"; empty when is_detached
+    bool is_detached; // HEAD names a commit directly
+    bool is_unborn; // HEAD names a branch that has no commit yet
 };
 
 // What HEAD of the work tree names; branch_name is in `arena`. Costs what git_ref_read costs

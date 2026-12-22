@@ -67,7 +67,8 @@ uint32_t platform_test_unfinished_watch_start_count();
 // does under the keyboard layout with the input source id `layout_identifier`
 // ("com.apple.keylayout.German"). False when the system has no such layout. Called from the thread
 // the process started on.
-bool platform_test_name_key(String layout_identifier, uint16_t key_code, uint8_t modifiers, Key *key, uint8_t *named_modifiers);
+bool platform_test_name_key(String layout_identifier, uint16_t key_code, uint8_t modifiers, Key *key,
+                            uint8_t *named_modifiers);
 
 enum struct PlatformTestInputKind : uint8_t {
     KeyPress,           // key_code, modifiers, is_repeat, text: the characters of the key

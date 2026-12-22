@@ -74,7 +74,8 @@ static void quit_request_answer(bool should_quit) {
     NSAppleEventManager *manager = [NSAppleEventManager sharedAppleEventManager];
     for (uint32_t index = 0; index < quit_event_count; index += 1) {
         if (!should_quit) {
-            [quit_replies[index] setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:userCanceledErr] forKeyword:keyErrorNumber];
+            [quit_replies[index] setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:userCanceledErr]
+                                         forKeyword:keyErrorNumber];
         }
         [manager resumeWithSuspensionID:quit_suspensions[index]];
         quit_replies[index] = nil;
@@ -86,15 +87,13 @@ static void quit_request_answer(bool should_quit) {
 static void quit_signals_create() {
     for (uint32_t index = 0; index < QUIT_SIGNAL_COUNT; index += 1) {
         if (signal(QUIT_SIGNALS[index], SIG_IGN) == SIG_IGN) continue;
-        dispatch_source_t source =
-            dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)QUIT_SIGNALS[index], 0, dispatch_get_main_queue());
+        dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)QUIT_SIGNALS[index], 0,
+                                                          dispatch_get_main_queue());
         if (source == nil) {
             signal(QUIT_SIGNALS[index], SIG_DFL);
             continue;
         }
-        dispatch_source_set_event_handler(source, ^{
-          platform_quit_request_begin();
-        });
+        dispatch_source_set_event_handler(source, ^{ platform_quit_request_begin(); });
         dispatch_resume(source);
         quit_signal_sources[index] = source;
     }
@@ -128,7 +127,7 @@ static ClipboardResult clipboard_write_system(String text) {
         return ClipboardResult::Failed;
     }
     [clipboard_pasteboard clearContents];
-    if (![clipboard_pasteboard writeObjects:@[item]]) return ClipboardResult::Failed;
+    if (![clipboard_pasteboard writeObjects:@[ item ]]) return ClipboardResult::Failed;
     clipboard_change_count = clipboard_pasteboard.changeCount;
     return ClipboardResult::Ok;
 }
@@ -239,7 +238,8 @@ static void first_thread_request_execute(const FirstThreadRequest *request) {
         *request->result_flag = panel_choose_open_path(request->arena, request->result_text);
         break;
     case FirstThreadRequestKind::ChooseSavePath:
-        *request->result_flag = panel_choose_save_path(request->text, request->second_text, request->arena, request->result_text);
+        *request->result_flag =
+            panel_choose_save_path(request->text, request->second_text, request->arena, request->result_text);
         break;
     case FirstThreadRequestKind::EndTextComposition: platform_window_end_text_composition(); break;
     case FirstThreadRequestKind::SendTestInput: platform_window_send_test_input(request->test_input); break;
@@ -250,7 +250,8 @@ static void first_thread_request_execute(const FirstThreadRequest *request) {
         clipboard_change_count = -1;
         is_clipboard_private = true;
         [clipboard_pasteboard clearContents];
-        if (request->text.size > 0) [clipboard_pasteboard setString:string_from_text(request->text) forType:NSPasteboardTypeString];
+        if (request->text.size > 0)
+            [clipboard_pasteboard setString:string_from_text(request->text) forType:NSPasteboardTypeString];
         break;
     }
 }
@@ -385,7 +386,8 @@ static NSMenu *menu_add_submenu(NSMenu *menu_bar, NSString *title) {
     return menu;
 }
 
-static NSMenuItem *menu_add_item(NSMenu *menu, NSString *title, SEL action, NSString *key_equivalent, NSEventModifierFlags modifiers) {
+static NSMenuItem *menu_add_item(NSMenu *menu, NSString *title, SEL action, NSString *key_equivalent,
+                                 NSEventModifierFlags modifiers) {
     NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:key_equivalent];
     item.keyEquivalentModifierMask = modifiers;
     return item;
@@ -402,7 +404,8 @@ static NSMenu *menu_bar_make() {
                   NSEventModifierFlagOption | NSEventModifierFlagCommand);
     menu_add_item(application_menu, @"Show All", @selector(unhideAllApplications:), @"", 0);
     [application_menu addItem:[NSMenuItem separatorItem]];
-    menu_add_item(application_menu, @"Quit cx", @selector(requestQuit:), @"q", NSEventModifierFlagCommand).target = application_delegate;
+    menu_add_item(application_menu, @"Quit cx", @selector(requestQuit:), @"q", NSEventModifierFlagCommand).target =
+        application_delegate;
 
     NSMenu *edit_menu = menu_add_submenu(menu_bar, @"Edit");
     menu_add_item(edit_menu, @"Undo", @selector(undo:), @"z", NSEventModifierFlagCommand);
@@ -547,7 +550,10 @@ bool platform_create(const PlatformOptions *options) {
         return true;
     }
     @autoreleasepool {
-        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen" : @"NO", @"ApplePressAndHoldEnabled" : @NO}];
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{
+            @"NSTreatUnknownArgumentsAsOpen" : @"NO",
+            @"ApplePressAndHoldEnabled" : @NO
+        }];
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         application_delegate = [PlatformApplicationDelegate new];
@@ -595,7 +601,8 @@ void platform_destroy() {
             is_clipboard_private = false;
             clipboard_pasteboard = nil;
             // The handler is the delegate, which is let go here.
-            [[NSAppleEventManager sharedAppleEventManager] removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+            [[NSAppleEventManager sharedAppleEventManager] removeEventHandlerForEventClass:kCoreEventClass
+                                                                                andEventID:kAEQuitApplication];
             NSApp.delegate = nil;
             application_delegate = nil;
         }

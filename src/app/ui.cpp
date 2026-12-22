@@ -214,19 +214,14 @@ bool ui_handle_event(Ui *ui, const PlatformEvent *event) {
     switch (event->kind) {
     case PlatformEventKind::PointerPress:
     case PlatformEventKind::PointerRelease:
-    case PlatformEventKind::PointerMove:
-        return ui_handle_pointer_event(ui, event);
+    case PlatformEventKind::PointerMove: return ui_handle_pointer_event(ui, event);
     case PlatformEventKind::PointerLeave:
         ui->is_pointer_inside = false;
         ui->hovered_item_id = 0;
         return true;
-    case PlatformEventKind::Scroll:
-        ui_handle_scroll(ui, event);
-        return true;
-    case PlatformEventKind::WindowFocus:
-        return event->is_focused || ui->pressed_item_id == 0 || ui_release_pressed_item(ui);
-    default:
-        return true;
+    case PlatformEventKind::Scroll: ui_handle_scroll(ui, event); return true;
+    case PlatformEventKind::WindowFocus: return event->is_focused || ui->pressed_item_id == 0 || ui_release_pressed_item(ui);
+    default: return true;
     }
 }
 
@@ -761,12 +756,8 @@ bool ui_text_field_handle_key(UiTextField *field, Key key, uint8_t modifiers) {
             caret_offset = text_field_cluster_end(field, caret_offset);
         }
         break;
-    case Key::Home:
-        caret_offset = 0;
-        break;
-    case Key::End:
-        caret_offset = field->size;
-        break;
+    case Key::Home: caret_offset = 0; break;
+    case Key::End: caret_offset = field->size; break;
     case Key::Backspace:
     case Key::Delete: {
         if (!has_selection && key == Key::Backspace) {
@@ -781,8 +772,7 @@ bool ui_text_field_handle_key(UiTextField *field, Key key, uint8_t modifiers) {
         text_field_replace(field, selection_start, selection_end, nullptr, 0);
         return true;
     }
-    default:
-        return false;
+    default: return false;
     }
     field->caret_offset = caret_offset;
     if (!is_extending) field->anchor_offset = caret_offset;

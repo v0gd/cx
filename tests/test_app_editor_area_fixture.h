@@ -474,4 +474,3 @@ static inline void fixture_set_picture_size(Fixture *fixture, float width, float
     fixture->frame_height = height * scale;
     fixture->rectangle = {16.0f * scale, 12.0f * scale, (width - 32.0f) * scale, (height - 24.0f) * scale};
 }
-

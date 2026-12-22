@@ -11,24 +11,56 @@ constexpr uint8_t PYTHON_MODE_RAW = 8;             // backslashes are not escape
 constexpr uint8_t PYTHON_MODE_FORMAT = 16;         // braces are replacement fields
 
 static constexpr Keyword PYTHON_KEYWORDS[] = {
-    {"and", TokenKind::Keyword},      {"as", TokenKind::Keyword},        {"assert", TokenKind::Keyword},
-    {"async", TokenKind::Keyword},    {"await", TokenKind::Keyword},     {"break", TokenKind::Keyword},
-    {"class", TokenKind::Keyword},    {"continue", TokenKind::Keyword},  {"def", TokenKind::Keyword},
-    {"del", TokenKind::Keyword},      {"elif", TokenKind::Keyword},      {"else", TokenKind::Keyword},
-    {"except", TokenKind::Keyword},   {"finally", TokenKind::Keyword},   {"for", TokenKind::Keyword},
-    {"from", TokenKind::Keyword},     {"global", TokenKind::Keyword},    {"if", TokenKind::Keyword},
-    {"import", TokenKind::Keyword},   {"in", TokenKind::Keyword},        {"is", TokenKind::Keyword},
-    {"lambda", TokenKind::Keyword},   {"nonlocal", TokenKind::Keyword},  {"not", TokenKind::Keyword},
-    {"or", TokenKind::Keyword},       {"pass", TokenKind::Keyword},      {"raise", TokenKind::Keyword},
-    {"return", TokenKind::Keyword},   {"try", TokenKind::Keyword},       {"while", TokenKind::Keyword},
-    {"with", TokenKind::Keyword},     {"yield", TokenKind::Keyword},
-    {"bool", TokenKind::Type},        {"bytearray", TokenKind::Type},    {"bytes", TokenKind::Type},
-    {"complex", TokenKind::Type},     {"dict", TokenKind::Type},         {"float", TokenKind::Type},
-    {"frozenset", TokenKind::Type},   {"int", TokenKind::Type},          {"list", TokenKind::Type},
-    {"object", TokenKind::Type},      {"set", TokenKind::Type},          {"str", TokenKind::Type},
+    {"and", TokenKind::Keyword},
+    {"as", TokenKind::Keyword},
+    {"assert", TokenKind::Keyword},
+    {"async", TokenKind::Keyword},
+    {"await", TokenKind::Keyword},
+    {"break", TokenKind::Keyword},
+    {"class", TokenKind::Keyword},
+    {"continue", TokenKind::Keyword},
+    {"def", TokenKind::Keyword},
+    {"del", TokenKind::Keyword},
+    {"elif", TokenKind::Keyword},
+    {"else", TokenKind::Keyword},
+    {"except", TokenKind::Keyword},
+    {"finally", TokenKind::Keyword},
+    {"for", TokenKind::Keyword},
+    {"from", TokenKind::Keyword},
+    {"global", TokenKind::Keyword},
+    {"if", TokenKind::Keyword},
+    {"import", TokenKind::Keyword},
+    {"in", TokenKind::Keyword},
+    {"is", TokenKind::Keyword},
+    {"lambda", TokenKind::Keyword},
+    {"nonlocal", TokenKind::Keyword},
+    {"not", TokenKind::Keyword},
+    {"or", TokenKind::Keyword},
+    {"pass", TokenKind::Keyword},
+    {"raise", TokenKind::Keyword},
+    {"return", TokenKind::Keyword},
+    {"try", TokenKind::Keyword},
+    {"while", TokenKind::Keyword},
+    {"with", TokenKind::Keyword},
+    {"yield", TokenKind::Keyword},
+    {"bool", TokenKind::Type},
+    {"bytearray", TokenKind::Type},
+    {"bytes", TokenKind::Type},
+    {"complex", TokenKind::Type},
+    {"dict", TokenKind::Type},
+    {"float", TokenKind::Type},
+    {"frozenset", TokenKind::Type},
+    {"int", TokenKind::Type},
+    {"list", TokenKind::Type},
+    {"object", TokenKind::Type},
+    {"set", TokenKind::Type},
+    {"str", TokenKind::Type},
     {"tuple", TokenKind::Type},
-    {"True", TokenKind::Constant},    {"False", TokenKind::Constant},    {"None", TokenKind::Constant},
-    {"NotImplemented", TokenKind::Constant}, {"Ellipsis", TokenKind::Constant},
+    {"True", TokenKind::Constant},
+    {"False", TokenKind::Constant},
+    {"None", TokenKind::Constant},
+    {"NotImplemented", TokenKind::Constant},
+    {"Ellipsis", TokenKind::Constant},
 };
 
 static constexpr auto PYTHON_KEYWORD_TABLE = keyword_table_make(PYTHON_KEYWORDS);
@@ -190,14 +222,16 @@ static uint8_t python_lex_string_start(Lexer *lexer, uint32_t start_offset, bool
     string.quote = lexer->data[offset];
     string.is_raw = is_raw;
     string.is_format = is_format;
-    string.is_triple = lexer->size - offset >= 3 && lexer->data[offset + 1] == string.quote && lexer->data[offset + 2] == string.quote;
+    string.is_triple =
+        lexer->size - offset >= 3 && lexer->data[offset + 1] == string.quote && lexer->data[offset + 2] == string.quote;
     lexer->offset = offset + (string.is_triple ? 3 : 1);
     return python_lex_string(lexer, start_offset, string);
 }
 
 // Whether the identifier [start_offset, end_offset) is a string prefix: any of r, u, b, f, t alone,
 // or r together with one of b, f, t, in either order and case.
-static bool python_is_string_prefix(const Lexer *lexer, uint32_t start_offset, uint32_t end_offset, bool *is_raw, bool *is_format) {
+static bool python_is_string_prefix(const Lexer *lexer, uint32_t start_offset, uint32_t end_offset, bool *is_raw,
+                                    bool *is_format) {
     uint32_t size = end_offset - start_offset;
     if (size > 2) return false;
     uint32_t raw_count = 0;
@@ -269,7 +303,8 @@ static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
             lexer->offset = end_offset;
             bool is_raw = false;
             bool is_format = false;
-            if ((following == '"' || following == '\'') && python_is_string_prefix(lexer, offset, end_offset, &is_raw, &is_format)) {
+            if ((following == '"' || following == '\'') &&
+                python_is_string_prefix(lexer, offset, end_offset, &is_raw, &is_format)) {
                 uint8_t mode = python_lex_string_start(lexer, offset, is_raw, is_format);
                 if (mode != PYTHON_MODE_CODE) return mode;
                 continue;
@@ -293,7 +328,8 @@ static uint8_t python_lex_code(Lexer *lexer, bool is_before_first_token) {
             lexer->offset = lexer->size;
         } else if (byte == '@' && is_first_token && character_has(next, CHARACTER_IDENTIFIER_START)) {
             uint32_t end_offset = offset + 1;
-            while (end_offset < lexer->size && (character_has(data[end_offset], CHARACTER_IDENTIFIER) || data[end_offset] == '.')) {
+            while (end_offset < lexer->size &&
+                   (character_has(data[end_offset], CHARACTER_IDENTIFIER) || data[end_offset] == '.')) {
                 end_offset += 1;
             }
             lexer_add_token(lexer, offset, end_offset, TokenKind::Preprocessor);

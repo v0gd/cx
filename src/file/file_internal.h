@@ -157,8 +157,8 @@ struct FileRecoveryFiles {
 // Step b of the in-place rewrite: makes both files and forces them and their directory to stable
 // storage. After any other result than Ok nothing is left of them; file_recovery_files_close is
 // called in every case.
-FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFiles *files, const EncodedText *text, String path,
-                                      uint8_t *buffer, uint8_t *read_buffer, JobControl *control);
+FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFiles *files, const EncodedText *text,
+                                      String path, uint8_t *buffer, uint8_t *read_buffer, JobControl *control);
 // Step d. False when the content file could not be removed, so that the recovery is still listed.
 bool file_recovery_files_remove(FileOperations *operations, FileRecoveryFiles *files);
 void file_recovery_files_close(FileRecoveryFiles *files);

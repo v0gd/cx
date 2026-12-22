@@ -72,8 +72,8 @@ static uint32_t layout_character(const UCKeyboardLayout *layout, uint16_t key_co
     UInt32 dead_key_state = 0;
     UniChar characters[4] = {};
     UniCharCount character_count = 0;
-    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, modifier_key_state, LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask,
-                                     &dead_key_state, 4, &character_count, characters);
+    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, modifier_key_state, LMGetKbdType(),
+                                     kUCKeyTranslateNoDeadKeysMask, &dead_key_state, 4, &character_count, characters);
     return status == noErr && character_count == 1 ? characters[0] : 0;
 }
 
@@ -83,10 +83,13 @@ static Key key_name_with_layout(const UCKeyboardLayout *layout, uint16_t key_cod
                              layout_character(layout, key_code, LAYOUT_STATE_COMMAND), modifiers);
 }
 
-bool platform_test_name_key(String layout_identifier, uint16_t key_code, uint8_t modifiers, Key *key, uint8_t *named_modifiers) {
+bool platform_test_name_key(String layout_identifier, uint16_t key_code, uint8_t modifiers, Key *key,
+                            uint8_t *named_modifiers) {
     bool is_named = false;
     @autoreleasepool {
-        NSString *identifier = [[NSString alloc] initWithBytes:layout_identifier.data length:layout_identifier.size encoding:NSUTF8StringEncoding];
+        NSString *identifier = [[NSString alloc] initWithBytes:layout_identifier.data
+                                                        length:layout_identifier.size
+                                                      encoding:NSUTF8StringEncoding];
         if (identifier == nil) return false;
         NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID : identifier};
         CFArrayRef sources = TISCreateInputSourceList((__bridge CFDictionaryRef)filter, true);
@@ -96,7 +99,8 @@ bool platform_test_name_key(String layout_identifier, uint16_t key_code, uint8_t
             CFDataRef layout_data = (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
             if (layout_data != nullptr) {
                 *named_modifiers = modifiers;
-                *key = key_name_with_layout((const UCKeyboardLayout *)CFDataGetBytePtr(layout_data), key_code, named_modifiers);
+                *key =
+                    key_name_with_layout((const UCKeyboardLayout *)CFDataGetBytePtr(layout_data), key_code, named_modifiers);
                 is_named = true;
             }
         }
@@ -111,8 +115,10 @@ static void key_press_push(NSEvent *event) {
     platform_event.modifiers = modifiers_from_flags(event.modifierFlags);
     platform_event.is_repeat = event.isARepeat;
     TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
-    CFDataRef layout_data = source != nullptr ? (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : nullptr;
-    const UCKeyboardLayout *layout = layout_data != nullptr ? (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data) : nullptr;
+    CFDataRef layout_data =
+        source != nullptr ? (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : nullptr;
+    const UCKeyboardLayout *layout =
+        layout_data != nullptr ? (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data) : nullptr;
     platform_event.key = key_name_with_layout(layout, event.keyCode, &platform_event.modifiers);
     if (source != nullptr) CFRelease(source);
     if (platform_event.key != Key::None) platform_queue_push(&platform_event, {});
@@ -143,7 +149,8 @@ static bool key_event_interpret(NSEvent *event) {
 static bool text_is_key(NSString *text) {
     if (text.length != 1) return false;
     uint32_t character = [text characterAtIndex:0];
-    return character < 0x20 || character == 0x7F || (character >= FUNCTION_KEY_CHARACTER_FIRST && character <= FUNCTION_KEY_CHARACTER_LAST);
+    return character < 0x20 || character == 0x7F ||
+           (character >= FUNCTION_KEY_CHARACTER_FIRST && character <= FUNCTION_KEY_CHARACTER_LAST);
 }
 
 // The number of UTF-8 bytes of the first `unit_count` UTF-16 code units of `units`, never counting
@@ -184,7 +191,8 @@ static void text_event_push(PlatformEventKind kind, NSString *text, NSRange sele
 
 static void event_position(NSEvent *event, float *x, float *y) {
     // An event without a window carries a position on the screen.
-    NSPoint window_point = event.window == nil ? [window convertPointFromScreen:event.locationInWindow] : event.locationInWindow;
+    NSPoint window_point =
+        event.window == nil ? [window convertPointFromScreen:event.locationInWindow] : event.locationInWindow;
     NSPoint point = [view convertPoint:window_point fromView:nil];
     double scale_factor = window.backingScaleFactor;
     *x = (float)(point.x * scale_factor);
@@ -196,7 +204,8 @@ static void pointer_event_push(PlatformEventKind kind, NSEvent *event, PointerBu
     platform_event.kind = kind;
     platform_event.button = button;
     platform_event.modifiers = modifiers_from_flags(event.modifierFlags);
-    if (kind == PlatformEventKind::PointerPress) platform_event.press_count = (uint8_t)clamp<int64_t>(event.clickCount, 1, PRESS_COUNT_LIMIT);
+    if (kind == PlatformEventKind::PointerPress)
+        platform_event.press_count = (uint8_t)clamp<int64_t>(event.clickCount, 1, PRESS_COUNT_LIMIT);
     event_position(event, &platform_event.x, &platform_event.y);
     platform_queue_push(&platform_event, {});
 }
@@ -210,7 +219,8 @@ static bool drag_rectangles_contain(NSEvent *event) {
     pthread_mutex_lock(&shared->mutex);
     for (uint32_t index = 0; index < shared->drag_rectangle_count && !is_inside; index += 1) {
         Rectangle rectangle = shared->drag_rectangles[index];
-        is_inside = x >= rectangle.x && y >= rectangle.y && x < rectangle.x + rectangle.width && y < rectangle.y + rectangle.height;
+        is_inside =
+            x >= rectangle.x && y >= rectangle.y && x < rectangle.x + rectangle.width && y < rectangle.y + rectangle.height;
     }
     pthread_mutex_unlock(&shared->mutex);
     return is_inside;
@@ -231,7 +241,8 @@ static void title_strip_double_press() {
 
 static void refresh_interval_update() {
     int64_t frames_per_second = window.screen != nil ? window.screen.maximumFramesPerSecond : 0;
-    uint64_t interval = frames_per_second > 0 ? 1000000000ull / (uint64_t)frames_per_second : REFRESH_INTERVAL_DEFAULT_NANOSECONDS;
+    uint64_t interval =
+        frames_per_second > 0 ? 1000000000ull / (uint64_t)frames_per_second : REFRESH_INTERVAL_DEFAULT_NANOSECONDS;
     platform_shared.refresh_interval_nanoseconds.store(interval);
 }
 
@@ -262,17 +273,20 @@ static void window_state_update() {
             NSButton *button = [window standardWindowButton:button_kind];
             if (button != nil) buttons_end = maximum(buttons_end, NSMaxX([button convertRect:button.bounds toView:nil]));
         }
-        bool has_large_corners = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= SYSTEM_VERSION_WITH_LARGE_CORNERS;
+        bool has_large_corners =
+            NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= SYSTEM_VERSION_WITH_LARGE_CORNERS;
         state.window_buttons_width = (float)(buttons_end * scale_factor);
-        state.corner_radius = (float)((has_large_corners ? WINDOW_CORNER_RADIUS : WINDOW_CORNER_RADIUS_BEFORE_26) * scale_factor);
+        state.corner_radius =
+            (float)((has_large_corners ? WINDOW_CORNER_RADIUS : WINDOW_CORNER_RADIUS_BEFORE_26) * scale_factor);
     }
 
     pthread_mutex_lock(&shared->mutex);
     shared->drawable_width = width;
     shared->drawable_height = height;
     const WindowState *known = &shared->window_state;
-    bool is_changed = known->width != state.width || known->height != state.height || known->scale_factor != state.scale_factor ||
-                      known->is_fullscreen != state.is_fullscreen || known->window_buttons_width != state.window_buttons_width ||
+    bool is_changed = known->width != state.width || known->height != state.height ||
+                      known->scale_factor != state.scale_factor || known->is_fullscreen != state.is_fullscreen ||
+                      known->window_buttons_width != state.window_buttons_width ||
                       known->title_strip_height != state.title_strip_height || known->corner_radius != state.corner_radius;
     // While the system animates into or out of full screen, the application keeps the state it has.
     is_changed = is_changed && !is_in_fullscreen_transition;
@@ -478,7 +492,8 @@ static void path_open_push(NSURL *url) {
     if (is_discarding_composition || (text.length == 0 && !was_composing)) return;
     marked_text = [text copy];
     uint64_t selection_start = minimum<uint64_t>(selectedRange.location, text.length);
-    uint64_t selection_end = minimum<uint64_t>(selection_start + minimum<uint64_t>(selectedRange.length, text.length), text.length);
+    uint64_t selection_end =
+        minimum<uint64_t>(selection_start + minimum<uint64_t>(selectedRange.length, text.length), text.length);
     marked_selection = NSMakeRange(selection_start, selection_end - selection_start);
     text_event_push(PlatformEventKind::TextComposition, marked_text, marked_selection);
 }
@@ -508,7 +523,8 @@ static void path_open_push(NSURL *url) {
 
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
     if (range.location >= marked_text.length) return nil;
-    NSRange available_range = NSMakeRange(range.location, minimum<uint64_t>(range.length, marked_text.length - range.location));
+    NSRange available_range =
+        NSMakeRange(range.location, minimum<uint64_t>(range.length, marked_text.length - range.location));
     if (actualRange != nullptr) *actualRange = available_range;
     return [[NSAttributedString alloc] initWithString:[marked_text substringWithRange:available_range]];
 }
@@ -523,8 +539,8 @@ static void path_open_push(NSURL *url) {
     Rectangle rectangle = shared->text_input_rectangle;
     pthread_mutex_unlock(&shared->mutex);
     double scale_factor = window.backingScaleFactor;
-    NSRect view_rectangle = NSMakeRect(rectangle.x / scale_factor, rectangle.y / scale_factor, rectangle.width / scale_factor,
-                                       rectangle.height / scale_factor);
+    NSRect view_rectangle = NSMakeRect(rectangle.x / scale_factor, rectangle.y / scale_factor,
+                                       rectangle.width / scale_factor, rectangle.height / scale_factor);
     return [window convertRectToScreen:[self convertRect:view_rectangle toView:nil]];
 }
 
@@ -621,14 +637,15 @@ static void path_open_push(NSURL *url) {
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    bool has_files = [[sender draggingPasteboard] canReadObjectForClasses:@[[NSURL class]]
+    bool has_files = [[sender draggingPasteboard] canReadObjectForClasses:@[ [NSURL class] ]
                                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
     return has_files ? NSDragOperationCopy : NSDragOperationNone;
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
-    NSArray<NSURL *> *urls = [[sender draggingPasteboard] readObjectsForClasses:@[[NSURL class]]
-                                                                        options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    NSArray<NSURL *> *urls =
+        [[sender draggingPasteboard] readObjectsForClasses:@[ [NSURL class] ]
+                                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
     for (NSURL *url in urls) path_open_push(url);
     return urls.count > 0;
 }
@@ -686,7 +703,10 @@ void *platform_window_create(String title) {
     NSRect content_rectangle = NSMakeRect(0, 0, WINDOW_WIDTH_INITIAL, WINDOW_HEIGHT_INITIAL);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                               NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView;
-    window = [[NSWindow alloc] initWithContentRect:content_rectangle styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    window = [[NSWindow alloc] initWithContentRect:content_rectangle
+                                         styleMask:style
+                                           backing:NSBackingStoreBuffered
+                                             defer:NO];
     window.releasedWhenClosed = NO;
     window.titlebarAppearsTransparent = YES;
     window.titleVisibility = NSWindowTitleHidden;
@@ -705,10 +725,10 @@ void *platform_window_create(String title) {
     view.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever;
     // A frame of another size than the view stays at the top-left corner, unscaled.
     view.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
-    NSTrackingAreaOptions tracking_options = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways |
-                                             NSTrackingInVisibleRect;
+    NSTrackingAreaOptions tracking_options =
+        NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect;
     [view addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking_options owner:view userInfo:nil]];
-    [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+    [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     window.contentView = view;
     window.delegate = view;
     [window makeFirstResponder:view];
@@ -766,10 +786,14 @@ void platform_window_apply_changes() {
         pointer_shape = wanted_pointer_shape;
         [window invalidateCursorRectsForView:view];
     }
-    if (is_dark_changed) window.appearance = [NSAppearance appearanceNamed:is_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    if (is_dark_changed)
+        window.appearance = [NSAppearance appearanceNamed:is_dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
     if (is_text_input_rectangle_changed) [view.inputContext invalidateCharacterCoordinates];
     if (is_background_changed) {
-        NSColor *color = [NSColor colorWithSRGBRed:background.red / 255.0 green:background.green / 255.0 blue:background.blue / 255.0 alpha:1.0];
+        NSColor *color = [NSColor colorWithSRGBRed:background.red / 255.0
+                                             green:background.green / 255.0
+                                              blue:background.blue / 255.0
+                                             alpha:1.0];
         window.backgroundColor = color;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -818,8 +842,10 @@ static CGPoint test_input_position(const PlatformTestInput *input) {
     return CGPointMake(screen_point.x, NSMaxY(NSScreen.screens.firstObject.frame) - screen_point.y);
 }
 
-static NSEvent *test_pointer_event(const PlatformTestInput *input, CGEventType left_type, CGEventType right_type, CGEventType other_type) {
-    CGEventType type = input->button == PointerButton::Left ? left_type : (input->button == PointerButton::Right ? right_type : other_type);
+static NSEvent *test_pointer_event(const PlatformTestInput *input, CGEventType left_type, CGEventType right_type,
+                                   CGEventType other_type) {
+    CGEventType type =
+        input->button == PointerButton::Left ? left_type : (input->button == PointerButton::Right ? right_type : other_type);
     CGMouseButton button = input->button == PointerButton::Left
                                ? kCGMouseButtonLeft
                                : (input->button == PointerButton::Right ? kCGMouseButtonRight : kCGMouseButtonCenter);
@@ -833,7 +859,8 @@ static NSEvent *test_pointer_event(const PlatformTestInput *input, CGEventType l
 
 static NSEvent *test_scroll_event(const PlatformTestInput *input) {
     CGScrollEventUnit unit = input->is_delta_in_rows ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel;
-    CGEventRef quartz_event = CGEventCreateScrollWheelEvent2(nullptr, unit, 2, (int32_t)input->delta_y, (int32_t)input->delta_x, 0);
+    CGEventRef quartz_event =
+        CGEventCreateScrollWheelEvent2(nullptr, unit, 2, (int32_t)input->delta_y, (int32_t)input->delta_x, 0);
     int64_t phase = 0;
     int64_t momentum_phase = 0;
     switch (input->scroll_phase) {
@@ -999,8 +1026,8 @@ void platform_window_send_test_input(const PlatformTestInput *input) {
     case PlatformTestInputKind::TextInput: [view insertText:text replacementRange:NSMakeRange(NSNotFound, 0)]; break;
     case PlatformTestInputKind::TextComposition:
         [view setMarkedText:text
-              selectedRange:NSMakeRange(input->selection_offset, input->selection_size)
-           replacementRange:NSMakeRange(NSNotFound, 0)];
+               selectedRange:NSMakeRange(input->selection_offset, input->selection_size)
+            replacementRange:NSMakeRange(NSNotFound, 0)];
         break;
     case PlatformTestInputKind::EditCommand: {
         SEL action = @selector(selectAll:);
@@ -1032,7 +1059,8 @@ void platform_window_send_test_input(const PlatformTestInput *input) {
         window_visibility_update();
         break;
     case PlatformTestInputKind::QuitEvent: {
-        NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:NSProcessInfo.processInfo.processIdentifier];
+        NSAppleEventDescriptor *target =
+            [NSAppleEventDescriptor descriptorWithProcessIdentifier:NSProcessInfo.processInfo.processIdentifier];
         NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
                                                                                  eventID:kAEQuitApplication
                                                                         targetDescriptor:target

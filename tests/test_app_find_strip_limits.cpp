@@ -842,7 +842,8 @@ static void test_text_limit() {
     uint64_t state_id = active_entry()->document.state_id;
     open_strip("a", (const char *)replacement);
     ReplaceTimes times = run_replace_all();
-    CHECK(message_is("replace all of 1048577 matches needs 1.0 GB of new text, and the limit is 1.0 GB: nothing was replaced"));
+    CHECK(message_is(
+        "replace all of 1048577 matches needs 1.0 GB of new text, and the limit is 1.0 GB: nothing was replaced"));
     CHECK(app.status_line.message_kind == MessageKind::Warning && active_entry()->document.state_id == state_id);
     CHECK(times.edit_count == 0 && strip()->replace_arena.memory == nullptr && !active_entry()->should_reload_after_save);
     printf("  %llu matches and a replacement of %u bytes: refused after %.0f ms\n", (unsigned long long)match_count,
@@ -950,8 +951,7 @@ static void test_every_piece_replaced() {
     CHECK(document_equals(big_text_string()));
     uint64_t thread_start = test_thread_time_nanoseconds();
     undo_in_editor();
-    printf("    one undo %.1f ms of processor time\n",
-           (double)(test_thread_time_nanoseconds() - thread_start) / 1.0e6);
+    printf("    one undo %.1f ms of processor time\n", (double)(test_thread_time_nanoseconds() - thread_start) / 1.0e6);
     CHECK(document->state_id == state_id && document->piece_count == 2 * UNIT_COUNT);
     end_with_big_text();
 }
@@ -963,8 +963,9 @@ static void test_idle() {
     begin_with_big_text("idle.txt");
     wait_until_idle();
     CHECK(app_wait_timeout_seconds(&app) < 0.0 && !strip()->is_open);
-    const char *scripts[] = {"key Command+F\nwait", "text ab\nwait", "key Return\nwait", "key Control+G\ntext 12\nwait",
-                             "key Escape\nkey Escape\nwait", "key Command+G\nwait"};
+    const char *scripts[] = {
+        "key Command+F\nwait",          "text ab\nwait",      "key Return\nwait", "key Control+G\ntext 12\nwait",
+        "key Escape\nkey Escape\nwait", "key Command+G\nwait"};
     for (const char *script : scripts) {
         CHECK(run(script) && app_wait_timeout_seconds(&app) < 0.0);
         uint64_t drawn_frame_count = app.drawn_frame_count;

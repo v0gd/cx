@@ -83,10 +83,18 @@ static uint8_t *software_render(const DrawList *drawn, Color background) {
             uint32_t first_y = (uint32_t)clamp(instance->y - 1.0f, 0.0f, (float)FRAME_HEIGHT);
             uint32_t end_x = (uint32_t)clamp(instance->x + instance->width + 1.0f, 0.0f, (float)FRAME_WIDTH);
             uint32_t end_y = (uint32_t)clamp(instance->y + instance->height + 1.0f, 0.0f, (float)FRAME_HEIGHT);
-            while (first_x < end_x && !pixel_is_drawn(instance->x, instance->width, batch->clip.x, batch->clip.width, first_x)) first_x += 1;
-            while (first_x < end_x && !pixel_is_drawn(instance->x, instance->width, batch->clip.x, batch->clip.width, end_x - 1)) end_x -= 1;
-            while (first_y < end_y && !pixel_is_drawn(instance->y, instance->height, batch->clip.y, batch->clip.height, first_y)) first_y += 1;
-            while (first_y < end_y && !pixel_is_drawn(instance->y, instance->height, batch->clip.y, batch->clip.height, end_y - 1)) end_y -= 1;
+            while (first_x < end_x &&
+                   !pixel_is_drawn(instance->x, instance->width, batch->clip.x, batch->clip.width, first_x))
+                first_x += 1;
+            while (first_x < end_x &&
+                   !pixel_is_drawn(instance->x, instance->width, batch->clip.x, batch->clip.width, end_x - 1))
+                end_x -= 1;
+            while (first_y < end_y &&
+                   !pixel_is_drawn(instance->y, instance->height, batch->clip.y, batch->clip.height, first_y))
+                first_y += 1;
+            while (first_y < end_y &&
+                   !pixel_is_drawn(instance->y, instance->height, batch->clip.y, batch->clip.height, end_y - 1))
+                end_y -= 1;
             double alpha = instance->color.alpha / 255.0;
             double color[4] = {instance->color.blue / 255.0 * alpha, instance->color.green / 255.0 * alpha,
                                instance->color.red / 255.0 * alpha, alpha};
@@ -103,7 +111,8 @@ static uint8_t *software_render(const DrawList *drawn, Color background) {
                         for (double &channel : source) channel *= coverage / 255.0;
                     } else if (instance->kind == DrawKind::ColorGlyph) {
                         const uint8_t *texel = atlas.color.pixels + (texel_y * atlas.color.width + texel_x) * 4;
-                        for (uint32_t channel = 0; channel < 4; channel += 1) source[channel] = texel[channel] / 255.0 * alpha;
+                        for (uint32_t channel = 0; channel < 4; channel += 1)
+                            source[channel] = texel[channel] / 255.0 * alpha;
                     }
                     for (uint32_t channel = 0; channel < 4; channel += 1) {
                         pixel[channel] = byte_of(source[channel] + pixel[channel] / 255.0 * (1.0 - source[3]));
@@ -133,8 +142,8 @@ static bool texture_changes_are_empty(const AtlasTexture *texture) {
 static bool texture_is_untouched(const AtlasTexture *texture, const AtlasTexture *before) {
     return texture->pixels == before->pixels && texture->width == before->width && texture->height == before->height &&
            texture->height_limit == before->height_limit && texture->texel_size == before->texel_size &&
-           texture->shelf_x == before->shelf_x && texture->shelf_y == before->shelf_y && texture->shelf_height == before->shelf_height &&
-           texture->discarded_height == before->discarded_height;
+           texture->shelf_x == before->shelf_x && texture->shelf_y == before->shelf_y &&
+           texture->shelf_height == before->shelf_height && texture->discarded_height == before->discarded_height;
 }
 
 // Renders `list` with the atlas and returns the number of pixels that differ from the software
@@ -170,7 +179,8 @@ static uint64_t texture_wrong_texel_count(const AtlasTexture *texture, DrawKind 
             array_clear(&tile_list.instances);
             array_clear(&tile_list.batches);
             *array_append(&tile_list.batches) = {{0, 0, (float)FRAME_WIDTH, (float)FRAME_HEIGHT}, 0, 1};
-            *array_append(&tile_list.instances) = {0, 0, (float)tile_width, (float)tile_height, (float)tile_x, (float)tile_y, WHITE, kind};
+            *array_append(&tile_list.instances) = {
+                0, 0, (float)tile_width, (float)tile_height, (float)tile_x, (float)tile_y, WHITE, kind};
             for (uint32_t pass = 0; pass < (kind == DrawKind::ColorGlyph ? 2u : 1u); pass += 1) {
                 uint64_t arena_mark = arena.used_size;
                 platform_render(&tile_list, nullptr, pass == 0 ? BLACK : WHITE);
@@ -178,7 +188,8 @@ static uint64_t texture_wrong_texel_count(const AtlasTexture *texture, DrawKind 
                 if (frame == nullptr) return UINT64_MAX;
                 for (uint32_t y = 0; y < tile_height; y += 1) {
                     const uint8_t *row = frame + (uint64_t)y * FRAME_WIDTH * 4;
-                    const uint8_t *texels = texture->pixels + ((uint64_t)(tile_y + y) * texture->width + tile_x) * texture->texel_size;
+                    const uint8_t *texels =
+                        texture->pixels + ((uint64_t)(tile_y + y) * texture->width + tile_x) * texture->texel_size;
                     for (uint32_t x = 0; x < tile_width; x += 1) {
                         const uint8_t *pixel = row + (uint64_t)x * 4;
                         bool is_right = false;
@@ -187,7 +198,8 @@ static uint64_t texture_wrong_texel_count(const AtlasTexture *texture, DrawKind 
                         } else {
                             const uint8_t *texel = texels + (uint64_t)x * 4;
                             uint32_t through = pass == 0 ? 0 : 255u - texel[3];
-                            is_right = pixel[0] == texel[0] + through && pixel[1] == texel[1] + through && pixel[2] == texel[2] + through;
+                            is_right = pixel[0] == texel[0] + through && pixel[1] == texel[1] + through &&
+                                       pixel[2] == texel[2] + through;
                         }
                         if (!is_right) wrong_count += 1;
                     }
@@ -203,9 +215,10 @@ static uint64_t textures_wrong_texel_count() {
     uint64_t coverage_count = texture_wrong_texel_count(&atlas.coverage, DrawKind::Glyph);
     uint64_t color_count = texture_wrong_texel_count(&atlas.color, DrawKind::ColorGlyph);
     if (coverage_count != 0 || color_count != 0) {
-        printf("  the renderer's textures differ from the atlas: %llu coverage texels of %u x %u, %llu color texels of %u x %u\n",
-               (unsigned long long)coverage_count, atlas.coverage.width, atlas.coverage.height, (unsigned long long)color_count,
-               atlas.color.width, atlas.color.height);
+        printf(
+            "  the renderer's textures differ from the atlas: %llu coverage texels of %u x %u, %llu color texels of %u x %u\n",
+            (unsigned long long)coverage_count, atlas.coverage.width, atlas.coverage.height, (unsigned long long)color_count,
+            atlas.color.width, atlas.color.height);
     }
     return coverage_count + color_count;
 }
@@ -230,8 +243,10 @@ static void scene_add_wide_clusters(uint32_t first_code_point, uint32_t first, u
         uint8_t bytes[4];
         float x = (float)(index % column_count) * 2.0f * atlas.cell_width;
         float y = (float)(index / column_count % row_count) * atlas.cell_height;
-        Color color = {(uint8_t)(index * 37), (uint8_t)(255 - index * 11), (uint8_t)(index * 5 + 90), (uint8_t)(index % 5 == 0 ? 140 : 255)};
-        draw_list_add_cluster(&list, &atlas, x, y, text_of_code_point(first_code_point + index, bytes), 2, (FontStyle)(index / 7 % 4), color);
+        Color color = {(uint8_t)(index * 37), (uint8_t)(255 - index * 11), (uint8_t)(index * 5 + 90),
+                       (uint8_t)(index % 5 == 0 ? 140 : 255)};
+        draw_list_add_cluster(&list, &atlas, x, y, text_of_code_point(first_code_point + index, bytes), 2,
+                              (FontStyle)(index / 7 % 4), color);
     }
 }
 
@@ -259,17 +274,23 @@ static void test_text_frames() {
     String lines[] = {
         string_literal("static uint64_t texture_wrong_texel_count(const AtlasTexture *texture, DrawKind kind) {"),
         string_literal("    return a < b ? a : b;   // 0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"),
-        string_literal("Gr\xC3\xBC\xC3\x9F" "e, na\xC3\xAFve caf\xC3\xA9, \xCE\xB1\xCE\xB2\xCE\xB3, \xD0\xB6\xD0\xB8\xD0\xB7\xD0\xBD\xD1\x8C, "
-                       "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C, \xF0\x9F\x99\x82\xF0\x9F\x9A\x80\xF0\x9F\x8C\x8D."),
+        string_literal(
+            "Gr\xC3\xBC\xC3\x9F"
+            "e, na\xC3\xAFve caf\xC3\xA9, \xCE\xB1\xCE\xB2\xCE\xB3, \xD0\xB6\xD0\xB8\xD0\xB7\xD0\xBD\xD1\x8C, "
+            "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C, \xF0\x9F\x99\x82\xF0\x9F\x9A\x80\xF0\x9F\x8C\x8D."),
     };
     for (uint32_t round = 0; round < 3; round += 1) {
         scene_begin();
         for (uint32_t row = 0; row < 24; row += 1) {
             float y = (float)(row + 1) * atlas.cell_height;
-            Color color = {(uint8_t)(200 + row * 2), (uint8_t)(210 - row * 6), (uint8_t)(120 + row * 5), (uint8_t)(row % 6 == 5 ? 128 : 255)};
-            if (row % 4 == 1) draw_list_add_rectangle(&list, {atlas.cell_width * 4, y, atlas.cell_width * 30, atlas.cell_height}, {40, 90, 200, 255});
+            Color color = {(uint8_t)(200 + row * 2), (uint8_t)(210 - row * 6), (uint8_t)(120 + row * 5),
+                           (uint8_t)(row % 6 == 5 ? 128 : 255)};
+            if (row % 4 == 1)
+                draw_list_add_rectangle(&list, {atlas.cell_width * 4, y, atlas.cell_width * 30, atlas.cell_height},
+                                        {40, 90, 200, 255});
             // A clip that cuts through cells and rows.
-            Rectangle cutting_clip = {atlas.cell_width * 2.0f + 5.0f, y + 7.0f, atlas.cell_width * 40.0f + 3.0f, atlas.cell_height - 11.0f};
+            Rectangle cutting_clip = {atlas.cell_width * 2.0f + 5.0f, y + 7.0f, atlas.cell_width * 40.0f + 3.0f,
+                                      atlas.cell_height - 11.0f};
             if (row % 5 == 2) draw_list_push_clip(&list, cutting_clip);
             scene_add_line(atlas.cell_width * (float)(row % 3), y, lines[row % 3], (FontStyle)(row % 4), color);
             if (row % 5 == 2) draw_list_pop_clip(&list);
@@ -332,7 +353,8 @@ static uint32_t emoji_fill(uint32_t first, uint32_t limit) {
     uint32_t count = 0;
     for (; count < limit; count += 1) {
         uint8_t bytes[4];
-        AtlasGlyph glyph = glyph_atlas_get(&atlas, text_of_code_point(EMOJI_FIRST + first + count, bytes), 2, FontStyle::Regular);
+        AtlasGlyph glyph =
+            glyph_atlas_get(&atlas, text_of_code_point(EMOJI_FIRST + first + count, bytes), 2, FontStyle::Regular);
         if (glyph.is_left_out) break;
     }
     return count;
@@ -349,7 +371,8 @@ static void test_discard_and_full_atlas() {
     // Ideographs until the coverage texture is KEPT_HEIGHT high and used far beyond half of that.
     scene_begin();
     uint32_t ideograph_count = 0;
-    while (ideograph_count < 2000 && !(atlas.coverage.height == KEPT_HEIGHT && texture_used_height(&atlas.coverage) > KEPT_HEIGHT / 4 * 3)) {
+    while (ideograph_count < 2000 &&
+           !(atlas.coverage.height == KEPT_HEIGHT && texture_used_height(&atlas.coverage) > KEPT_HEIGHT / 4 * 3)) {
         scene_add_wide_clusters(IDEOGRAPH_FIRST, ideograph_count, 1);
         ideograph_count += 1;
     }
@@ -375,7 +398,8 @@ static void test_discard_and_full_atlas() {
     glyph_atlas_begin_frame(&atlas, UINT64_MAX);
     CHECK(emoji_fill(emoji_count, 1) == 0 && atlas.is_full && glyph_atlas_needs_another_frame(&atlas));
     scene_begin();
-    CHECK(atlas.glyph_count == 0 && atlas.coverage.height == GLYPH_ATLAS_HEIGHT_MINIMUM && atlas.coverage.discarded_height == used_height_before);
+    CHECK(atlas.glyph_count == 0 && atlas.coverage.height == GLYPH_ATLAS_HEIGHT_MINIMUM &&
+          atlas.coverage.discarded_height == used_height_before);
     uint32_t refilled_count = 0;
     while (refilled_count < 2000 && atlas.coverage.height < KEPT_HEIGHT) {
         scene_add_wide_clusters(IDEOGRAPH_FIRST, 5000 + refilled_count, 1);

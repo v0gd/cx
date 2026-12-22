@@ -18,8 +18,7 @@ Rectangle rectangle_intersect(Rectangle a, Rectangle b) {
     float right = minimum(a_right, b_right);
     float bottom = minimum(a_bottom, b_bottom);
     // Every edge of both rectangles takes part in a comparison, so a NaN anywhere means no overlap.
-    bool is_overlapping =
-        a.x < b_right && b.x < a_right && a.y < b_bottom && b.y < a_bottom && left < right && top < bottom;
+    bool is_overlapping = a.x < b_right && b.x < a_right && a.y < b_bottom && b.y < a_bottom && left < right && top < bottom;
     if (!is_overlapping) return {};
     return {left, top, right - left, bottom - top};
 }

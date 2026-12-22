@@ -86,7 +86,8 @@ static void test_decode_utf8_byte_order_mark() {
     CHECK(file_text_decode(two_marks, &arena, &text, nullptr) == FileResult::Ok);
     CHECK(text.bytes.data == two_marks.data + 3 && text.bytes.size == 4 && text.has_byte_order_mark && text.is_valid_utf8);
 
-    String marked_invalid = string_literal("\xEF\xBB\xBF\xFF\xFE" "a");
+    String marked_invalid = string_literal("\xEF\xBB\xBF\xFF\xFE"
+                                           "a");
     CHECK(file_text_decode(marked_invalid, &arena, &text, nullptr) == FileResult::Ok);
     CHECK(text.bytes.data == marked_invalid.data + 3 && text.bytes.size == 3);
     CHECK(text.encoding == FileEncoding::Utf8 && text.has_byte_order_mark && !text.is_unconverted && !text.is_valid_utf8);
@@ -117,7 +118,8 @@ static void test_decode_utf16_converts() {
             CHECK(file_text_decode(sample.utf16, &decode_arena, &text, nullptr) == FileResult::Ok);
             CHECK(text.encoding == encoding && text.has_byte_order_mark && !text.is_unconverted && text.is_valid_utf8);
             CHECK(string_equals(text.bytes, sample.utf8));
-            CHECK(text.bytes.size == 0 || text.bytes.data < sample.utf16.data || text.bytes.data >= sample.utf16.data + sample.utf16.size);
+            CHECK(text.bytes.size == 0 || text.bytes.data < sample.utf16.data ||
+                  text.bytes.data >= sample.utf16.data + sample.utf16.size);
             CHECK(decode_arena.used_size >= sample.utf8.size);
             test_report_round("test_decode_utf16_converts", first_seed, round, failure_count_before);
         }
@@ -152,7 +154,8 @@ static void test_decode_utf16_converts() {
         string_builder_append(&command, path);
         string_builder_append(&command, string_literal("'"));
         String converted_by_program = {};
-        int32_t status = test_command_run(string_builder_string(&command), &files.arena, 4000 * 4 + 16, &converted_by_program);
+        int32_t status =
+            test_command_run(string_builder_string(&command), &files.arena, 4000 * 4 + 16, &converted_by_program);
         CHECK(status == 0);
         arena_rewind(&decode_arena, 0);
         CHECK(file_text_decode({utf16, utf16_size}, &decode_arena, &text, nullptr) == FileResult::Ok);
@@ -235,7 +238,8 @@ static void test_decode_utf16_unconverted() {
     test_files_end(&files);
 }
 
-static void check_line_terminators(String bytes, LineTerminator line_terminator, bool has_mixed_line_terminators, int32_t line) {
+static void check_line_terminators(String bytes, LineTerminator line_terminator, bool has_mixed_line_terminators,
+                                   int32_t line) {
     Arena arena = arena_create(1 << 16);
     FileText text = {};
     uint64_t failure_count_before = test_failure_count;
@@ -265,7 +269,9 @@ static void test_decode_line_terminators() {
     check_line_terminators(string_literal("a\rb\rc"), line_feed, false, __LINE__);
     check_line_terminators(string_literal("a\r\rb\n"), line_feed, false, __LINE__);
     check_line_terminators(string_literal("a\r\r\nb"), carriage_return_line_feed, false, __LINE__);
-    check_line_terminators(string_literal("\xEF\xBB\xBF" "a\r\nb"), carriage_return_line_feed, false, __LINE__);
+    check_line_terminators(string_literal("\xEF\xBB\xBF"
+                                          "a\r\nb"),
+                           carriage_return_line_feed, false, __LINE__);
 
     // Only the sample decides: what follows it is not looked at.
     uint64_t size = FILE_LINE_TERMINATOR_SAMPLE_SIZE + 4096;
@@ -347,8 +353,8 @@ static void test_decode_arena_full_and_cancelled() {
 }
 
 // Loads `path` and compares everything with what the test knows about the file.
-static void check_load(String path, String expected_text, FileEncoding encoding, bool has_byte_order_mark, bool is_unconverted,
-                       int32_t line) {
+static void check_load(String path, String expected_text, FileEncoding encoding, bool has_byte_order_mark,
+                       bool is_unconverted, int32_t line) {
     uint64_t failure_count_before = test_failure_count;
     FileIdentity identity_before = test_identity(path);
     JobControl control = {};
@@ -400,8 +406,8 @@ static void test_load_files_in_memory() {
     for (uint32_t endian_index = 0; endian_index < 2; endian_index += 1) {
         TestText sample = test_random_text(&files.arena, 50000, endian_index == 1, &seed);
         CHECK(test_file_write(path, sample.utf16));
-        check_load(path, sample.utf8, endian_index == 1 ? FileEncoding::Utf16BigEndian : FileEncoding::Utf16LittleEndian, true,
-                   false, __LINE__);
+        check_load(path, sample.utf8, endian_index == 1 ? FileEncoding::Utf16BigEndian : FileEncoding::Utf16LittleEndian,
+                   true, false, __LINE__);
         // One byte more and the same file is no UTF-16 any more: it is kept as it is.
         uint8_t *odd = arena_allocate(&files.arena, sample.utf16.size + 1, 1);
         memcpy(odd, sample.utf16.data, sample.utf16.size);
@@ -535,7 +541,10 @@ static void test_load_private_copy() {
 
     // UTF-16 of that size is not converted, whether it could be or not.
     int32_t descriptor = open(test_c_string(path), O_WRONLY);
-    CHECK(pwrite(descriptor, "\xFF\xFE" "a", 3, 0) == 3);
+    CHECK(pwrite(descriptor,
+                 "\xFF\xFE"
+                 "a",
+                 3, 0) == 3);
     CHECK(ftruncate(descriptor, (off_t)FILE_MEMORY_LOAD_SIZE_LIMIT + 2) == 0);
     close(descriptor);
     CHECK(file_load(path, NO_SIZE_LIMIT, &content, nullptr) == FileResult::Ok);
@@ -587,14 +596,14 @@ static void *load_disturber_run(void *argument) {
 }
 
 // `disturber` is zero-filled.
-static void load_disturber_start(LoadDisturber *disturber, pthread_t *thread, JobControl *control, String path, bool should_cancel) {
+static void load_disturber_start(LoadDisturber *disturber, pthread_t *thread, JobControl *control, String path,
+                                 bool should_cancel) {
     disturber->control = control;
     disturber->path = path;
     disturber->should_cancel = should_cancel;
     int32_t result = pthread_create(thread, nullptr, load_disturber_run, disturber);
     ASSERT(result == 0);
-    while (!disturber->is_running.load()) {
-    }
+    while (!disturber->is_running.load()) {}
 }
 
 static void load_disturber_stop(LoadDisturber *disturber, pthread_t thread) {
@@ -752,7 +761,8 @@ static void test_load_results() {
     reservation.fst_flags = F_ALLOCATEALL;
     reservation.fst_posmode = F_PEOFPOSMODE;
     reservation.fst_length = (off_t)giant_size;
-    bool is_refusing = probe_descriptor >= 0 && fcntl(probe_descriptor, F_PREALLOCATE, &reservation) == -1 && errno == ENOSPC;
+    bool is_refusing =
+        probe_descriptor >= 0 && fcntl(probe_descriptor, F_PREALLOCATE, &reservation) == -1 && errno == ENOSPC;
     close(probe_descriptor);
     unlink(test_c_string(probe_path));
     if (is_refusing && ftruncate(descriptor, (off_t)giant_size) == 0) {
@@ -911,7 +921,8 @@ static void test_directory_list() {
     CHECK(directory_list(directory, 0, &arena, &entries, &entry_count, &is_truncated) == FileResult::Ok);
     CHECK(entry_count == 0 && !is_truncated);
 
-    const char *multi_byte_name = "gr\xC3\xBC\xC3\x9F" "e \xE6\x97\xA5\xE6\x9C\xAC.txt";
+    const char *multi_byte_name = "gr\xC3\xBC\xC3\x9F"
+                                  "e \xE6\x97\xA5\xE6\x9C\xAC.txt";
     CHECK(test_file_write(path_join(directory, string_literal("file.txt"), &files.arena), string_literal("x")));
     CHECK(test_file_write(path_join(directory, string_from_c_string(multi_byte_name), &files.arena), {}));
     CHECK(test_file_write(path_join(directory, string_literal(".hidden"), &files.arena), {}));
@@ -927,16 +938,26 @@ static void test_directory_list() {
 
     CHECK(directory_list(directory, 100, &arena, &entries, &entry_count, &is_truncated) == FileResult::Ok);
     CHECK(entry_count == ENTRY_COUNT && !is_truncated);
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("file.txt")), DirectoryEntryKind::File, false));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string(multi_byte_name)), DirectoryEntryKind::File, false));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string(".hidden")), DirectoryEntryKind::File, false));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("sub")), DirectoryEntryKind::Directory, false));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-file")), DirectoryEntryKind::File, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-directory")), DirectoryEntryKind::Directory, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-nothing")), DirectoryEntryKind::Other, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-link")), DirectoryEntryKind::File, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-pipe")), DirectoryEntryKind::Other, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("pipe")), DirectoryEntryKind::Other, false));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("file.txt")),
+                             DirectoryEntryKind::File, false));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string(multi_byte_name)),
+                             DirectoryEntryKind::File, false));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string(".hidden")),
+                             DirectoryEntryKind::File, false));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("sub")),
+                             DirectoryEntryKind::Directory, false));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-file")),
+                             DirectoryEntryKind::File, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-directory")),
+                             DirectoryEntryKind::Directory, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-nothing")),
+                             DirectoryEntryKind::Other, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-link")),
+                             DirectoryEntryKind::File, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-pipe")),
+                             DirectoryEntryKind::Other, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("pipe")),
+                             DirectoryEntryKind::Other, false));
     CHECK(directory_entry_find(entries, entry_count, string_literal(".")) == nullptr);
     CHECK(directory_entry_find(entries, entry_count, string_literal("..")) == nullptr);
     const DirectoryEntry *all_entries = entries;
@@ -949,7 +970,8 @@ static void test_directory_list() {
         for (uint32_t index = 0; index < entry_count; index += 1) {
             // Each is one of the entries, and none is there twice.
             const DirectoryEntry *same = directory_entry_find(all_entries, ENTRY_COUNT, entries[index].name);
-            CHECK(same != nullptr && same->kind == entries[index].kind && same->is_symbolic_link == entries[index].is_symbolic_link);
+            CHECK(same != nullptr && same->kind == entries[index].kind &&
+                  same->is_symbolic_link == entries[index].is_symbolic_link);
             CHECK(directory_entry_find(entries, entry_count, entries[index].name) == &entries[index]);
         }
     }
@@ -962,7 +984,8 @@ static void test_directory_list() {
     uint64_t arena_used_size = arena.used_size;
     entry_count = 99;
     is_truncated = true;
-    CHECK(directory_list(test_path(&files, "missing"), 100, &arena, &entries, &entry_count, &is_truncated) == FileResult::NotFound);
+    CHECK(directory_list(test_path(&files, "missing"), 100, &arena, &entries, &entry_count, &is_truncated) ==
+          FileResult::NotFound);
     CHECK(entries == nullptr && entry_count == 0 && !is_truncated);
     CHECK(directory_list(path_join(directory, string_literal("file.txt"), &files.arena), 100, &arena, &entries, &entry_count,
                          &is_truncated) != FileResult::Ok);
@@ -998,7 +1021,8 @@ static void test_directory_list() {
         StringBuilder name = string_builder_create(80, &files.arena);
         string_builder_append(&name, string_literal("a-file-with-a-name-of-some-length-to-fill-the-arena-"));
         string_builder_append_uint64(&name, index);
-        has_every_name = has_every_name && directory_entry_find(entries, entry_count, string_builder_string(&name)) != nullptr;
+        has_every_name =
+            has_every_name && directory_entry_find(entries, entry_count, string_builder_string(&name)) != nullptr;
     }
     CHECK(has_every_name);
 
@@ -1027,8 +1051,8 @@ static void test_path_resolve() {
     // What the directory itself says its entries are called is the spelling on disk.
     String listed_name = {};
     CHECK(test_directory_find(&files, files.directory, "A", &listed_name) == 1);
-    String expected = path_join(path_join(files.directory, listed_name, &files.arena), string_from_c_string(stored_file_name),
-                                &files.arena);
+    String expected = path_join(path_join(files.directory, listed_name, &files.arena),
+                                string_from_c_string(stored_file_name), &files.arena);
 
     CHECK(file_path_resolve(file_path, &arena, &resolved) == FileResult::Ok);
     CHECK(string_equals(resolved, expected));
@@ -1060,7 +1084,8 @@ static void test_path_resolve() {
         CHECK(file_path_resolve(other_case, &arena, &resolved) == FileResult::Ok);
         CHECK(string_equals(resolved, expected));
     }
-    printf("test_path_resolve: the volume of the test directory is case-%s\n", is_case_sensitive ? "sensitive" : "insensitive");
+    printf("test_path_resolve: the volume of the test directory is case-%s\n",
+           is_case_sensitive ? "sensitive" : "insensitive");
 
     // A relative path starts at the working directory.
     char working_directory[PATH_MAX];
@@ -1074,7 +1099,8 @@ static void test_path_resolve() {
     resolved = expected;
     CHECK(file_path_resolve(test_path(&files, "missing"), &arena, &resolved) == FileResult::NotFound);
     CHECK(resolved.data == nullptr && resolved.size == 0);
-    CHECK(file_path_resolve(path_join(file_path, string_literal("below"), &files.arena), &arena, &resolved) == FileResult::NotFound);
+    CHECK(file_path_resolve(path_join(file_path, string_literal("below"), &files.arena), &arena, &resolved) ==
+          FileResult::NotFound);
     CHECK(file_path_resolve({}, &arena, &resolved) == FileResult::NotFound);
     CHECK(file_path_resolve(test_path(&files, "loop-a"), &arena, &resolved) != FileResult::Ok);
     CHECK(resolved.data == nullptr && arena.used_size == arena_used_size);
@@ -1289,8 +1315,8 @@ static void measure_decode() {
     CHECK(memcmp(text.bytes.data, sample.utf8.data, sample.utf8.size) == 0);
     printf("measure: file_text_decode of mixed text (three in ten code points are not ASCII): UTF-8 %.0f MB in %.3f s "
            "(%.0f MB/s), UTF-16 %.0f MB in %.3f s (%.0f MB/s)\n",
-           test_megabytes(sample.utf8.size), utf8_seconds, test_megabytes(sample.utf8.size) / utf8_seconds, test_megabytes(sample.utf16.size),
-           utf16_seconds, test_megabytes(sample.utf16.size) / utf16_seconds);
+           test_megabytes(sample.utf8.size), utf8_seconds, test_megabytes(sample.utf8.size) / utf8_seconds,
+           test_megabytes(sample.utf16.size), utf16_seconds, test_megabytes(sample.utf16.size) / utf16_seconds);
 
     // Plain ASCII, the common case, in both encodings.
     uint64_t ascii_size = is_measuring ? 30ull << 20 : 2ull << 20;
@@ -1313,9 +1339,10 @@ static void measure_decode() {
     double ascii_utf16_seconds = test_seconds_since(start);
     CHECK(text.encoding == FileEncoding::Utf16LittleEndian && text.bytes.size == ascii_size);
     CHECK(memcmp(text.bytes.data, ascii, ascii_size) == 0);
-    printf("measure: file_text_decode of ASCII text: UTF-8 %.0f MB in %.3f s (%.0f MB/s), UTF-16 %.0f MB in %.3f s (%.0f MB/s)\n",
-           test_megabytes(ascii_size), ascii_seconds, test_megabytes(ascii_size) / ascii_seconds, test_megabytes(ascii_size * 2 + 2),
-           ascii_utf16_seconds, test_megabytes(ascii_size * 2 + 2) / ascii_utf16_seconds);
+    printf(
+        "measure: file_text_decode of ASCII text: UTF-8 %.0f MB in %.3f s (%.0f MB/s), UTF-16 %.0f MB in %.3f s (%.0f MB/s)\n",
+        test_megabytes(ascii_size), ascii_seconds, test_megabytes(ascii_size) / ascii_seconds,
+        test_megabytes(ascii_size * 2 + 2), ascii_utf16_seconds, test_megabytes(ascii_size * 2 + 2) / ascii_utf16_seconds);
     if (is_measuring) CHECK(utf8_seconds < 4 && utf16_seconds < 27 && ascii_seconds < 1 && ascii_utf16_seconds < 5);
 
     arena_destroy(&ascii_arena);

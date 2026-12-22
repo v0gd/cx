@@ -37,7 +37,8 @@ GitResult git_object_reader_peel_to_commit(GitObjectReader *reader, GitObjectId 
             uint64_t size;
             GitResult header_result = git_object_reader_read_header(reader, current_id, &kind, &size);
             if (header_result != GitResult::Ok) result = header_result;
-            if (header_result == GitResult::Ok && (kind == GitObjectKind::Tree || kind == GitObjectKind::Blob)) result = GitResult::NotFound;
+            if (header_result == GitResult::Ok && (kind == GitObjectKind::Tree || kind == GitObjectKind::Blob))
+                result = GitResult::NotFound;
         }
         if (result == GitResult::Ok && kind == GitObjectKind::Commit) {
             arena_rewind(scratch, scratch_mark);
@@ -88,8 +89,8 @@ GitResult git_commit_read(GitRepository *repository, GitObjectId commit_id, Aren
     GitObjectReader reader;
     git_object_reader_create(&reader, repository, nullptr);
     String content;
-    GitResult result = git_object_reader_read_kind(&reader, commit_id, GitObjectKind::Commit, GIT_COMMIT_SIZE_LIMIT, scratch,
-                                                   &content);
+    GitResult result =
+        git_object_reader_read_kind(&reader, commit_id, GitObjectKind::Commit, GIT_COMMIT_SIZE_LIMIT, scratch, &content);
     GitCommitText text = {};
     if (result == GitResult::Ok && !git_commit_text_parse(content, repository->object_id_size, &text)) {
         result = GitResult::Corrupt;
@@ -103,7 +104,8 @@ GitResult git_commit_read(GitRepository *repository, GitObjectId commit_id, Aren
             result = GitResult::ArenaFull;
         } else {
             for (uint32_t parent_index = 0; parent_index < text.parent_count; parent_index += 1) {
-                parent_ids[parent_index] = git_commit_text_parent_id(content, repository->object_id_size, &text, parent_index);
+                parent_ids[parent_index] =
+                    git_commit_text_parent_id(content, repository->object_id_size, &text, parent_index);
             }
             commit->tree_id = text.tree_id;
             commit->parent_ids = parent_ids;
@@ -118,5 +120,6 @@ GitResult git_commit_read(GitRepository *repository, GitObjectId commit_id, Aren
 }
 
 bool git_blob_is_lfs_pointer(String content) {
-    return content.size <= 1024 && string_starts_with(content, string_literal("version https://git-lfs.github.com/spec/v1\n"));
+    return content.size <= 1024 &&
+           string_starts_with(content, string_literal("version https://git-lfs.github.com/spec/v1\n"));
 }

@@ -142,7 +142,8 @@ static bool text_skip(String text, const char *expected, uint64_t *offset) {
 }
 
 // Parses what `git ls-files --stage --debug -z` printed. False when the text is not of that form.
-static bool debug_listing_parse(String listing, uint32_t object_id_size, Arena *arena, ExpectedEntry **entries, uint32_t *entry_count) {
+static bool debug_listing_parse(String listing, uint32_t object_id_size, Arena *arena, ExpectedEntry **entries,
+                                uint32_t *entry_count) {
     uint32_t capacity = 0;
     for (uint64_t offset = 0; offset < listing.size; offset += 1) capacity += listing.data[offset] == 0 ? 1 : 0;
     ExpectedEntry *items = arena_allocate_array<ExpectedEntry>(arena, capacity);
@@ -168,17 +169,18 @@ static bool debug_listing_parse(String listing, uint32_t object_id_size, Arena *
         if (path_end_offset == INVALID_OFFSET) return false;
         entry->path = string_slice(listing, offset, path_end_offset);
         offset = path_end_offset + 1;
-        bool is_complete = text_skip(listing, "  ctime: ", &offset) && text_read_number(listing, 10, &offset, &entry->changed_seconds) &&
-                           text_skip(listing, ":", &offset) && text_read_number(listing, 10, &offset, &entry->changed_nanoseconds) &&
-                           text_skip(listing, "\n  mtime: ", &offset) && text_read_number(listing, 10, &offset, &entry->modified_seconds) &&
-                           text_skip(listing, ":", &offset) && text_read_number(listing, 10, &offset, &entry->modified_nanoseconds) &&
-                           text_skip(listing, "\n  dev: ", &offset) && text_read_number(listing, 10, &offset, &entry->device) &&
-                           text_skip(listing, "\tino: ", &offset) && text_read_number(listing, 10, &offset, &entry->inode) &&
-                           text_skip(listing, "\n  uid: ", &offset) && text_read_number(listing, 10, &offset, &entry->user_id) &&
-                           text_skip(listing, "\tgid: ", &offset) && text_read_number(listing, 10, &offset, &entry->group_id) &&
-                           text_skip(listing, "\n  size: ", &offset) && text_read_number(listing, 10, &offset, &entry->size) &&
-                           text_skip(listing, "\tflags: ", &offset) && text_read_number(listing, 16, &offset, &flags) &&
-                           text_skip(listing, "\n", &offset);
+        bool is_complete =
+            text_skip(listing, "  ctime: ", &offset) && text_read_number(listing, 10, &offset, &entry->changed_seconds) &&
+            text_skip(listing, ":", &offset) && text_read_number(listing, 10, &offset, &entry->changed_nanoseconds) &&
+            text_skip(listing, "\n  mtime: ", &offset) && text_read_number(listing, 10, &offset, &entry->modified_seconds) &&
+            text_skip(listing, ":", &offset) && text_read_number(listing, 10, &offset, &entry->modified_nanoseconds) &&
+            text_skip(listing, "\n  dev: ", &offset) && text_read_number(listing, 10, &offset, &entry->device) &&
+            text_skip(listing, "\tino: ", &offset) && text_read_number(listing, 10, &offset, &entry->inode) &&
+            text_skip(listing, "\n  uid: ", &offset) && text_read_number(listing, 10, &offset, &entry->user_id) &&
+            text_skip(listing, "\tgid: ", &offset) && text_read_number(listing, 10, &offset, &entry->group_id) &&
+            text_skip(listing, "\n  size: ", &offset) && text_read_number(listing, 10, &offset, &entry->size) &&
+            text_skip(listing, "\tflags: ", &offset) && text_read_number(listing, 16, &offset, &flags) &&
+            text_skip(listing, "\n", &offset);
         if (!is_complete || stage > 3 || stage != ((flags >> DEBUG_FLAG_STAGE_SHIFT) & 3)) return false;
         entry->stage = (uint8_t)stage;
         entry->is_assumed_unchanged = (flags & DEBUG_FLAG_ASSUMED_UNCHANGED) != 0;
@@ -196,13 +198,15 @@ static bool git_list_entries(IndexFixture *fixture, String repository_path, uint
                              uint32_t *entry_count) {
     struct stat status;
     uint64_t index_size = 0;
-    if (stat(git_fixture_c_path(&fixture->git, repository_index_path(fixture, repository_path), &fixture->arena), &status) == 0) {
+    if (stat(git_fixture_c_path(&fixture->git, repository_index_path(fixture, repository_path), &fixture->arena), &status) ==
+        0) {
         index_size = (uint64_t)status.st_size;
     }
     // --sparse keeps git from replacing the directory entries of a sparse index by the files below them.
     String listing = {};
-    int32_t exit_status = git_fixture_run(&fixture->git, repository_path, string_literal("ls-files --sparse --stage --debug -z"),
-                                          &fixture->arena, index_size * 6 + 65536, &listing);
+    int32_t exit_status =
+        git_fixture_run(&fixture->git, repository_path, string_literal("ls-files --sparse --stage --debug -z"),
+                        &fixture->arena, index_size * 6 + 65536, &listing);
     if (exit_status != 0) return false;
     bool is_parsed = debug_listing_parse(listing, object_id_size, &fixture->arena, entries, entry_count);
     CHECK(is_parsed);
@@ -221,7 +225,8 @@ static bool entry_equals_expected(const GitIndexEntry *entry, const ExpectedEntr
     return string_equals(entry->path, expected->path) && entry->path.data[entry->path.size] == 0 &&
            memcmp(entry->id.bytes, expected_id.bytes, GIT_SHA256_SIZE) == 0 && entry->mode == expected->mode &&
            entry->size == expected->size && entry->modified_seconds == expected->modified_seconds &&
-           entry->modified_nanoseconds == expected->modified_nanoseconds && entry->changed_seconds == expected->changed_seconds &&
+           entry->modified_nanoseconds == expected->modified_nanoseconds &&
+           entry->changed_seconds == expected->changed_seconds &&
            entry->changed_nanoseconds == expected->changed_nanoseconds && entry->device == expected->device &&
            entry->inode == expected->inode && entry->user_id == expected->user_id && entry->group_id == expected->group_id &&
            entry->stage == expected->stage && entry->is_assumed_unchanged == expected->is_assumed_unchanged &&
@@ -230,7 +235,8 @@ static bool entry_equals_expected(const GitIndexEntry *entry, const ExpectedEntr
 }
 
 // Checks every entry of `index` against `expected`, and the order the header promises.
-static void check_entries(const GitIndex *index, const ExpectedEntry *expected, uint32_t expected_count, uint32_t object_id_size) {
+static void check_entries(const GitIndex *index, const ExpectedEntry *expected, uint32_t expected_count,
+                          uint32_t object_id_size) {
     CHECK(index->entry_count == expected_count);
     if (index->entry_count != expected_count) return;
     uint32_t difference_count = 0;
@@ -246,7 +252,8 @@ static void check_entries(const GitIndex *index, const ExpectedEntry *expected, 
         if (entry_index > 0) {
             const GitIndexEntry *previous = &index->entries[entry_index - 1];
             int32_t order = string_compare(previous->path, entry->path);
-            if (order > 0 || (order == 0 && (previous->stage == 0 || previous->stage >= entry->stage))) difference_count += 1;
+            if (order > 0 || (order == 0 && (previous->stage == 0 || previous->stage >= entry->stage)))
+                difference_count += 1;
         }
     }
     CHECK(difference_count == 0);
@@ -276,7 +283,8 @@ static bool index_file_has_extension(String file, const char *name) {
 
 // Reads the index of a repository and compares it with what git lists. `expected_version` is 0 when
 // the test does not care. Returns the number of entries.
-static uint32_t check_repository(IndexFixture *fixture, String repository_path, uint32_t object_id_size, uint32_t expected_version) {
+static uint32_t check_repository(IndexFixture *fixture, String repository_path, uint32_t object_id_size,
+                                 uint32_t expected_version) {
     String index_path = repository_index_path(fixture, repository_path);
     struct stat status_before;
     CHECK(stat(git_fixture_c_path(&fixture->git, index_path, &fixture->arena), &status_before) == 0);
@@ -291,12 +299,15 @@ static uint32_t check_repository(IndexFixture *fixture, String repository_path, 
     CHECK(file.size >= 12);
     if (file.size >= 12) CHECK(index.version == bytes_read_uint32(file.data + 4));
     if (expected_version != 0) CHECK(index.version == expected_version);
-    int64_t modified_nanoseconds = (int64_t)status_before.st_mtimespec.tv_sec * 1000000000 + status_before.st_mtimespec.tv_nsec;
+    int64_t modified_nanoseconds =
+        (int64_t)status_before.st_mtimespec.tv_sec * 1000000000 + status_before.st_mtimespec.tv_nsec;
     CHECK(index.file_modified_nanoseconds == modified_nanoseconds);
-    CHECK(index.file_fingerprint == git_index_file_fingerprint((uint64_t)status_before.st_dev, (uint64_t)status_before.st_ino,
+    CHECK(index.file_fingerprint == git_index_file_fingerprint((uint64_t)status_before.st_dev,
+                                                               (uint64_t)status_before.st_ino,
                                                                (uint64_t)status_before.st_size, modified_nanoseconds));
     CHECK(index.file_fingerprint != 0);
-    CHECK(index.arena.used_size == index.arena.reserved_size || index.arena.reserved_size - index.arena.used_size < (1 << 14));
+    CHECK(index.arena.used_size == index.arena.reserved_size ||
+          index.arena.reserved_size - index.arena.used_size < (1 << 14));
 
     ExpectedEntry *expected = nullptr;
     uint32_t expected_count = 0;
@@ -367,14 +378,18 @@ static void test_missing_file(IndexFixture *fixture) {
 // Adds files with real stat() values, so that every field of an entry differs from zero.
 static void repository_add_some_files(IndexFixture *fixture, String repository_path) {
     repository_write_file(fixture, repository_path, string_literal("README"), string_literal("read me\n"));
-    repository_write_file(fixture, repository_path, string_literal("source/main.c"), string_literal("int main() { return 0; }\n"));
+    repository_write_file(fixture, repository_path, string_literal("source/main.c"),
+                          string_literal("int main() { return 0; }\n"));
     repository_write_file(fixture, repository_path, string_literal("source/main.h"), string_literal(""));
-    repository_write_file(fixture, repository_path, string_literal("source/deep/er/file with space.txt"), string_literal("x"));
+    repository_write_file(fixture, repository_path, string_literal("source/deep/er/file with space.txt"),
+                          string_literal("x"));
     repository_write_file(fixture, repository_path, string_literal("script.sh"), string_literal("#!/bin/sh\n"));
     CHECK(chmod(git_fixture_c_path(&fixture->git, path_join(repository_path, string_literal("script.sh"), &fixture->arena),
-                                   &fixture->arena), 0755) == 0);
-    CHECK(symlink("README", git_fixture_c_path(&fixture->git, path_join(repository_path, string_literal("link"), &fixture->arena),
-                                               &fixture->arena)) == 0);
+                                   &fixture->arena),
+                0755) == 0);
+    CHECK(symlink("README",
+                  git_fixture_c_path(&fixture->git, path_join(repository_path, string_literal("link"), &fixture->arena),
+                                     &fixture->arena)) == 0);
     git_run(fixture, repository_path, string_literal("add ."));
 }
 
@@ -406,7 +421,8 @@ static void test_versions(IndexFixture *fixture, String init_options, uint32_t o
         String index_path = repository_index_path(fixture, repository_path);
         const char *c_path = git_fixture_c_path(&fixture->git, index_path, &fixture->arena);
         struct stat status;
-        if (utimes(c_path, file_times) != 0 || stat(c_path, &status) != 0 || status.st_mtimespec.tv_sec != times[time_index]) continue;
+        if (utimes(c_path, file_times) != 0 || stat(c_path, &status) != 0 || status.st_mtimespec.tv_sec != times[time_index])
+            continue;
         int64_t expected_nanoseconds = times[time_index] * 1000000000 + status.st_mtimespec.tv_nsec;
         if (time_index > 0) expected_nanoseconds = time_index == 1 ? INT64_MAX : INT64_MIN;
         GitIndex index = {};
@@ -419,8 +435,8 @@ static void test_versions(IndexFixture *fixture, String init_options, uint32_t o
     CHECK(far_time_count >= 1);
 
     // The other object id size reads another layout, which the checksum does not survive.
-    check_read_fails(repository_index_path(fixture, repository_path), object_id_size == GIT_SHA1_SIZE ? GIT_SHA256_SIZE : GIT_SHA1_SIZE,
-                     GitResult::Corrupt);
+    check_read_fails(repository_index_path(fixture, repository_path),
+                     object_id_size == GIT_SHA1_SIZE ? GIT_SHA256_SIZE : GIT_SHA1_SIZE, GitResult::Corrupt);
 }
 
 // The id, as hexadecimal digits, of a blob with `content` that the repository holds afterwards.
@@ -431,7 +447,8 @@ static String repository_write_blob(IndexFixture *fixture, String repository_pat
     string_builder_append(&arguments, string_literal("hash-object -w "));
     shell_append_quoted(&arguments, content_path);
     String output = {};
-    CHECK(git_fixture_run(&fixture->git, repository_path, string_builder_string(&arguments), &fixture->arena, 256, &output) == 0);
+    CHECK(git_fixture_run(&fixture->git, repository_path, string_builder_string(&arguments), &fixture->arena, 256,
+                          &output) == 0);
     return string_trim(output);
 }
 
@@ -466,7 +483,8 @@ static void test_flags(IndexFixture *fixture, String init_options, uint32_t obje
     index_info_append(&input, "100644", first_id, 2, string_literal("conflict/added by both"));
     index_info_append(&input, "100644", second_id, 3, string_literal("conflict/added by both"));
     index_info_append(&input, "160000", first_id, 0, string_literal("submodule"));
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     CHECK(check_repository(fixture, repository_path, object_id_size, 2) == 16);
     repository_set_index_version(fixture, repository_path, 4);
     CHECK(check_repository(fixture, repository_path, object_id_size, 4) == 16);
@@ -477,7 +495,8 @@ static void test_flags(IndexFixture *fixture, String init_options, uint32_t obje
 
     // Extended flags need version 3 at least, whatever version was asked for.
     repository_write_file(fixture, repository_path, string_literal("intended"), string_literal("not staged yet\n"));
-    repository_write_file(fixture, repository_path, string_literal("source/intended too"), string_literal("not staged yet\n"));
+    repository_write_file(fixture, repository_path, string_literal("source/intended too"),
+                          string_literal("not staged yet\n"));
     git_run(fixture, repository_path, string_literal("add -N intended 'source/intended too'"));
     CHECK(check_repository(fixture, repository_path, object_id_size, 3) == 18);
     git_run(fixture, repository_path, string_literal("update-index --skip-worktree source/main.c script.sh README"));
@@ -534,7 +553,8 @@ static void test_long_paths(IndexFixture *fixture, String init_options, uint32_t
         }
     }
     CHECK(!input.is_truncated);
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     // The path of 4094 bytes with many components is a directory of the longer ones, which replace it.
     uint32_t expected_count = (uint32_t)path_count * 3 - 1;
     CHECK(check_repository(fixture, repository_path, object_id_size, 2) == expected_count);
@@ -548,11 +568,51 @@ static void test_unusual_paths(IndexFixture *fixture, String init_options, uint3
     String repository_path = repository_create(fixture, init_options);
     String blob_id = repository_write_blob(fixture, repository_path, string_literal("content\n"));
     const char *const paths[] = {
-        "line\nfeed", "tab\tcharacter", "carriage\rreturn", "\"quoted\"", "back\\slash", "'single'", " leading space",
-        "trailing space ", "-dash", "*?[star]", "\x01\x02\x03", "\x7f", "\x80", "\xff", "\xff\xfe\xfd", "\xc3\xa4 precomposed",
-        "a\xcc\x88 decomposed", "\xf0\x9f\x98\x80", "\xc3\x28 invalid", "\xed\xa0\x80 surrogate", "dir/\xff/\x01", "dir/\x80",
-        "dir.txt", "dir-", "dir0", "a", "a.b", "a0", "A", "~", "...", "..a", "a..", ".a/.b", "$(echo)", "`x`", "#", "!",
-        "\xe2\x80\x8b", "COM1", "aux", "x:y", "x|y", "{}", "a b/c d/e f",
+        "line\nfeed",
+        "tab\tcharacter",
+        "carriage\rreturn",
+        "\"quoted\"",
+        "back\\slash",
+        "'single'",
+        " leading space",
+        "trailing space ",
+        "-dash",
+        "*?[star]",
+        "\x01\x02\x03",
+        "\x7f",
+        "\x80",
+        "\xff",
+        "\xff\xfe\xfd",
+        "\xc3\xa4 precomposed",
+        "a\xcc\x88 decomposed",
+        "\xf0\x9f\x98\x80",
+        "\xc3\x28 invalid",
+        "\xed\xa0\x80 surrogate",
+        "dir/\xff/\x01",
+        "dir/\x80",
+        "dir.txt",
+        "dir-",
+        "dir0",
+        "a",
+        "a.b",
+        "a0",
+        "A",
+        "~",
+        "...",
+        "..a",
+        "a..",
+        ".a/.b",
+        "$(echo)",
+        "`x`",
+        "#",
+        "!",
+        "\xe2\x80\x8b",
+        "COM1",
+        "aux",
+        "x:y",
+        "x|y",
+        "{}",
+        "a b/c d/e f",
     };
     StringBuilder input = string_builder_create(1 << 16, &fixture->arena);
     uint32_t path_count = sizeof(paths) / sizeof(paths[0]);
@@ -570,7 +630,8 @@ static void test_unusual_paths(IndexFixture *fixture, String init_options, uint3
         if (byte != '.') index_info_append(&input, "100644", blob_id, 0, String{single, 3});
     }
     index_info_append(&input, "100644", blob_id, 0, String{every_byte, every_byte_size});
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     uint32_t expected_count = path_count + 253 + 1;
     CHECK(check_repository(fixture, repository_path, object_id_size, 2) == expected_count);
     repository_set_index_version(fixture, repository_path, 4);
@@ -601,7 +662,8 @@ static void test_extensions(IndexFixture *fixture, String init_options, uint32_t
     index_info_append(&input, "100644", first_id, 1, string_literal("conflict"));
     index_info_append(&input, "100644", second_id, 2, string_literal("conflict"));
     index_info_append(&input, "100644", first_id, 3, string_literal("conflict"));
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     repository_write_file(fixture, repository_path, string_literal("conflict"), string_literal("resolved\n"));
     git_run(fixture, repository_path, string_literal("add conflict"));
     CHECK(index_file_has_extension(repository_read_index_file(fixture, repository_path), "REUC"));
@@ -697,7 +759,8 @@ static void test_skipped_checksum(IndexFixture *fixture, String init_options, ui
     String file = repository_read_index_file(fixture, repository_path);
     if (file.size < object_id_size) return;
     bool is_checksum_zero = true;
-    for (uint64_t offset = file.size - object_id_size; offset < file.size; offset += 1) is_checksum_zero &= file.data[offset] == 0;
+    for (uint64_t offset = file.size - object_id_size; offset < file.size; offset += 1)
+        is_checksum_zero &= file.data[offset] == 0;
     if (!is_checksum_zero) {
         printf("note: this git does not know index.skipHash\n");
         uint8_t *changed = arena_allocate(&fixture->arena, file.size, 1);
@@ -758,14 +821,16 @@ struct IndexFileOptions {
     ChecksumKind checksum_kind;
     bool has_stated_entry_count;
     uint32_t stated_entry_count;   // written in place of the real count when has_stated_entry_count
-    String path_before;            // version 4: the path the first entry is compressed against, when the entries continue a file
+    String path_before; // version 4: the path the first entry is compressed against, when the entries continue a file
 };
 
 // Writes an index file with `entries` in the order given, valid or not, the way the format
 // documentation of git describes it (Documentation/gitformat-index.txt).
-static String index_file_build(Arena *arena, const ExpectedEntry *entries, uint32_t entry_count, const IndexFileOptions *options) {
+static String index_file_build(Arena *arena, const ExpectedEntry *entries, uint32_t entry_count,
+                               const IndexFileOptions *options) {
     uint64_t capacity = 12 + options->extensions.size + GIT_SHA256_SIZE;
-    for (uint32_t entry_index = 0; entry_index < entry_count; entry_index += 1) capacity += 96 + entries[entry_index].path.size;
+    for (uint32_t entry_index = 0; entry_index < entry_count; entry_index += 1)
+        capacity += 96 + entries[entry_index].path.size;
     StringBuilder file = string_builder_create(capacity, arena);
     string_builder_append(&file, string_literal("DIRC"));
     bytes_append_uint32(&file, options->version);
@@ -830,7 +895,8 @@ static String index_file_build(Arena *arena, const ExpectedEntry *entries, uint3
     }
     string_builder_append(&file, options->extensions);
     uint8_t checksum[GIT_SHA256_SIZE] = {};
-    if (options->checksum_kind != ChecksumKind::Zero) index_file_checksum(file.data, file.size, options->object_id_size, checksum);
+    if (options->checksum_kind != ChecksumKind::Zero)
+        index_file_checksum(file.data, file.size, options->object_id_size, checksum);
     if (options->checksum_kind == ChecksumKind::Wrong) checksum[options->object_id_size - 1] ^= 0x10;
     string_builder_append(&file, String{checksum, options->object_id_size});
     ASSERT(!file.is_truncated);
@@ -847,11 +913,20 @@ static bool random_chance(uint64_t *random_state, uint32_t percent) {
 
 // Random values for everything but the path and the stage. Every bit of a field is used.
 static void expected_entry_randomize(ExpectedEntry *entry, uint64_t *random_state) {
-    const uint32_t modes[] = {GIT_MODE_FILE, GIT_MODE_FILE, GIT_MODE_EXECUTABLE, GIT_MODE_SYMBOLIC_LINK, GIT_MODE_SUBMODULE, 0100664, 0};
-    for (uint32_t byte_index = 0; byte_index < GIT_SHA256_SIZE; byte_index += 1) entry->id[byte_index] = (uint8_t)random_next(random_state);
+    const uint32_t modes[] = {
+        GIT_MODE_FILE, GIT_MODE_FILE, GIT_MODE_EXECUTABLE, GIT_MODE_SYMBOLIC_LINK, GIT_MODE_SUBMODULE, 0100664, 0};
+    for (uint32_t byte_index = 0; byte_index < GIT_SHA256_SIZE; byte_index += 1)
+        entry->id[byte_index] = (uint8_t)random_next(random_state);
     entry->mode = modes[random_below(random_state, sizeof(modes) / sizeof(modes[0]))];
-    uint32_t *fields[] = {&entry->size, &entry->modified_seconds, &entry->modified_nanoseconds, &entry->changed_seconds,
-                          &entry->changed_nanoseconds, &entry->device, &entry->inode, &entry->user_id, &entry->group_id};
+    uint32_t *fields[] = {&entry->size,
+                          &entry->modified_seconds,
+                          &entry->modified_nanoseconds,
+                          &entry->changed_seconds,
+                          &entry->changed_nanoseconds,
+                          &entry->device,
+                          &entry->inode,
+                          &entry->user_id,
+                          &entry->group_id};
     for (uint32_t field_index = 0; field_index < sizeof(fields) / sizeof(fields[0]); field_index += 1) {
         uint32_t kind = random_below(random_state, 4);
         uint32_t value = (uint32_t)random_next(random_state);
@@ -871,7 +946,8 @@ static void expected_entries_generate(uint64_t *random_state, uint32_t path_coun
     uint32_t *order = arena_allocate_array<uint32_t>(arena, path_count);
     for (uint32_t path_index = 0; path_index < path_count; path_index += 1) {
         uint32_t size_kind = random_below(random_state, 40);
-        uint64_t path_size = size_kind == 0 ? 4090 + random_below(random_state, 12) : 1 + random_below(random_state, size_kind < 4 ? 300 : 12);
+        uint64_t path_size = size_kind == 0 ? 4090 + random_below(random_state, 12)
+                                            : 1 + random_below(random_state, size_kind < 4 ? 300 : 12);
         uint8_t *path = arena_allocate(arena, path_size + 1, 1);
         for (uint64_t offset = 0; offset < path_size; offset += 1) {
             uint8_t byte = alphabet[random_below(random_state, sizeof(alphabet))];
@@ -908,7 +984,7 @@ static void expected_entries_generate(uint64_t *random_state, uint32_t path_coun
 // It says whether a file is a valid index by the rules of git_index.h and what its entries are; which
 // of several faults of a file it reports is its own choice.
 struct ModelReader {
-    String content;   // the file without its checksum
+    String content; // the file without its checksum
     uint64_t offset;
     bool has_failed;
 };
@@ -948,7 +1024,8 @@ static bool model_path_is_valid(String path, bool is_directory) {
     return true;
 }
 
-static GitResult model_index_parse(String file, uint32_t object_id_size, Arena *arena, ExpectedEntry **entries, uint32_t *entry_count) {
+static GitResult model_index_parse(String file, uint32_t object_id_size, Arena *arena, ExpectedEntry **entries,
+                                   uint32_t *entry_count) {
     *entries = nullptr;
     *entry_count = 0;
     if (file.size < 12 + object_id_size) return GitResult::Corrupt;
@@ -982,7 +1059,8 @@ static GitResult model_index_parse(String file, uint32_t object_id_size, Arena *
         entry->user_id = model_read_number(&reader, 4);
         entry->group_id = model_read_number(&reader, 4);
         entry->size = model_read_number(&reader, 4);
-        for (uint32_t byte_index = 0; byte_index < object_id_size; byte_index += 1) entry->id[byte_index] = (uint8_t)model_read_byte(&reader);
+        for (uint32_t byte_index = 0; byte_index < object_id_size; byte_index += 1)
+            entry->id[byte_index] = (uint8_t)model_read_byte(&reader);
         uint32_t flags = model_read_number(&reader, 2);
         entry->is_assumed_unchanged = (flags & 0x8000) != 0;
         entry->stage = (uint8_t)((flags >> 12) & 3);
@@ -1008,13 +1086,15 @@ static GitResult model_index_parse(String file, uint32_t object_id_size, Arena *
             kept_size = previous_path.size - removed_size;
         }
         uint64_t stored_size = 0;
-        while (reader.offset + stored_size < reader.content.size && reader.content.data[reader.offset + stored_size] != 0) stored_size += 1;
+        while (reader.offset + stored_size < reader.content.size && reader.content.data[reader.offset + stored_size] != 0)
+            stored_size += 1;
         needed_size += kept_size + stored_size + 1;
         if (needed_size > GIT_INDEX_ARENA_SIZE) return GitResult::TooLarge;
         uint8_t *path = arena_allocate(arena, kept_size + stored_size + 1, 1);
         if (path == nullptr) return GitResult::TooLarge;
         if (kept_size > 0) memcpy(path, items[entry_index - 1].path.data, kept_size);
-        for (uint64_t offset = 0; offset < stored_size; offset += 1) path[kept_size + offset] = (uint8_t)model_read_byte(&reader);
+        for (uint64_t offset = 0; offset < stored_size; offset += 1)
+            path[kept_size + offset] = (uint8_t)model_read_byte(&reader);
         if (model_read_byte(&reader) != 0) return GitResult::Corrupt;
         entry->path = {path, kept_size + stored_size};
         while (version != 4 && (reader.offset - entry_offset) % 8 != 0 && !reader.has_failed) model_read_byte(&reader);
@@ -1037,7 +1117,8 @@ static GitResult model_index_parse(String file, uint32_t object_id_size, Arena *
         uint32_t first_letter = name >> 24;
         if (name == 0x6c696e6b) {
             if (size < object_id_size) return GitResult::Corrupt;
-            if (memcmp(reader.content.data + reader.offset, zero_bytes, object_id_size) != 0) return GitResult::UnsupportedFormat;
+            if (memcmp(reader.content.data + reader.offset, zero_bytes, object_id_size) != 0)
+                return GitResult::UnsupportedFormat;
         } else if (name == 0x73646972) {
             is_sparse = true;
         } else if (first_letter < 'A' || first_letter > 'Z') {
@@ -1088,8 +1169,8 @@ static void test_built_files_against_git(IndexFixture *fixture, String init_opti
         uint64_t random_state = 0x1d0c + round * 977 + object_id_size;
         ExpectedEntry *entries = nullptr;
         uint32_t entry_count = 0;
-        expected_entries_generate(&random_state, round == 0 ? 1 : 20 + random_below(&random_state, 400), &fixture->arena, &entries,
-                                  &entry_count);
+        expected_entries_generate(&random_state, round == 0 ? 1 : 20 + random_below(&random_state, 400), &fixture->arena,
+                                  &entries, &entry_count);
         StringBuilder extensions = string_builder_create(256, &fixture->arena);
         if (round % 3 == 1) extension_append(&extensions, "ZZZZ", string_literal("an extension nobody knows"));
         if (round % 3 == 2) extension_append(&extensions, "QQQQ", String{});
@@ -1154,9 +1235,10 @@ static const EntryOrderCase ENTRY_ORDER_CASES[] = {
     {{"a", "b", "a"}, {1, 0, 2}, 3, false},
 };
 
-static const char *const VALID_PATHS[] = {"a", "a/b", "...", ".a", "a.", "..a", "a..", "a/.b/..c", ".../....", " ", "a b", "\xff", "-"};
-static const char *const INVALID_PATHS[] = {"", "/", "/a", "a//b", "a/", "//", ".", "..", "./a", "../a", "a/.", "a/..", "a/./b",
-                                            "a/../b", "a/b/", "a/b//", "/..", "../.."};
+static const char *const VALID_PATHS[] = {"a",        "a/b",      "...", ".a",  "a.",   "..a", "a..",
+                                          "a/.b/..c", ".../....", " ",   "a b", "\xff", "-"};
+static const char *const INVALID_PATHS[] = {"",     "/",   "/a",   "a//b",  "a/",     "//",   ".",     "..",  "./a",
+                                            "../a", "a/.", "a/..", "a/./b", "a/../b", "a/b/", "a/b//", "/..", "../.."};
 
 // The result for a file built from `entries`, which is also checked against the model.
 static GitResult built_file_result(IndexFixture *fixture, const ExpectedEntry *entries, uint32_t entry_count,
@@ -1176,14 +1258,17 @@ static void test_entry_rules(IndexFixture *fixture, uint32_t object_id_size) {
         IndexFileOptions options = {};
         options.version = version;
         options.object_id_size = object_id_size;
-        for (uint32_t case_index = 0; case_index < sizeof(ENTRY_ORDER_CASES) / sizeof(ENTRY_ORDER_CASES[0]); case_index += 1) {
+        for (uint32_t case_index = 0; case_index < sizeof(ENTRY_ORDER_CASES) / sizeof(ENTRY_ORDER_CASES[0]);
+             case_index += 1) {
             const EntryOrderCase *order_case = &ENTRY_ORDER_CASES[case_index];
             ExpectedEntry entries[3];
             for (uint32_t entry_index = 0; entry_index < order_case->entry_count; entry_index += 1) {
-                entries[entry_index] = expected_entry_create(order_case->paths[entry_index], order_case->stages[entry_index], GIT_MODE_FILE);
+                entries[entry_index] =
+                    expected_entry_create(order_case->paths[entry_index], order_case->stages[entry_index], GIT_MODE_FILE);
             }
             GitResult result = built_file_result(fixture, entries, order_case->entry_count, &options);
-            if (result != (order_case->is_valid ? GitResult::Ok : GitResult::Corrupt)) fprintf(stderr, "order case %u\n", case_index);
+            if (result != (order_case->is_valid ? GitResult::Ok : GitResult::Corrupt))
+                fprintf(stderr, "order case %u\n", case_index);
             CHECK(result == (order_case->is_valid ? GitResult::Ok : GitResult::Corrupt));
         }
         for (uint32_t path_index = 0; path_index < sizeof(VALID_PATHS) / sizeof(VALID_PATHS[0]); path_index += 1) {
@@ -1220,7 +1305,8 @@ static void test_entry_rules(IndexFixture *fixture, uint32_t object_id_size) {
                                       string_equals(entries[1].path, string_literal("a/b/"));
             entries[1].mode = GIT_MODE_DIRECTORY;
             options.extensions = string_literal("sdir\0\0\0\0");
-            CHECK(built_file_result(fixture, &entries[1], 1, &options) == (is_valid_directory ? GitResult::Ok : GitResult::Corrupt));
+            CHECK(built_file_result(fixture, &entries[1], 1, &options) ==
+                  (is_valid_directory ? GitResult::Ok : GitResult::Corrupt));
             options.extensions = {};
         }
         // A zero byte inside a path: the path ends there, and the size stored for it says otherwise.
@@ -1234,12 +1320,13 @@ static void test_entry_rules(IndexFixture *fixture, uint32_t object_id_size) {
 
 // Puts the checksum of the bytes before it into the last `object_id_size` bytes of `file`.
 static void index_file_repair_checksum(uint8_t *file, uint64_t size, uint32_t object_id_size) {
-    if (size >= object_id_size) index_file_checksum(file, size - object_id_size, object_id_size, file + size - object_id_size);
+    if (size >= object_id_size)
+        index_file_checksum(file, size - object_id_size, object_id_size, file + size - object_id_size);
 }
 
 // The result for `file` after `patch_size` bytes at `offset` were replaced and the checksum repaired.
-static GitResult patched_file_result(IndexFixture *fixture, String file, uint64_t offset, const uint8_t *patch, uint64_t patch_size,
-                                     uint32_t object_id_size) {
+static GitResult patched_file_result(IndexFixture *fixture, String file, uint64_t offset, const uint8_t *patch,
+                                     uint64_t patch_size, uint32_t object_id_size) {
     uint64_t used_size_before = fixture->arena.used_size;
     ASSERT(offset + patch_size <= file.size - object_id_size);
     uint8_t *patched = arena_allocate(&fixture->arena, file.size, 1);
@@ -1255,7 +1342,8 @@ static GitResult patched_file_result(IndexFixture *fixture, String file, uint64_
 // Faults of the header, of the fields of an entry, of the extensions and of the checksum.
 static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
     arena_rewind(&fixture->arena, 0);
-    ExpectedEntry entries[3] = {expected_entry_create("first", 0, GIT_MODE_FILE), expected_entry_create("second/file", 0, GIT_MODE_FILE),
+    ExpectedEntry entries[3] = {expected_entry_create("first", 0, GIT_MODE_FILE),
+                                expected_entry_create("second/file", 0, GIT_MODE_FILE),
                                 expected_entry_create("third", 0, GIT_MODE_FILE)};
     entries[1].is_intent_to_add = true;
     uint64_t flags_offset = 12 + 40 + object_id_size;
@@ -1269,10 +1357,11 @@ static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
         const uint8_t wrong_signature[4] = {'D', 'I', 'R', 'X'};
         CHECK(patched_file_result(fixture, file, 0, wrong_signature, 4, object_id_size) == GitResult::Corrupt);
         const uint32_t other_versions[] = {0, 1, 5, 6, 0x02000000, 0x00000200, UINT32_MAX};
-        for (uint32_t version_index = 0; version_index < sizeof(other_versions) / sizeof(other_versions[0]); version_index += 1) {
+        for (uint32_t version_index = 0; version_index < sizeof(other_versions) / sizeof(other_versions[0]);
+             version_index += 1) {
             uint32_t other_version = other_versions[version_index];
-            uint8_t bytes[4] = {(uint8_t)(other_version >> 24), (uint8_t)(other_version >> 16), (uint8_t)(other_version >> 8),
-                                (uint8_t)other_version};
+            uint8_t bytes[4] = {(uint8_t)(other_version >> 24), (uint8_t)(other_version >> 16),
+                                (uint8_t)(other_version >> 8), (uint8_t)other_version};
             CHECK(patched_file_result(fixture, file, 4, bytes, 4, object_id_size) == GitResult::UnsupportedFormat);
         }
         // More entries than there are, up to more than the file could hold; fewer entries leave bytes
@@ -1280,7 +1369,8 @@ static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
         const uint32_t other_counts[] = {4, 5, 1000, 1u << 22, (1u << 22) + 1, 1u << 31, UINT32_MAX};
         for (uint32_t count_index = 0; count_index < sizeof(other_counts) / sizeof(other_counts[0]); count_index += 1) {
             uint32_t other_count = other_counts[count_index];
-            uint8_t bytes[4] = {(uint8_t)(other_count >> 24), (uint8_t)(other_count >> 16), (uint8_t)(other_count >> 8), (uint8_t)other_count};
+            uint8_t bytes[4] = {(uint8_t)(other_count >> 24), (uint8_t)(other_count >> 16), (uint8_t)(other_count >> 8),
+                                (uint8_t)other_count};
             CHECK(patched_file_result(fixture, file, 8, bytes, 4, object_id_size) == GitResult::Corrupt);
         }
         const uint8_t fewer_entries[4] = {0, 0, 0, 2};
@@ -1289,16 +1379,18 @@ static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
         // The size stored for the path of the first entry: "first" has 5 bytes.
         const uint8_t stored_sizes[][2] = {{0, 4}, {0, 6}, {0, 0}, {0x0f, 0xff}, {0x0f, 0xfe}};
         for (uint32_t size_index = 0; size_index < 5; size_index += 1) {
-            CHECK(patched_file_result(fixture, file, flags_offset, stored_sizes[size_index], 2, object_id_size) == GitResult::Corrupt);
+            CHECK(patched_file_result(fixture, file, flags_offset, stored_sizes[size_index], 2, object_id_size) ==
+                  GitResult::Corrupt);
         }
         // Extended flags that no version defines, in the entry that has extended flags.
-        uint64_t second_entry_offset = version == 4 ? 12 + 62 + (object_id_size - 20) + 1 + 6 : 12 + (62 + (object_id_size - 20) + 5 + 8) / 8 * 8;
+        uint64_t second_entry_offset =
+            version == 4 ? 12 + 62 + (object_id_size - 20) + 1 + 6 : 12 + (62 + (object_id_size - 20) + 5 + 8) / 8 * 8;
         uint64_t extended_flags_offset = second_entry_offset + 40 + object_id_size + 2;
         CHECK(file.data[extended_flags_offset] == 0x20 && file.data[extended_flags_offset - 2] == 0x40);
         const uint8_t extended_flags[][2] = {{0x80, 0}, {0x10, 0}, {0x20, 1}, {0x60, 0x80}, {0xff, 0xff}};
         for (uint32_t flags_index = 0; flags_index < 5; flags_index += 1) {
-            CHECK(patched_file_result(fixture, file, extended_flags_offset, extended_flags[flags_index], 2, object_id_size) ==
-                  GitResult::Corrupt);
+            CHECK(patched_file_result(fixture, file, extended_flags_offset, extended_flags[flags_index], 2,
+                                      object_id_size) == GitResult::Corrupt);
         }
         const uint8_t both_flags[2] = {0x60, 0};
         CHECK(patched_file_result(fixture, file, extended_flags_offset, both_flags, 2, object_id_size) == GitResult::Ok);
@@ -1318,7 +1410,8 @@ static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
             uint8_t endless[40];
             memset(endless, 0xff, sizeof(endless));
             for (uint64_t size = 1; size <= sizeof(endless); size += 1) {
-                CHECK(patched_file_result(fixture, file, first_removed_offset, endless, size, object_id_size) == GitResult::Corrupt);
+                CHECK(patched_file_result(fixture, file, first_removed_offset, endless, size, object_id_size) ==
+                      GitResult::Corrupt);
             }
         }
 
@@ -1366,7 +1459,8 @@ static void test_file_faults(IndexFixture *fixture, uint32_t object_id_size) {
                 if (position > 1) extension_append(&extensions, "UNTR", string_literal("behind"));
                 options.extensions = string_builder_string(&extensions);
                 GitResult result = built_file_result(fixture, entries, 3, &options);
-                if (result != extension_case->result) fprintf(stderr, "extension case %u at %u: %u\n", case_index, position, (uint32_t)result);
+                if (result != extension_case->result)
+                    fprintf(stderr, "extension case %u at %u: %u\n", case_index, position, (uint32_t)result);
                 CHECK(result == extension_case->result);
             }
         }
@@ -1412,7 +1506,8 @@ static String expanding_index_file_build(Arena *arena, uint32_t entry_count, uin
     bytes_append_uint32(&file, 4);
     bytes_append_uint32(&file, entry_count);
     for (uint32_t entry_index = 0; entry_index < entry_count; entry_index += 1) {
-        for (uint32_t field_index = 0; field_index < 10; field_index += 1) bytes_append_uint32(&file, field_index == 6 ? GIT_MODE_FILE : 0);
+        for (uint32_t field_index = 0; field_index < 10; field_index += 1)
+            bytes_append_uint32(&file, field_index == 6 ? GIT_MODE_FILE : 0);
         for (uint32_t byte_index = 0; byte_index < object_id_size; byte_index += 1) string_builder_append_byte(&file, 0x11);
         uint64_t path_size = (uint64_t)(entry_index + 1) * added_size;
         uint32_t flags = (uint32_t)minimum<uint64_t>(path_size, 0xfff);
@@ -1546,9 +1641,11 @@ static void test_reads_with_faults(IndexFixture *fixture, uint32_t object_id_siz
             test_read_faults.cut_path = fault_case->is_file_cut ? c_path : nullptr;
             test_read_faults.cut_size = fault_case->cut_size;
             GitResult result = git_index_read(&index, path, object_id_size);
-            bool is_fault_reached = test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
+            bool is_fault_reached =
+                test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
             test_read_faults = {};
-            if (result != fault_case->result) fprintf(stderr, "read fault case %u: result %u\n", case_index, (uint32_t)result);
+            if (result != fault_case->result)
+                fprintf(stderr, "read fault case %u: result %u\n", case_index, (uint32_t)result);
             CHECK(result == fault_case->result && is_fault_reached);
             if (result == GitResult::Ok) {
                 check_entries(&index, entries, entry_count, object_id_size);
@@ -1575,8 +1672,11 @@ constexpr uint64_t DAMAGE_FILE_CAPACITY = 1 << 16;
 // gets damaged, or the way somebody would damage it on purpose, and returns the new size. Most ways
 // put a valid checksum behind the result, so that the parser behind the checksum is reached.
 static uint64_t index_file_damage(String file, uint32_t object_id_size, uint64_t *random_state, uint8_t *damaged) {
-    const uint32_t interesting_numbers[] = {0, 1, 2, 3, 4, 5, 7, 8, 0x7f, 0x80, 0xff, 0x100, 0xffe, 0xfff, 0x1000, 0x4000, 0x8000,
-                                            0xffff, 0x10000, 040000, 0100644, 0x7fffffff, 0x80000000, UINT32_MAX, UINT32_MAX - 1};
+    const uint32_t interesting_numbers[] = {0,       1,          2,          3,          4,
+                                            5,       7,          8,          0x7f,       0x80,
+                                            0xff,    0x100,      0xffe,      0xfff,      0x1000,
+                                            0x4000,  0x8000,     0xffff,     0x10000,    040000,
+                                            0100644, 0x7fffffff, 0x80000000, UINT32_MAX, UINT32_MAX - 1};
     const uint8_t interesting_bytes[] = {0, 1, '/', '.', 0x7f, 0x80, 0xff, 'a', 'l', 'T', 0x40, 0x20, 0x0f};
     uint32_t interesting_number_count = sizeof(interesting_numbers) / sizeof(interesting_numbers[0]);
     memcpy(damaged, file.data, file.size);
@@ -1588,9 +1688,7 @@ static uint64_t index_file_damage(String file, uint32_t object_id_size, uint64_t
         uint64_t offset = random_chance(random_state, 50) ? random_next(random_state) % minimum<uint64_t>(content_size, 160)
                                                           : random_next(random_state) % content_size;
         switch (random_below(random_state, 10)) {
-        case 0:
-            content_size = offset;
-            break;
+        case 0: content_size = offset; break;
         case 1:
             content_size = offset;
             is_repaired = random_chance(random_state, 50);
@@ -1599,12 +1697,8 @@ static uint64_t index_file_damage(String file, uint32_t object_id_size, uint64_t
             damaged[offset] ^= (uint8_t)(1u << random_below(random_state, 8));
             is_repaired = false;
             break;
-        case 3:
-            damaged[offset] ^= (uint8_t)(1u << random_below(random_state, 8));
-            break;
-        case 4:
-            damaged[offset] = interesting_bytes[random_below(random_state, sizeof(interesting_bytes))];
-            break;
+        case 3: damaged[offset] ^= (uint8_t)(1u << random_below(random_state, 8)); break;
+        case 4: damaged[offset] = interesting_bytes[random_below(random_state, sizeof(interesting_bytes))]; break;
         case 5: {
             uint32_t number = interesting_numbers[random_below(random_state, interesting_number_count)];
             if (random_chance(random_state, 50)) offset &= ~3ull;
@@ -1630,13 +1724,12 @@ static uint64_t index_file_damage(String file, uint32_t object_id_size, uint64_t
         }
         case 8: {
             uint64_t source_offset = random_next(random_state) % content_size;
-            uint64_t copied_size = minimum<uint64_t>(1 + random_below(random_state, 80), content_size - maximum(offset, source_offset));
+            uint64_t copied_size =
+                minimum<uint64_t>(1 + random_below(random_state, 80), content_size - maximum(offset, source_offset));
             memmove(damaged + offset, damaged + source_offset, copied_size);
             break;
         }
-        default:
-            damaged[offset] = (uint8_t)random_next(random_state);
-            break;
+        default: damaged[offset] = (uint8_t)random_next(random_state); break;
         }
     }
     if (is_repaired) {
@@ -1650,7 +1743,8 @@ static uint64_t index_file_damage(String file, uint32_t object_id_size, uint64_t
 
 // The index files that get damaged: written by git and by the test, of every version, with
 // extensions, flags, stages, a sparse directory entry and a path longer than 4095 bytes.
-static uint32_t damage_bases_create(IndexFixture *fixture, String init_options, uint32_t object_id_size, Arena *arena, String *bases) {
+static uint32_t damage_bases_create(IndexFixture *fixture, String init_options, uint32_t object_id_size, Arena *arena,
+                                    String *bases) {
     uint32_t base_count = 0;
     String repository_path = repository_create(fixture, init_options);
     repository_add_some_files(fixture, repository_path);
@@ -1662,7 +1756,8 @@ static uint32_t damage_bases_create(IndexFixture *fixture, String init_options, 
     uint8_t long_path[4100];
     memset(long_path, 'z', sizeof(long_path));
     index_info_append(&input, "100644", blob_id, 0, String{long_path, sizeof(long_path)});
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     for (uint32_t version = 2; version <= 4; version += 2) {
         repository_set_index_version(fixture, repository_path, version);
         bases[base_count] = string_copy(repository_read_index_file(fixture, repository_path), arena);
@@ -1693,8 +1788,9 @@ static uint32_t damage_bases_create(IndexFixture *fixture, String init_options, 
         bases[base_count] = string_copy(index_file_build(&fixture->arena, entries, entry_count, &options), arena);
         base_count += 1;
         // Few entries with short paths, one of them a sparse directory: here a damaged byte hits a field more often.
-        ExpectedEntry few[4] = {expected_entry_create("a", 1, GIT_MODE_FILE), expected_entry_create("a", 2, GIT_MODE_EXECUTABLE),
-                                expected_entry_create("b/", 0, GIT_MODE_DIRECTORY), expected_entry_create("b0/c", 0, GIT_MODE_FILE)};
+        ExpectedEntry few[4] = {
+            expected_entry_create("a", 1, GIT_MODE_FILE), expected_entry_create("a", 2, GIT_MODE_EXECUTABLE),
+            expected_entry_create("b/", 0, GIT_MODE_DIRECTORY), expected_entry_create("b0/c", 0, GIT_MODE_FILE)};
         few[3].is_intent_to_add = true;
         options.extensions = string_literal("sdir\0\0\0\0");
         bases[base_count] = string_copy(index_file_build(&fixture->arena, few, 4, &options), arena);
@@ -1758,16 +1854,17 @@ static void test_damaged_files(IndexFixture *fixture, String init_options, uint3
             git_index_destroy(&index);
         }
         if (test_failure_count != failure_count_before) {
-            fprintf(stderr, "damaged file: seed 0x%llx round %u base %u result %u\n", (unsigned long long)seed, round, base_index,
-                    (uint32_t)result);
+            fprintf(stderr, "damaged file: seed 0x%llx round %u base %u result %u\n", (unsigned long long)seed, round,
+                    base_index, (uint32_t)result);
         }
     }
-    printf("damaged index files: %u read, %u corrupt, %u unsupported, %u other; git listed %u of the read ones, refused %u, was not asked about %u\n",
-           result_counts[(uint32_t)GitResult::Ok], result_counts[(uint32_t)GitResult::Corrupt],
-           result_counts[(uint32_t)GitResult::UnsupportedFormat],
-           round_count - result_counts[(uint32_t)GitResult::Ok] - result_counts[(uint32_t)GitResult::Corrupt] -
-               result_counts[(uint32_t)GitResult::UnsupportedFormat],
-           git_listed_count, git_refused_count, git_skipped_count);
+    printf(
+        "damaged index files: %u read, %u corrupt, %u unsupported, %u other; git listed %u of the read ones, refused %u, was not asked about %u\n",
+        result_counts[(uint32_t)GitResult::Ok], result_counts[(uint32_t)GitResult::Corrupt],
+        result_counts[(uint32_t)GitResult::UnsupportedFormat],
+        round_count - result_counts[(uint32_t)GitResult::Ok] - result_counts[(uint32_t)GitResult::Corrupt] -
+            result_counts[(uint32_t)GitResult::UnsupportedFormat],
+        git_listed_count, git_refused_count, git_skipped_count);
     CHECK(result_counts[(uint32_t)GitResult::Ok] > round_count / 20);
     CHECK(result_counts[(uint32_t)GitResult::Corrupt] > round_count / 4);
     CHECK(result_counts[(uint32_t)GitResult::UnsupportedFormat] > 0);
@@ -1812,7 +1909,8 @@ static void test_many_entries(IndexFixture *fixture, String init_options, uint32
     // With a number of threads set, git writes the entries in blocks and adds a table of their offsets
     // (IEOT) and the offset of the extensions (EOIE). In version 4 every block starts with a whole path.
     git_run(fixture, repository_path, string_literal("config index.threads 4"));
-    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"), string_builder_string(&input));
+    git_run_with_input(fixture, repository_path, string_literal("update-index -z --index-info"),
+                       string_builder_string(&input));
     arena_rewind(&fixture->arena, 0);
     for (uint32_t version = 2; version <= 4; version += 2) {
         repository_set_index_version(fixture, repository_path, version);

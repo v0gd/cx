@@ -170,7 +170,8 @@ static const char *const EXPECTED_PICTURE =
 constexpr uint32_t BASE_LINE_COUNT = sizeof(BASE_TEXT) / sizeof(BASE_TEXT[0]);
 constexpr uint32_t DOCUMENT_LINE_COUNT = sizeof(DOCUMENT_TEXT) / sizeof(DOCUMENT_TEXT[0]);
 
-static void picture_append_line(StringBuilder *picture, uint8_t sign, String line, const ByteRange *ranges, uint32_t range_count) {
+static void picture_append_line(StringBuilder *picture, uint8_t sign, String line, const ByteRange *ranges,
+                                uint32_t range_count) {
     string_builder_append_byte(picture, sign);
     string_builder_append_byte(picture, ' ');
     uint32_t offset = 0;
@@ -265,7 +266,8 @@ static void test_two_versions_of_a_file() {
         uint32_t hunk_document_line = 0;
         for (uint32_t pair_index = 0; pair_index <= pair_count; pair_index += 1) {
             uint32_t pair_base_line = pair_index < pair_count ? pairs[pair_index].base_line : hunk_base_line_count;
-            uint32_t pair_document_line = pair_index < pair_count ? pairs[pair_index].document_line : hunk_document_line_count;
+            uint32_t pair_document_line =
+                pair_index < pair_count ? pairs[pair_index].document_line : hunk_document_line_count;
             bool is_ascending = pair_base_line >= hunk_base_line && pair_base_line <= hunk_base_line_count &&
                                 pair_document_line >= hunk_document_line && pair_document_line <= hunk_document_line_count;
             CHECK(is_ascending);

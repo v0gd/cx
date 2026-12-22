@@ -39,17 +39,17 @@ constexpr uint8_t BASH_CONTEXT_CASE = 10;                    // "case" to "esac"
 constexpr uint8_t BASH_CONTEXT_LAST = BASH_CONTEXT_CASE;
 
 static constexpr Keyword BASH_KEYWORDS[] = {
-    {"if", TokenKind::Keyword},       {"then", TokenKind::Keyword},     {"else", TokenKind::Keyword},
-    {"elif", TokenKind::Keyword},     {"fi", TokenKind::Keyword},       {"for", TokenKind::Keyword},
-    {"while", TokenKind::Keyword},    {"until", TokenKind::Keyword},    {"do", TokenKind::Keyword},
-    {"done", TokenKind::Keyword},     {"case", TokenKind::Keyword},     {"esac", TokenKind::Keyword},
-    {"select", TokenKind::Keyword},   {"function", TokenKind::Keyword}, {"time", TokenKind::Keyword},
-    {"coproc", TokenKind::Keyword},   {"local", TokenKind::Keyword},    {"export", TokenKind::Keyword},
-    {"declare", TokenKind::Keyword},  {"readonly", TokenKind::Keyword}, {"typeset", TokenKind::Keyword},
-    {"unset", TokenKind::Keyword},    {"return", TokenKind::Keyword},   {"exit", TokenKind::Keyword},
-    {"break", TokenKind::Keyword},    {"continue", TokenKind::Keyword}, {"source", TokenKind::Keyword},
-    {"eval", TokenKind::Keyword},     {"exec", TokenKind::Keyword},     {"shift", TokenKind::Keyword},
-    {"trap", TokenKind::Keyword},     {"set", TokenKind::Keyword},      {"alias", TokenKind::Keyword},
+    {"if", TokenKind::Keyword},      {"then", TokenKind::Keyword},     {"else", TokenKind::Keyword},
+    {"elif", TokenKind::Keyword},    {"fi", TokenKind::Keyword},       {"for", TokenKind::Keyword},
+    {"while", TokenKind::Keyword},   {"until", TokenKind::Keyword},    {"do", TokenKind::Keyword},
+    {"done", TokenKind::Keyword},    {"case", TokenKind::Keyword},     {"esac", TokenKind::Keyword},
+    {"select", TokenKind::Keyword},  {"function", TokenKind::Keyword}, {"time", TokenKind::Keyword},
+    {"coproc", TokenKind::Keyword},  {"local", TokenKind::Keyword},    {"export", TokenKind::Keyword},
+    {"declare", TokenKind::Keyword}, {"readonly", TokenKind::Keyword}, {"typeset", TokenKind::Keyword},
+    {"unset", TokenKind::Keyword},   {"return", TokenKind::Keyword},   {"exit", TokenKind::Keyword},
+    {"break", TokenKind::Keyword},   {"continue", TokenKind::Keyword}, {"source", TokenKind::Keyword},
+    {"eval", TokenKind::Keyword},    {"exec", TokenKind::Keyword},     {"shift", TokenKind::Keyword},
+    {"trap", TokenKind::Keyword},    {"set", TokenKind::Keyword},      {"alias", TokenKind::Keyword},
 };
 
 static constexpr auto BASH_KEYWORD_TABLE = keyword_table_make(BASH_KEYWORDS);
@@ -64,7 +64,8 @@ constexpr CharacterTable bash_byte_table_make() {
     CharacterTable table = {};
     for (uint32_t byte = 0; byte < 256; byte += 1) {
         uint8_t flags = 0;
-        bool is_name = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
+        bool is_name =
+            (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
         if (byte == ' ' || byte == '\t' || byte == '\v' || byte == '\f' || byte == ';' || byte == '&' || byte == '|' ||
             byte == '<' || byte == '>' || byte == '(' || byte == ')') {
             flags |= BASH_BYTE_WORD_END;
@@ -484,10 +485,14 @@ static void bash_apply_keyword(Lexer *lexer, BashLine *line, uint32_t start_offs
         line->expects_in = true;
     } else if (lexer_text_equals(lexer, start_offset, end_offset, "function")) {
         line->expects_function_name = true;
-    } else if (lexer_text_equals(lexer, start_offset, end_offset, "if") || lexer_text_equals(lexer, start_offset, end_offset, "then") ||
-               lexer_text_equals(lexer, start_offset, end_offset, "else") || lexer_text_equals(lexer, start_offset, end_offset, "elif") ||
-               lexer_text_equals(lexer, start_offset, end_offset, "do") || lexer_text_equals(lexer, start_offset, end_offset, "while") ||
-               lexer_text_equals(lexer, start_offset, end_offset, "until") || lexer_text_equals(lexer, start_offset, end_offset, "time")) {
+    } else if (lexer_text_equals(lexer, start_offset, end_offset, "if") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "then") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "else") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "elif") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "do") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "while") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "until") ||
+               lexer_text_equals(lexer, start_offset, end_offset, "time")) {
         line->is_command_start = true;
     }
 }
@@ -498,7 +503,8 @@ static void bash_lex_word(Lexer *lexer, BashLine *line, bool is_word_start, bool
     uint32_t size = lexer->size;
     uint32_t start_offset = lexer->offset;
     uint32_t end_offset = start_offset + 1;
-    while (end_offset < size && !bash_byte_has(data[end_offset], BASH_BYTE_WORD_END | BASH_BYTE_WORD_SPECIAL)) end_offset += 1;
+    while (end_offset < size && !bash_byte_has(data[end_offset], BASH_BYTE_WORD_END | BASH_BYTE_WORD_SPECIAL))
+        end_offset += 1;
     lexer->offset = end_offset;
     line->is_command_start = false;
     line->allows_arithmetic_command = false;
@@ -637,7 +643,8 @@ static void bash_lex_code(Lexer *lexer, BashLine *line) {
         uint8_t context = state_top_context(state);
         bool closes_substitution = context == BASH_CONTEXT_COMMAND_SUBSTITUTION;
         if (closes_substitution) lexer_add_token(lexer, offset, offset + 1, TokenKind::StringEscape);
-        if (closes_substitution || context == BASH_CONTEXT_PARENTHESIS || context == CONTEXT_UNTRACKED) state_pop_context(state);
+        if (closes_substitution || context == BASH_CONTEXT_PARENTHESIS || context == CONTEXT_UNTRACKED)
+            state_pop_context(state);
         lexer->offset = offset + 1;
         line->is_word_start = !closes_substitution;
         line->is_command_start = !closes_substitution;
@@ -647,7 +654,8 @@ static void bash_lex_code(Lexer *lexer, BashLine *line) {
     case '&':
     case '|': {
         uint32_t end_offset = offset + 1;
-        while (end_offset < size && (data[end_offset] == ';' || data[end_offset] == '&' || data[end_offset] == '|')) end_offset += 1;
+        while (end_offset < size && (data[end_offset] == ';' || data[end_offset] == '&' || data[end_offset] == '|'))
+            end_offset += 1;
         lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
         lexer->offset = end_offset;
         line->is_word_start = true;
@@ -665,7 +673,8 @@ static void bash_lex_code(Lexer *lexer, BashLine *line) {
             bash_lex_heredoc_start(lexer, line);
         } else {
             uint32_t end_offset = offset + 1;
-            while (end_offset < size && (data[end_offset] == '<' || data[end_offset] == '>' || data[end_offset] == '&')) end_offset += 1;
+            while (end_offset < size && (data[end_offset] == '<' || data[end_offset] == '>' || data[end_offset] == '&'))
+                end_offset += 1;
             lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
             lexer->offset = end_offset;
         }
@@ -673,7 +682,8 @@ static void bash_lex_code(Lexer *lexer, BashLine *line) {
         break;
     case '>': {
         uint32_t end_offset = offset + 1;
-        while (end_offset < size && (data[end_offset] == '>' || data[end_offset] == '&' || data[end_offset] == '|')) end_offset += 1;
+        while (end_offset < size && (data[end_offset] == '>' || data[end_offset] == '&' || data[end_offset] == '|'))
+            end_offset += 1;
         lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
         lexer->offset = end_offset;
         line->is_word_start = true;
@@ -740,7 +750,8 @@ static void bash_lex_arithmetic(Lexer *lexer, BashLine *line) {
         lexer->offset = lexer_skip_characters(lexer, offset, CHARACTER_IDENTIFIER);
     } else if (character_has(byte, CHARACTER_OPERATOR) || byte == ',') {
         uint32_t end_offset = offset + 1;
-        while (end_offset < lexer->size && (character_has(data[end_offset], CHARACTER_OPERATOR) || data[end_offset] == ',')) end_offset += 1;
+        while (end_offset < lexer->size && (character_has(data[end_offset], CHARACTER_OPERATOR) || data[end_offset] == ','))
+            end_offset += 1;
         lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
         lexer->offset = end_offset;
     } else {
@@ -802,7 +813,8 @@ static void bash_store_line(Lexer *lexer, BashLine *line) {
     }
     if (line->heredoc_count == 2) {
         uint8_t *second = state->contexts + BASH_SECOND_HEREDOC_INDEX;
-        second[0] = (uint8_t)((line->heredocs[1].strips_tabs ? BASH_SECOND_STRIPS_TABS : 0) | (line->heredocs[1].is_raw ? BASH_SECOND_IS_RAW : 0));
+        second[0] = (uint8_t)((line->heredocs[1].strips_tabs ? BASH_SECOND_STRIPS_TABS : 0) |
+                              (line->heredocs[1].is_raw ? BASH_SECOND_IS_RAW : 0));
         second[1] = line->heredocs[1].size;
         memcpy(second + 2, &line->heredocs[1].hash, sizeof(uint32_t));
         mode |= BASH_MODE_HAS_SECOND;
@@ -831,7 +843,8 @@ void bash_lex_line(Lexer *lexer) {
     }
 
     line.is_word_start = true;
-    line.is_command_start = line.quote == BASH_QUOTE_NONE && bash_text_kind(lexer, &line) == BashText::Code && !line.starts_as_argument;
+    line.is_command_start =
+        line.quote == BASH_QUOTE_NONE && bash_text_kind(lexer, &line) == BashText::Code && !line.starts_as_argument;
     if (line.quote != BASH_QUOTE_NONE) bash_lex_quote(lexer, &line, lexer->offset);
     while (lexer->offset < lexer->size) {
         switch (bash_text_kind(lexer, &line)) {

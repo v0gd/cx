@@ -15,10 +15,10 @@ void test_report_failure(const char *expression, const char *file, int32_t line)
 // Prints the totals for `suite_name` and returns the process exit code: 0 when every CHECK held.
 int32_t test_finish(const char *suite_name);
 
-#define CHECK(condition)                                                        \
-    do {                                                                        \
-        test_check_count += 1;                                                  \
-        if (!(condition)) test_report_failure(#condition, __FILE__, __LINE__);  \
+#define CHECK(condition)                                                                                                    \
+    do {                                                                                                                    \
+        test_check_count += 1;                                                                                              \
+        if (!(condition)) test_report_failure(#condition, __FILE__, __LINE__);                                              \
     } while (false)
 
 // A new empty directory below $TMPDIR for the files a test creates: a test directory. The path is

@@ -716,7 +716,8 @@ static double timed_search(const SearchTest *test, const char *label, String pat
     double thread_megabytes_per_second = 0;
     bool is_speed_checked = IS_OPTIMIZED_BUILD && !memory_is_guarded();
     uint32_t attempt_limit = is_speed_checked ? 3 : 1;
-    for (uint32_t attempt = 0; attempt < attempt_limit && thread_megabytes_per_second < 10 * TIMED_SPEED_MINIMUM; attempt += 1) {
+    for (uint32_t attempt = 0; attempt < attempt_limit && thread_megabytes_per_second < 10 * TIMED_SPEED_MINIMUM;
+         attempt += 1) {
         TestTimes start_times = test_times_now();
         actual = is_backward ? document_search_backward(&test->document, pattern, options, 0, UINT64_MAX)
                              : document_search_forward(&test->document, pattern, options, 0, UINT64_MAX);

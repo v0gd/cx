@@ -44,7 +44,7 @@ struct GitIgnorePattern {
     uint32_t directory_path_size;   // size of the path, relative to the work tree, of the directory the pattern file is in
     bool is_negated;
     bool is_directory_only;
-    bool is_anchored;               // contains a "/" other than a trailing one: matched against the path below its directory
+    bool is_anchored; // contains a "/" other than a trailing one: matched against the path below its directory
     bool has_wildcard;
 };
 
@@ -63,7 +63,7 @@ struct GitIgnore {
     // them. arena_used_size_at_depth is INVALID_OFFSET for a directory whose path is not held.
     uint64_t pattern_count_at_depth[GIT_IGNORE_DEPTH_LIMIT];
     uint64_t arena_used_size_at_depth[GIT_IGNORE_DEPTH_LIMIT];
-    uint32_t depth;                                          // directories entered and not left; not bounded by the limit
+    uint32_t depth; // directories entered and not left; not bounded by the limit
     // Path, relative to the work tree, of the deepest directory entered whose path is held;
     // GIT_IGNORE_PATH_SIZE_LIMIT bytes in `arena`.
     uint8_t *directory_path;

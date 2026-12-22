@@ -3655,17 +3655,11 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
     switch (tile_index) {
     case 0:
     case 1:
-    case 2:
-        ui_button(ui, id, button, string_literal("Save all"), {});
-        break;
+    case 2: ui_button(ui, id, button, string_literal("Save all"), {}); break;
     case 3:
     case 4:
-    case 9:
-        ui_button(ui, id, button, string_literal("Save all"), active);
-        break;
-    case 5:
-        ui_button(ui, id, button, string_literal("Save all"), disabled);
-        break;
+    case 9: ui_button(ui, id, button, string_literal("Save all"), active); break;
+    case 5: ui_button(ui, id, button, string_literal("Save all"), disabled); break;
     case 6:
         ui_button(ui, id, {control.x, control.y, showcase_pixels(fixture, 75.0f), metrics.row_height},
                   string_literal("A label too long"), {});
@@ -3708,9 +3702,7 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
     case 13:
     case 14:
     case 15:
-    case 16:
-        showcase_field_draw(fixture, tile_index, control);
-        break;
+    case 16: showcase_field_draw(fixture, tile_index, control); break;
     case 17:
         showcase_list_draw(fixture, tile_index,
                            {control.x, control.y, showcase_pixels(fixture, 240.0f), 5.5f * metrics.row_height}, 40, 0.06);
@@ -3723,9 +3715,7 @@ static void showcase_tile_draw(Fixture *fixture, uint32_t tile_index) {
         showcase_list_draw(fixture, tile_index,
                            {control.x, control.y, showcase_pixels(fixture, 240.0f), 5.5f * metrics.row_height}, 4, 0.0);
         break;
-    default:
-        showcase_popup_draw(fixture, tile_index, control);
-        break;
+    default: showcase_popup_draw(fixture, tile_index, control); break;
     }
 }
 

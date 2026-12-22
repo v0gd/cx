@@ -21,7 +21,8 @@ static constexpr DiffPairingEstimates diff_pairing_estimates_make() {
     DiffPairingEstimates estimates = {};
     uint64_t trigram_count = 0;
     for (uint32_t bit_count = 1; bit_count <= DIFF_PAIRING_SIGNATURE_BIT_COUNT; bit_count += 1) {
-        trigram_count += ((uint64_t)DIFF_PAIRING_SIGNATURE_BIT_COUNT << 32) / (DIFF_PAIRING_SIGNATURE_BIT_COUNT - bit_count + 1);
+        trigram_count +=
+            ((uint64_t)DIFF_PAIRING_SIGNATURE_BIT_COUNT << 32) / (DIFF_PAIRING_SIGNATURE_BIT_COUNT - bit_count + 1);
         estimates.trigram_counts[bit_count] = (uint32_t)(trigram_count >> (32 - DIFF_PAIRING_COUNT_SHIFT));
     }
     return estimates;
@@ -29,7 +30,8 @@ static constexpr DiffPairingEstimates diff_pairing_estimates_make() {
 
 static constexpr DiffPairingEstimates DIFF_PAIRING_ESTIMATES = diff_pairing_estimates_make();
 
-static_assert(DIFF_PAIRING_LINE_LIMIT < (1u << DIFF_PAIRING_WORTH_SHIFT), "pairs of blank lines stay below one unit of worth");
+static_assert(DIFF_PAIRING_LINE_LIMIT < (1u << DIFF_PAIRING_WORTH_SHIFT),
+              "pairs of blank lines stay below one unit of worth");
 static_assert((uint64_t)DIFF_PAIRING_LINE_LIMIT *
                       ((uint64_t)(DIFF_PAIRING_ESTIMATES.trigram_counts[DIFF_PAIRING_LINE_SIZE_LIMIT + 2] + 1)
                        << DIFF_PAIRING_WORTH_SHIFT) <=

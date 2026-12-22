@@ -44,8 +44,8 @@ static bool glyph_images_are_equal(const GlyphAtlas *atlas_a, AtlasGlyph a, cons
 }
 
 // Whether `glyph` of `atlas` is the glyph that a new atlas makes of the cluster.
-static bool glyph_is_right(const GlyphAtlas *atlas, AtlasGlyph glyph, AtlasSetup setup, String text,
-                           uint32_t cell_count, FontStyle style) {
+static bool glyph_is_right(const GlyphAtlas *atlas, AtlasGlyph glyph, AtlasSetup setup, String text, uint32_t cell_count,
+                           FontStyle style) {
     GlyphAtlas fresh = setup_atlas_create(setup);
     AtlasGlyph expected = glyph_atlas_get(&fresh, text, cell_count, style);
     bool is_right = !expected.is_left_out && glyph_images_are_equal(atlas, glyph, &fresh, expected);
@@ -90,8 +90,7 @@ static void test_clusters_with_one_key() {
             continue;
         }
         held_count += 1;
-        CHECK(glyphs[index].width > 0 &&
-              glyph_is_right(&atlas, glyphs[index], setup, texts[index], 2, FontStyle::Regular));
+        CHECK(glyphs[index].width > 0 && glyph_is_right(&atlas, glyphs[index], setup, texts[index], 2, FontStyle::Regular));
         for (uint32_t other = 0; other < index; other += 1) {
             CHECK(glyphs[other].is_left_out || !glyph_images_are_equal(&atlas, glyphs[index], &atlas, glyphs[other]));
         }
@@ -101,8 +100,7 @@ static void test_clusters_with_one_key() {
     for (uint32_t index = 0; index < COLLIDING_TEXT_COUNT; index += 1) {
         CHECK(glyphs[index].is_left_out == (index >= GLYPH_ATLAS_SAME_KEY_LIMIT));
     }
-    CHECK(atlas.glyph_count == held_count && atlas.used_glyph_count == held_count &&
-          atlas.made_glyph_count == held_count);
+    CHECK(atlas.glyph_count == held_count && atlas.used_glyph_count == held_count && atlas.made_glyph_count == held_count);
 
     // The same clusters again, in this frame and the next: the same glyphs, and nothing is made.
     for (uint32_t frame = 0; frame < 2; frame += 1) {
@@ -203,12 +201,10 @@ static bool texture_is_consistent(const AtlasTexture *texture) {
     for (uint32_t height = GLYPH_ATLAS_HEIGHT_MINIMUM; height <= texture->height_limit; height *= 2) {
         has_height = has_height || texture->height == height;
     }
-    return has_height && texture->shelf_x <= texture->width &&
-           texture->shelf_y + texture->shelf_height <= texture->height &&
+    return has_height && texture->shelf_x <= texture->width && texture->shelf_y + texture->shelf_height <= texture->height &&
            texture->changed_start_x <= texture->changed_end_x && texture->changed_end_x <= texture->width &&
            texture->changed_start_y <= texture->changed_end_y && texture->changed_end_y <= texture->height &&
-           (texture->changed_start_x == texture->changed_end_x) ==
-               (texture->changed_start_y == texture->changed_end_y) &&
+           (texture->changed_start_x == texture->changed_end_x) == (texture->changed_start_y == texture->changed_end_y) &&
            (texture->discarded_height == 0 ||
             (texture->discarded_height > texture->height && texture->discarded_height <= texture->height_limit));
 }
@@ -333,10 +329,9 @@ static void test_random_frames_with_renderer() {
             static uint32_t last_used_rounds[UNIVERSE_COUNT];
             if (round == 0) memset(last_used_rounds, 0, sizeof(last_used_rounds));
             for (uint32_t request = 0; request < request_count; request += 1) {
-                uint32_t index =
-                    random_below(&state, emoji_share) == 0
-                        ? UNIVERSE_TEXT_COUNT + (emoji_start + random_below(&state, 12)) % UNIVERSE_EMOJI_COUNT
-                        : (window_start + random_below(&state, window_size)) % UNIVERSE_TEXT_COUNT;
+                uint32_t index = random_below(&state, emoji_share) == 0
+                                     ? UNIVERSE_TEXT_COUNT + (emoji_start + random_below(&state, 12)) % UNIVERSE_EMOJI_COUNT
+                                     : (window_start + random_below(&state, window_size)) % UNIVERSE_TEXT_COUNT;
                 if (!has_right_value[index]) {
                     GlyphAtlas fresh = setup_atlas_create(setup);
                     AtlasGlyph right = universe_get(&fresh, index);
@@ -363,8 +358,7 @@ static void test_random_frames_with_renderer() {
                     held[index] = {glyph, true};
                     held_count += 1;
                     // The image of a new glyph is compared here, the images of all held glyphs every few rounds.
-                    if (!glyph.is_left_out && glyph_image_value(&atlas, glyph) != right_values[index])
-                        mismatch_count += 1;
+                    if (!glyph.is_left_out && glyph_image_value(&atlas, glyph) != right_values[index]) mismatch_count += 1;
                 } else if (memcmp(&held[index].glyph, &glyph, sizeof(AtlasGlyph)) != 0) {
                     mismatch_count += 1;
                 }
@@ -378,8 +372,8 @@ static void test_random_frames_with_renderer() {
                     last_used_rounds[index] = round + 1;
                     used_count += 1;
                 }
-                if (atlas.is_full != is_full || atlas.glyph_count != held_count ||
-                    atlas.used_glyph_count != used_count || atlas.is_frame_incomplete) {
+                if (atlas.is_full != is_full || atlas.glyph_count != held_count || atlas.used_glyph_count != used_count ||
+                    atlas.is_frame_incomplete) {
                     mismatch_count += 1;
                 }
                 if (random_below(&state, copy_interval * 20) == 0) {
@@ -435,10 +429,9 @@ static void test_random_frames_with_renderer() {
         renderer_copy_destroy(&color);
         glyph_atlas_destroy(&atlas);
     }
-    printf(
-        "test_random_frames_with_renderer: %u discards, %u glyphs left out, %u of them letters, the coverage texture "
-        "grew %u times\n",
-        discard_count, left_out_count, coverage_left_out_count, coverage_growth_count);
+    printf("test_random_frames_with_renderer: %u discards, %u glyphs left out, %u of them letters, the coverage texture "
+           "grew %u times\n",
+           discard_count, left_out_count, coverage_left_out_count, coverage_growth_count);
     CHECK(discard_count >= 5 && left_out_count >= 50 && coverage_left_out_count >= 20 && coverage_growth_count >= 20);
 }
 
@@ -509,8 +502,7 @@ static void test_discard_of_small_textures() {
             CHECK(atlas.coverage.changed_start_x == 0 && atlas.coverage.changed_start_y == 0);
             CHECK(atlas.coverage.changed_end_x >= used_width &&
                   atlas.coverage.changed_end_x <= maximum(used_width, was_changed ? changed_end_x : 0u));
-            CHECK(atlas.coverage.changed_end_y >= used_height &&
-                  atlas.coverage.changed_end_y <= GLYPH_ATLAS_HEIGHT_MINIMUM);
+            CHECK(atlas.coverage.changed_end_y >= used_height && atlas.coverage.changed_end_y <= GLYPH_ATLAS_HEIGHT_MINIMUM);
         }
         ContentCluster letter = content_cluster('A', 1, FontStyle::Regular);
         CHECK(content_get(&atlas, &letter).width > 0);
@@ -526,8 +518,8 @@ static void test_discard_of_small_textures() {
 // What a caller does with a screen that does not change: it draws `content` frame after frame while
 // the atlas says that another frame would show more. Returns the frames drawn, `frame_limit` + 1
 // when that was not enough; `glyphs` receives the glyphs of the last frame.
-static uint32_t content_draw_until_done(GlyphAtlas *atlas, const ContentCluster *content, uint32_t count,
-                                        uint64_t budget, uint32_t frame_limit, AtlasGlyph *glyphs) {
+static uint32_t content_draw_until_done(GlyphAtlas *atlas, const ContentCluster *content, uint32_t count, uint64_t budget,
+                                        uint32_t frame_limit, AtlasGlyph *glyphs) {
     for (uint32_t frame = 1; frame <= frame_limit; frame += 1) {
         glyph_atlas_begin_frame(atlas, budget);
         uint32_t glyph_count = atlas->glyph_count;
@@ -550,13 +542,13 @@ static void test_repeated_frames_converge() {
         static AtlasGlyph glyphs[COUNT];
         for (uint32_t index = 0; index < COUNT; index += 1) {
             uint32_t kind = index % 6;
-            content[index] =
-                kind == 0   ? content_cluster('!' + index / 6, 1, FontStyle::Bold)
-                : kind == 1 ? content_cluster(0x391 + index / 6, 1, FontStyle::Italic)
-                : kind == 2 ? content_cluster(0x4E00 + index, 2, FontStyle::Regular)
-                : kind == 3 ? content_cluster(0x1F600 + index / 6, 2, FontStyle::Regular)
-                : kind == 4 ? content_cluster(0x2000 + index / 6 % 11, 1 + index / 66 % 2, (FontStyle)(index / 132))
-                            : content_cluster('!' + index / 6, 2, FontStyle::BoldItalic);
+            content[index] = kind == 0   ? content_cluster('!' + index / 6, 1, FontStyle::Bold)
+                             : kind == 1 ? content_cluster(0x391 + index / 6, 1, FontStyle::Italic)
+                             : kind == 2 ? content_cluster(0x4E00 + index, 2, FontStyle::Regular)
+                             : kind == 3 ? content_cluster(0x1F600 + index / 6, 2, FontStyle::Regular)
+                             : kind == 4
+                                 ? content_cluster(0x2000 + index / 6 % 11, 1 + index / 66 % 2, (FontStyle)(index / 132))
+                                 : content_cluster('!' + index / 6, 2, FontStyle::BoldItalic);
         }
         // Glyphs of other content, which the frames below do not ask for.
         for (uint32_t index = 0; index < 50; index += 1) {
@@ -603,8 +595,7 @@ static void test_repeated_frames_converge() {
         }
         uint32_t frame_count = content_draw_until_done(&atlas, content, COUNT, budget, 3 * COUNT, glyphs);
         CHECK(frame_count <= (pass == 0 ? 2 * COUNT + 1 : 3u));
-        CHECK(atlas.is_full && !atlas.is_frame_incomplete && atlas.glyph_count == COUNT &&
-              atlas.used_glyph_count == COUNT);
+        CHECK(atlas.is_full && !atlas.is_frame_incomplete && atlas.glyph_count == COUNT && atlas.used_glyph_count == COUNT);
         uint32_t ink_count = 0;
         for (uint32_t index = 0; index < COUNT; index += 1) {
             if (glyphs[index].is_left_out) {
@@ -665,8 +656,7 @@ static void test_cluster_limit_with_budget() {
         frame_count += 1;
         left_out_count = 0;
         for (uint32_t index = 0; index < COUNT; index += 1) {
-            ContentCluster cluster =
-                content_cluster(0xF0000 + index / STYLE_COUNT, 2, (FontStyle)(index % STYLE_COUNT));
+            ContentCluster cluster = content_cluster(0xF0000 + index / STYLE_COUNT, 2, (FontStyle)(index % STYLE_COUNT));
             if (content_get(&atlas, &cluster).is_left_out) left_out_count += 1;
         }
         is_done = !glyph_atlas_needs_another_frame(&atlas);
@@ -676,9 +666,8 @@ static void test_cluster_limit_with_budget() {
             budget = 4 * (time_now_nanoseconds() - frame_start) + 20000000;
         }
     }
-    printf(
-        "measure: %u distinct clusters asked for with a budget of %.0f ms were complete after %u frames and %.2f s\n",
-        COUNT, (double)budget / 1.0e6, frame_count, (double)(time_now_nanoseconds() - start) / 1.0e9);
+    printf("measure: %u distinct clusters asked for with a budget of %.0f ms were complete after %u frames and %.2f s\n",
+           COUNT, (double)budget / 1.0e6, frame_count, (double)(time_now_nanoseconds() - start) / 1.0e9);
     // The glyphs of the other content were discarded once, to make room; then everything the
     // atlas holds is in use, the rest can never fit, and the frames end.
     CHECK(is_done && discard_count == 1 && left_out_count == COUNT - GLYPH_ATLAS_CLUSTER_LIMIT);
@@ -713,8 +702,7 @@ static void test_budget_is_kept() {
         is_done = !glyph_atlas_needs_another_frame(&atlas);
     }
     CHECK(is_done && atlas.glyph_count == COUNT && late_glyph_count == 0 && early_stop_count == 0);
-    printf("measure: %u new CJK glyphs with a budget of 3 ms per frame were complete after %u frames\n", COUNT,
-           frame_count);
+    printf("measure: %u new CJK glyphs with a budget of 3 ms per frame were complete after %u frames\n", COUNT, frame_count);
     glyph_atlas_destroy(&atlas);
 }
 
@@ -722,8 +710,8 @@ static void test_budget_is_kept() {
 // whose italic the atlas makes by slanting.
 static void test_color_glyphs_have_one_style() {
     static const char *const FAMILIES[] = {"", "Menlo", "Monaco", "PT Mono", "Courier"};
-    static const char *const EMOJI[] = {"\xF0\x9F\x98\x80", "\xF0\x9F\x87\xA9\xF0\x9F\x87\xAA",
-                                        "1\xEF\xB8\x8F\xE2\x83\xA3", "\xE2\x9D\xA4\xEF\xB8\x8F"};
+    static const char *const EMOJI[] = {"\xF0\x9F\x98\x80", "\xF0\x9F\x87\xA9\xF0\x9F\x87\xAA", "1\xEF\xB8\x8F\xE2\x83\xA3",
+                                        "\xE2\x9D\xA4\xEF\xB8\x8F"};
     for (uint32_t family_index = 0; family_index < sizeof(FAMILIES) / sizeof(FAMILIES[0]); family_index += 1) {
         GlyphAtlas atlas = {};
         glyph_atlas_create(&atlas, string_from_c_string(FAMILIES[family_index]), 14.0f, 2.0f, 1.0f);
@@ -742,8 +730,8 @@ static void test_color_glyphs_have_one_style() {
                 bool is_same = glyph_images_are_equal(&atlas, styled, &atlas, regular);
                 CHECK(is_same);
                 if (!is_same) {
-                    printf("test_color_glyphs_have_one_style: family '%s', emoji %u, style %u\n",
-                           FAMILIES[family_index], emoji_index, style_index);
+                    printf("test_color_glyphs_have_one_style: family '%s', emoji %u, style %u\n", FAMILIES[family_index],
+                           emoji_index, style_index);
                 }
             }
         }
@@ -861,8 +849,8 @@ static void oracle_draw(const GlyphAtlas *atlas, CTFontRef font, const char *tex
     CFStringRef string = CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
     const void *keys[] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
     const void *values[] = {font, kCFBooleanTrue};
-    CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2,
-                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2, &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
     CFAttributedStringRef attributed_string = CFAttributedStringCreate(kCFAllocatorDefault, string, attributes);
     CTLineRef line = CTLineCreateWithAttributedString(attributed_string);
     CGContextTranslateCTM(context, origin_x, (double)height - atlas->baseline);
@@ -881,8 +869,8 @@ static double oracle_advance(const GlyphAtlas *atlas, CTFontRef font, const char
     CFStringRef string = CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
     const void *keys[] = {kCTFontAttributeName};
     const void *values[] = {font};
-    CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
-                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                    &kCFTypeDictionaryValueCallBacks);
     CFAttributedStringRef attributed_string = CFAttributedStringCreate(kCFAllocatorDefault, string, attributes);
     CTLineRef line = CTLineCreateWithAttributedString(attributed_string);
     double advance = CTLineGetTypographicBounds(line, nullptr, nullptr, nullptr) * atlas->scale_factor;

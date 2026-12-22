@@ -22,7 +22,8 @@ static bool hunks_are_valid(Lines base, Lines document, const DiffHunk *hunks, u
         if (index < hunk_count) {
             const DiffHunk *hunk = &hunks[index];
             if (hunk->base_line_count == 0 && hunk->document_line_count == 0) return false;
-            if (hunk->base_first_line > base.count || hunk->base_line_count > base.count - hunk->base_first_line) return false;
+            if (hunk->base_first_line > base.count || hunk->base_line_count > base.count - hunk->base_first_line)
+                return false;
             if (hunk->document_first_line > document.count ||
                 hunk->document_line_count > document.count - hunk->document_first_line) {
                 return false;
@@ -54,7 +55,8 @@ static bool hunks_are_slid_down(Lines base, Lines document, const DiffHunk *hunk
             document.hashes[document_end] == document.hashes[hunk->document_first_line]) {
             return false;
         }
-        if (hunk->document_line_count == 0 && base_end < base.count && base.hashes[base_end] == base.hashes[hunk->base_first_line]) {
+        if (hunk->document_line_count == 0 && base_end < base.count &&
+            base.hashes[base_end] == base.hashes[hunk->base_first_line]) {
             return false;
         }
     }
@@ -76,15 +78,16 @@ struct DiffOutcome {
 
 // Runs diff_lines behind a hunk that is already in the array and checks everything that must hold
 // for every call, whatever stops it.
-static DiffOutcome diff_lines_checked(Lines base, Lines document, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks,
-                                      JobControl *control) {
+static DiffOutcome diff_lines_checked(Lines base, Lines document, uint64_t work_limit, Arena *scratch,
+                                      Array<DiffHunk> *hunks, JobControl *control) {
     ASSERT(hunks->capacity >= 2);
     array_clear(hunks);
     DiffHunk sentinel = {UINT64_MAX - 3, 1, UINT64_MAX - 5, 2};
     *array_append(hunks) = sentinel;
     uint64_t scratch_used_size = scratch->used_size;
     DiffOutcome outcome = {};
-    outcome.is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, work_limit, scratch, hunks, control);
+    outcome.is_complete =
+        diff_lines(base.hashes, base.count, document.hashes, document.count, work_limit, scratch, hunks, control);
     outcome.is_valid = scratch->used_size == scratch_used_size && hunks->count >= 1 &&
                        memcmp(&hunks->items[0], &sentinel, sizeof(sentinel)) == 0 &&
                        hunks_are_valid(base, document, hunks->items + 1, hunks->count - 1) &&
@@ -184,7 +187,8 @@ static void test_simple_cases() {
 constexpr uint64_t TEST_LINE_CAPACITY = 1 << 12;
 
 // Lines drawn from `alphabet_size` values: a small alphabet gives many equal lines.
-static void lines_fill_randomly(Array<uint64_t> *lines, uint64_t line_count, uint64_t alphabet_size, uint64_t *random_state) {
+static void lines_fill_randomly(Array<uint64_t> *lines, uint64_t line_count, uint64_t alphabet_size,
+                                uint64_t *random_state) {
     array_clear(lines);
     for (uint64_t index = 0; index < line_count; index++) *array_append(lines) = random_next(random_state) % alphabet_size;
 }
@@ -197,7 +201,8 @@ static void lines_fill_edited(Array<uint64_t> *lines, const Array<uint64_t> *bas
     for (uint64_t edit = 0; edit < edit_count; edit++) {
         uint64_t first_line = random_next(random_state) % (lines->count + 1);
         uint64_t kind = random_next(random_state) % 3;
-        if (kind != 0) array_remove(lines, first_line, minimum(random_next(random_state) % run_limit + 1, lines->count - first_line));
+        if (kind != 0)
+            array_remove(lines, first_line, minimum(random_next(random_state) % run_limit + 1, lines->count - first_line));
         if (kind != 1) {
             uint64_t inserted_count = random_next(random_state) % run_limit + 1;
             uint64_t *inserted = array_insert(lines, first_line, inserted_count);
@@ -205,7 +210,8 @@ static void lines_fill_edited(Array<uint64_t> *lines, const Array<uint64_t> *bas
             // Inserted lines are new ones as often as copies of lines that exist elsewhere.
             bool is_new = random_next(random_state) % 2 == 0;
             for (uint64_t index = 0; index < inserted_count; index++) {
-                inserted[index] = is_new ? alphabet_size + random_next(random_state) % 1000 : random_next(random_state) % alphabet_size;
+                inserted[index] =
+                    is_new ? alphabet_size + random_next(random_state) % 1000 : random_next(random_state) % alphabet_size;
             }
         }
     }
@@ -233,7 +239,8 @@ static bool early_stops_are_right(Lines base, Lines document, Arena *scratch, Ar
     DiffOutcome full = diff_lines_checked(base, document, UINT64_MAX, scratch, full_hunks, nullptr);
     bool is_right = full.is_valid && full.is_complete;
     DiffOutcome again = diff_lines_checked(base, document, UINT64_MAX, scratch, hunks, nullptr);
-    is_right = is_right && again.is_valid && again.is_complete == full.is_complete && hunk_lists_are_equal(hunks, full_hunks);
+    is_right =
+        is_right && again.is_valid && again.is_complete == full.is_complete && hunk_lists_are_equal(hunks, full_hunks);
 
     for (uint64_t capacity = 2; capacity <= 4; capacity++) {
         Array<DiffHunk> small_hunks = array_create<DiffHunk>(capacity);
@@ -291,7 +298,8 @@ static void test_early_stops() {
         } else {
             lines_fill_edited(&document, &base, random_next(&random_state) % 6, 4, alphabet_size, &random_state);
         }
-        bool is_right = early_stops_are_right({base.items, base.count}, {document.items, document.count}, &scratch, &full_hunks, &hunks);
+        bool is_right =
+            early_stops_are_right({base.items, base.count}, {document.items, document.count}, &scratch, &full_hunks, &hunks);
         CHECK(is_right);
         if (!is_right) {
             printf("test_early_stops: seed %llu\n", (unsigned long long)seed);
@@ -355,7 +363,8 @@ static void test_quality_against_shortest_script() {
         if (seed % 5 == 0) {
             lines_fill_randomly(&document, random_next(&random_state) % line_limit, alphabet_size, &random_state);
         } else {
-            lines_fill_edited(&document, &base, random_next(&random_state) % (line_limit / 6), 5, alphabet_size, &random_state);
+            lines_fill_edited(&document, &base, random_next(&random_state) % (line_limit / 6), 5, alphabet_size,
+                              &random_state);
         }
         Lines base_lines = {base.items, base.count};
         Lines document_lines = {document.items, document.count};
@@ -390,8 +399,8 @@ static void test_quality_against_shortest_script() {
            "where %llu are the minimum\n",
            (unsigned long long)seed_count, (unsigned long long)long_script_count,
            (unsigned long long)DIFF_LINES_SHORT_SCRIPT_LINE_COUNT, (unsigned long long)changed_line_total,
-           (unsigned long long)minimum_total, (unsigned long long)shortest_count, (unsigned long long)worst_changed_line_count,
-           (unsigned long long)worst_changed_line_minimum);
+           (unsigned long long)minimum_total, (unsigned long long)shortest_count,
+           (unsigned long long)worst_changed_line_count, (unsigned long long)worst_changed_line_minimum);
     array_destroy(&base);
     array_destroy(&document);
     array_destroy(&hunks);
@@ -428,7 +437,8 @@ static void test_edited_files() {
         bool is_right = outcome.is_valid && outcome.is_complete && changed_line_count >= changed_line_minimum &&
                         changed_line_count <= changed_line_minimum * CHANGED_LINE_FACTOR &&
                         changed_line_count < base.count + document.count;
-        if (changed_line_minimum <= DIFF_LINES_SHORT_SCRIPT_LINE_COUNT) is_right = is_right && changed_line_count == changed_line_minimum;
+        if (changed_line_minimum <= DIFF_LINES_SHORT_SCRIPT_LINE_COUNT)
+            is_right = is_right && changed_line_count == changed_line_minimum;
         CHECK(is_right);
         if (!is_right) {
             printf("test_edited_files: seed %llu\n", (unsigned long long)seed);
@@ -539,7 +549,8 @@ static void test_structured_inputs() {
             DiffOutcome limited = diff_lines_checked(base_lines, document_lines, work_limit, &scratch, &hunks, nullptr);
             is_right = is_right && limited.is_valid && (!limited.is_complete || hunk_lists_are_equal(&hunks, &full_hunks));
         }
-        uint64_t scratch_size = random_next(&random_state) % ((base.count + document.count) * DIFF_SCRATCH_SIZE_PER_LINE + 1);
+        uint64_t scratch_size =
+            random_next(&random_state) % ((base.count + document.count) * DIFF_SCRATCH_SIZE_PER_LINE + 1);
         arena_leave_size(&scratch, scratch_size);
         DiffOutcome cramped = diff_lines_checked(base_lines, document_lines, UINT64_MAX, &scratch, &hunks, nullptr);
         is_right = is_right && cramped.is_valid && (!cramped.is_complete || hunk_lists_are_equal(&hunks, &full_hunks));
@@ -1054,11 +1065,12 @@ static void test_colliding_values() {
         if (hash_uint64(value) >> 54 == 0) *array_append(&lines) = value;
     }
     uint64_t start_time = time_now_nanoseconds();
-    DiffOutcome outcome = diff_lines_checked({lines.items, LINE_COUNT}, {lines.items + LINE_COUNT, LINE_COUNT}, UINT64_MAX, &scratch,
-                                             &hunks, nullptr);
+    DiffOutcome outcome = diff_lines_checked({lines.items, LINE_COUNT}, {lines.items + LINE_COUNT, LINE_COUNT}, UINT64_MAX,
+                                             &scratch, &hunks, nullptr);
     uint64_t nanoseconds = time_now_nanoseconds() - start_time;
     CHECK(outcome.is_valid && !outcome.is_complete && hunks.count == 1);
-    printf("diff_lines on %llu values made to collide: %.3f ms\n", (unsigned long long)(2 * LINE_COUNT), (double)nanoseconds / 1e6);
+    printf("diff_lines on %llu values made to collide: %.3f ms\n", (unsigned long long)(2 * LINE_COUNT),
+           (double)nanoseconds / 1e6);
     array_destroy(&lines);
     array_destroy(&hunks);
     arena_destroy(&scratch);
@@ -1078,7 +1090,8 @@ static void test_line_limit() {
     document[line_count - 1] = 5;
     Arena scratch = arena_create(1 << 16);
     Array<DiffHunk> hunks = array_create<DiffHunk>(4);
-    DiffOutcome outcome = diff_lines_checked({base, line_count}, {document, line_count}, UINT64_MAX, &scratch, &hunks, nullptr);
+    DiffOutcome outcome =
+        diff_lines_checked({base, line_count}, {document, line_count}, UINT64_MAX, &scratch, &hunks, nullptr);
     CHECK(outcome.is_valid && !outcome.is_complete && hunks.count == 1);
     CHECK(hunks.items[0].base_first_line == 1 && hunks.items[0].base_line_count == line_count - 1);
     CHECK(hunks.items[0].document_first_line == 1 && hunks.items[0].document_line_count == line_count - 1);
@@ -1187,13 +1200,15 @@ static void test_identical_lines_one_inserted(LargeTest *test) {
     uint64_t line_count = test->line_scale;
     large_test_fill(&test->base, line_count, 7, 0);
     large_test_fill(&test->document, line_count + 1, 7, 0);
-    LargeResult result = large_test_run(test, "identical lines, one more of them in the middle", LARGE_WORK_LIMIT, 50 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "identical lines, one more of them in the middle", LARGE_WORK_LIMIT, 50 * MILLISECOND);
     CHECK(result.is_complete && result.hunk_count == 1 && result.changed_line_count == 1);
     // Which of the equal lines is the added one cannot be told: it is the last.
     CHECK(test->hunks.items[0].document_first_line == line_count && test->hunks.items[0].base_first_line == line_count);
 
     test->document.items[line_count / 2] = 8;
-    result = large_test_run(test, "identical lines, another line inserted in the middle", LARGE_WORK_LIMIT, 50 * MILLISECOND);
+    result =
+        large_test_run(test, "identical lines, another line inserted in the middle", LARGE_WORK_LIMIT, 50 * MILLISECOND);
     CHECK(result.is_complete && result.hunk_count == 1 && result.changed_line_count == 1);
     CHECK(test->hunks.items[0].document_first_line == line_count / 2 && test->hunks.items[0].document_line_count == 1);
 }
@@ -1202,7 +1217,8 @@ static void test_identical_lines_one_removed_at_start(LargeTest *test) {
     uint64_t line_count = test->line_scale;
     large_test_fill(&test->base, line_count, 7, 0);
     large_test_fill(&test->document, line_count - 1, 7, 0);
-    LargeResult result = large_test_run(test, "identical lines, one removed at the start", LARGE_WORK_LIMIT, 50 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "identical lines, one removed at the start", LARGE_WORK_LIMIT, 50 * MILLISECOND);
     CHECK(result.is_complete && result.hunk_count == 1 && result.changed_line_count == 1);
     CHECK(test->hunks.items[0].base_first_line == line_count - 1 && test->hunks.items[0].base_line_count == 1);
 
@@ -1217,7 +1233,8 @@ static void test_identical_lines_one_appended(LargeTest *test) {
     large_test_fill(&test->base, line_count, 7, 0);
     large_test_fill(&test->document, line_count + 1, 7, 0);
     test->document.items[line_count] = 9;
-    LargeResult result = large_test_run(test, "identical lines, another line appended at the end", LARGE_WORK_LIMIT, 50 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "identical lines, another line appended at the end", LARGE_WORK_LIMIT, 50 * MILLISECOND);
     CHECK(result.is_complete && result.hunk_count == 1 && result.changed_line_count == 1);
     CHECK(test->hunks.items[0].document_first_line == line_count && test->hunks.items[0].document_line_count == 1);
 }
@@ -1230,7 +1247,8 @@ static void test_identical_lines_ends_differ(LargeTest *test) {
     test->document.items[0] = 10;
     test->document.items[line_count] = 9;
     test->base.items[line_count - 1] = 11;
-    LargeResult result = large_test_run(test, "identical lines, first and last differ", LARGE_WORK_LIMIT, 7000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "identical lines, first and last differ", LARGE_WORK_LIMIT, 7000 * MILLISECOND);
     CHECK(result.is_complete && result.changed_line_count == 3);
 
     // Too many lines differ for the search every call makes: every line is in one class, which must
@@ -1266,12 +1284,14 @@ static void test_every_second_line_blank(LargeTest *test) {
     for (uint64_t change = 0; change < changed_line_count; change++) {
         test->document.items[random_next(&random_state) % line_count] = (1ull << 40) + change;
     }
-    LargeResult result = large_test_run(test, "every second line blank, 1% of the lines modified", LARGE_WORK_LIMIT, 15000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "every second line blank, 1% of the lines modified", LARGE_WORK_LIMIT, 15000 * MILLISECOND);
     CHECK(result.is_complete && result.changed_line_count <= 2 * changed_line_count);
 
     // Without the unique lines only the blank lines are left to align.
     for (uint64_t index = 1; index < line_count; index += 2) test->document.items[index] = (1ull << 41) + index;
-    result = large_test_run(test, "every second line blank, every other line modified", LARGE_WORK_LIMIT, 50000 * MILLISECOND);
+    result =
+        large_test_run(test, "every second line blank, every other line modified", LARGE_WORK_LIMIT, 50000 * MILLISECOND);
     CHECK(result.changed_line_count <= 2 * line_count);
 }
 
@@ -1291,7 +1311,8 @@ static void test_block_moved(LargeTest *test) {
     memcpy(array_append(&test->document, line_count - block_line_count), test->base.items + block_line_count,
            (line_count - block_line_count) * sizeof(uint64_t));
     memcpy(array_append(&test->document, block_line_count), test->base.items, block_line_count * sizeof(uint64_t));
-    LargeResult result = large_test_run(test, "a block of a tenth moved from top to bottom", LARGE_WORK_LIMIT, 18000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "a block of a tenth moved from top to bottom", LARGE_WORK_LIMIT, 18000 * MILLISECOND);
     CHECK(result.is_complete && result.hunk_count == 2 && result.changed_line_count == 2 * block_line_count);
 }
 
@@ -1322,7 +1343,8 @@ static void test_shuffled_frequent_lines(LargeTest *test) {
     uint64_t random_state = 6;
     large_test_shuffle(&test->base, &random_state);
     large_test_shuffle(&test->document, &random_state);
-    LargeResult result = large_test_run(test, "a file of four distinct lines shuffled", LARGE_WORK_LIMIT, 45000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "a file of four distinct lines shuffled", LARGE_WORK_LIMIT, 45000 * MILLISECOND);
     CHECK(result.changed_line_count < 2 * line_count);
     // With four times the work every line is reached: the searches are still cut where they stand,
     // only later, instead of running to the end of a shortest script.
@@ -1343,7 +1365,8 @@ static void test_shuffled_pairs(LargeTest *test) {
     uint64_t random_state = 12;
     large_test_shuffle(&test->base, &random_state);
     large_test_shuffle(&test->document, &random_state);
-    LargeResult result = large_test_run(test, "every line twice on each side, shuffled", LARGE_WORK_LIMIT, 60000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "every line twice on each side, shuffled", LARGE_WORK_LIMIT, 60000 * MILLISECOND);
     CHECK(result.changed_line_count < 2 * line_count);
 }
 
@@ -1355,7 +1378,8 @@ static void test_blocks_swapped(LargeTest *test) {
         *array_append(&test->base) = index < line_count / 2 ? 1 : 2;
         *array_append(&test->document) = index < line_count / 2 ? 2 : 1;
     }
-    LargeResult result = large_test_run(test, "two blocks of identical lines swapped", 8 * LARGE_WORK_LIMIT, 60000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "two blocks of identical lines swapped", 8 * LARGE_WORK_LIMIT, 60000 * MILLISECOND);
     CHECK(result.changed_line_count == line_count);
 }
 
@@ -1463,7 +1487,8 @@ static void test_early_stops_in_large_file(LargeTest *test) {
 
     for (uint64_t capacity = 1; capacity <= 3; capacity++) {
         Array<DiffHunk> hunks = array_create<DiffHunk>(capacity);
-        CHECK(!diff_lines(base.hashes, base.count, document.hashes, document.count, UINT64_MAX, &test->scratch, &hunks, nullptr));
+        CHECK(!diff_lines(base.hashes, base.count, document.hashes, document.count, UINT64_MAX, &test->scratch, &hunks,
+                          nullptr));
         CHECK(hunks.count == capacity && hunks_are_valid(base, document, hunks.items, hunks.count));
         array_destroy(&hunks);
     }
@@ -1486,14 +1511,15 @@ static void test_early_stops_in_large_file(LargeTest *test) {
         uint64_t scratch_size_per_line = scratch_sizes_per_line[size_index];
         Arena scratch = arena_create((base.count + document.count) * scratch_size_per_line);
         array_clear(&test->hunks);
-        bool is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, UINT64_MAX, &scratch, &test->hunks,
-                                      nullptr);
+        bool is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, UINT64_MAX, &scratch,
+                                      &test->hunks, nullptr);
         CHECK(scratch.used_size == 0);
         CHECK(hunks_are_valid(base, document, test->hunks.items, test->hunks.count));
         CHECK(is_complete || scratch_size_per_line < DIFF_SCRATCH_SIZE_PER_LINE);
         CHECK(!is_complete || test->hunks.count == full.hunk_count);
-        printf("diff_lines with %2llu bytes of scratch per line: %7llu hunks, %s\n", (unsigned long long)scratch_size_per_line,
-               (unsigned long long)test->hunks.count, is_complete ? "complete" : "coarse");
+        printf("diff_lines with %2llu bytes of scratch per line: %7llu hunks, %s\n",
+               (unsigned long long)scratch_size_per_line, (unsigned long long)test->hunks.count,
+               is_complete ? "complete" : "coarse");
         arena_destroy(&scratch);
     }
 }
@@ -1504,8 +1530,9 @@ static void test_typical_changes(LargeTest *test) {
         large_test_fill(&test->base, line_count, 1, 1);
         large_test_copy(&test->document, &test->base);
         test->document.items[line_count / 2] = 1ull << 40;
-        LargeResult result = large_test_run(test, scale == 1 ? "one line modified in 100 thousand lines" : "one line modified in 10 million lines",
-                                            LARGE_WORK_LIMIT, (scale == 1 ? 50 : 250) * MILLISECOND);
+        LargeResult result = large_test_run(
+            test, scale == 1 ? "one line modified in 100 thousand lines" : "one line modified in 10 million lines",
+            LARGE_WORK_LIMIT, (scale == 1 ? 50 : 250) * MILLISECOND);
         CHECK(result.is_complete && result.hunk_count == 1 && result.changed_line_count == 2);
     }
 
@@ -1514,7 +1541,8 @@ static void test_typical_changes(LargeTest *test) {
     large_test_copy(&test->document, &test->base);
     test->document.items[line_count / 4] = 1ull << 40;
     test->document.items[line_count / 4 * 3] = 1ull << 41;
-    LargeResult far_apart = large_test_run(test, "two lines modified, 5 million lines apart", LARGE_WORK_LIMIT, 50000 * MILLISECOND);
+    LargeResult far_apart =
+        large_test_run(test, "two lines modified, 5 million lines apart", LARGE_WORK_LIMIT, 50000 * MILLISECOND);
     CHECK(far_apart.is_complete && far_apart.hunk_count == 2 && far_apart.changed_line_count == 4);
 
     line_count = test->line_scale;
@@ -1538,7 +1566,8 @@ static void test_typical_changes(LargeTest *test) {
         *array_append(&test->document) = choice == 2 ? (1ull << 42) + index : test->base.items[index];
         if (choice == 2) edit_count += 2;
     }
-    LargeResult result = large_test_run(test, "1% of a million lines removed, added or modified", LARGE_WORK_LIMIT, 16000 * MILLISECOND);
+    LargeResult result =
+        large_test_run(test, "1% of a million lines removed, added or modified", LARGE_WORK_LIMIT, 16000 * MILLISECOND);
     CHECK(result.is_complete && result.changed_line_count <= edit_count);
 
     // Same input, same hunks.

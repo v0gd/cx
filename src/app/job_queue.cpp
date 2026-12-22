@@ -157,7 +157,8 @@ uint32_t job_queue_wait(JobQueue *queue) {
             if (queue->states[job_index] != JobState::Queued || queue->is_blocked[job_index]) continue;
             if (queue->is_background[job_index] && !has_background_room) continue;
             uint32_t *earliest_index = queue->is_background[job_index] ? &background_index : &runnable_index;
-            if (*earliest_index == INVALID_INDEX || queue->start_sequences[job_index] < queue->start_sequences[*earliest_index]) {
+            if (*earliest_index == INVALID_INDEX ||
+                queue->start_sequences[job_index] < queue->start_sequences[*earliest_index]) {
                 *earliest_index = job_index;
             }
         }

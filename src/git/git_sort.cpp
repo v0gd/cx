@@ -12,7 +12,8 @@ void git_names_sort(const String *names, uint32_t *indices, uint32_t *temporary,
             uint64_t left = run_start;
             uint64_t right = middle;
             for (uint64_t position = run_start; position < end; position += 1) {
-                bool takes_left = right == end || (left < middle && string_compare(names[source[left]], names[source[right]]) <= 0);
+                bool takes_left =
+                    right == end || (left < middle && string_compare(names[source[left]], names[source[right]]) <= 0);
                 if (takes_left) {
                     target[position] = source[left];
                     left += 1;

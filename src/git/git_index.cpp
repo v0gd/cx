@@ -107,7 +107,8 @@ static bool index_entry_layout_read(String content, uint64_t offset, uint32_t ve
     layout->extended_flags = 0;
     if ((layout->flags & INDEX_FLAG_EXTENDED) != 0) {
         layout->extended_flags = index_read_uint16(content.data + offset + fixed_size);
-        if ((layout->extended_flags & ~(INDEX_EXTENDED_FLAG_SKIPPED_IN_WORK_TREE | INDEX_EXTENDED_FLAG_INTENT_TO_ADD)) != 0) {
+        if ((layout->extended_flags & ~(INDEX_EXTENDED_FLAG_SKIPPED_IN_WORK_TREE | INDEX_EXTENDED_FLAG_INTENT_TO_ADD)) !=
+            0) {
             return false;
         }
         fixed_size += 2;
@@ -208,8 +209,10 @@ static bool index_entries_check(String content, uint32_t version, uint32_t objec
         if (!summary->has_invalid_entry) {
             uint8_t stage = (uint8_t)((layout.flags >> INDEX_FLAG_STAGE_SHIFT) & INDEX_FLAG_STAGE_MASK);
             // Both paths begin with the kept bytes, so the bytes behind those decide the order.
-            int32_t order = string_compare(string_slice(previous_path, layout.kept_path_size, previous_path.size), stored_path);
-            bool is_in_order = entry_index == 0 || order < 0 || (order == 0 && previous_stage != 0 && previous_stage < stage);
+            int32_t order =
+                string_compare(string_slice(previous_path, layout.kept_path_size, previous_path.size), stored_path);
+            bool is_in_order =
+                entry_index == 0 || order < 0 || (order == 0 && previous_stage != 0 && previous_stage < stage);
             String path = stored_path;
             if (version == 4) {
                 expanded_path.count = layout.kept_path_size;
@@ -259,7 +262,8 @@ static void index_entries_fill(String content, uint32_t version, uint32_t object
         bool is_directory = entry->mode == GIT_MODE_DIRECTORY;
         entry->stage = (uint8_t)((layout.flags >> INDEX_FLAG_STAGE_SHIFT) & INDEX_FLAG_STAGE_MASK);
         entry->is_assumed_unchanged = (layout.flags & INDEX_FLAG_ASSUMED_UNCHANGED) != 0;
-        entry->is_skipped_in_work_tree = is_directory || (layout.extended_flags & INDEX_EXTENDED_FLAG_SKIPPED_IN_WORK_TREE) != 0;
+        entry->is_skipped_in_work_tree =
+            is_directory || (layout.extended_flags & INDEX_EXTENDED_FLAG_SKIPPED_IN_WORK_TREE) != 0;
         entry->is_intent_to_add = (layout.extended_flags & INDEX_EXTENDED_FLAG_INTENT_TO_ADD) != 0;
 
         uint8_t *path = path_bytes + path_bytes_offset;
@@ -386,7 +390,8 @@ GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_
     GitResult result = GitResult::SystemError;
     // A file that ends before the size fstat() gave was cut while it was read.
     if (!has_failed) {
-        result = file.count == file_size ? index_parse(index, String{file.items, file_size}, object_id_size) : GitResult::Corrupt;
+        result =
+            file.count == file_size ? index_parse(index, String{file.items, file_size}, object_id_size) : GitResult::Corrupt;
     }
     array_destroy(&file);
     if (result != GitResult::Ok) return result;
@@ -397,8 +402,8 @@ GitResult git_index_read(GitIndex *index, String index_path, uint32_t object_id_
         modified_nanoseconds = status.st_mtimespec.tv_sec < 0 ? INT64_MIN : INT64_MAX;
     }
     index->file_modified_nanoseconds = modified_nanoseconds;
-    index->file_fingerprint = git_index_file_fingerprint((uint64_t)status.st_dev, (uint64_t)status.st_ino, file_size,
-                                                         modified_nanoseconds);
+    index->file_fingerprint =
+        git_index_file_fingerprint((uint64_t)status.st_dev, (uint64_t)status.st_ino, file_size, modified_nanoseconds);
     return GitResult::Ok;
 }
 

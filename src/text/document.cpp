@@ -36,7 +36,8 @@ static uint64_t bytes_count_newlines(const uint8_t *data, uint64_t size) {
     uint64_t count = 0;
     uint64_t offset = 0;
     while (size - offset >= 32) {
-        count += bit_count(word_newline_bits(read_word(data + offset))) + bit_count(word_newline_bits(read_word(data + offset + 8))) +
+        count += bit_count(word_newline_bits(read_word(data + offset))) +
+                 bit_count(word_newline_bits(read_word(data + offset + 8))) +
                  bit_count(word_newline_bits(read_word(data + offset + 16))) +
                  bit_count(word_newline_bits(read_word(data + offset + 24)));
         offset += 32;
@@ -195,13 +196,15 @@ const Piece *piece_position_piece(const Document *document, const PiecePosition 
 // Moves the path of the position to the first piece of the next leaf; false when there is none.
 static bool tree_position_next_leaf(const Document *document, PiecePosition *position) {
     uint32_t level = document->tree_height;
-    while (level > 0 && position->child_indices[level - 1] + 1 == tree_branch(document, position->nodes[level - 1])->child_count) {
+    while (level > 0 &&
+           position->child_indices[level - 1] + 1 == tree_branch(document, position->nodes[level - 1])->child_count) {
         level -= 1;
     }
     if (level == 0) return false;
     position->child_indices[level - 1] += 1;
     for (; level <= document->tree_height; level += 1) {
-        position->nodes[level] = tree_branch(document, position->nodes[level - 1])->children[position->child_indices[level - 1]];
+        position->nodes[level] =
+            tree_branch(document, position->nodes[level - 1])->children[position->child_indices[level - 1]];
         position->child_indices[level] = 0;
     }
     return true;
@@ -268,11 +271,12 @@ static void tree_free_branch(Document *document, uint32_t branch_index) {
     document->first_free_branch = branch_index;
 }
 
-static void branch_copy_children(PieceBranch *target, uint32_t target_index, const PieceBranch *source, uint32_t source_index,
-                                 uint32_t count) {
+static void branch_copy_children(PieceBranch *target, uint32_t target_index, const PieceBranch *source,
+                                 uint32_t source_index, uint32_t count) {
     memmove(target->children + target_index, source->children + source_index, count * sizeof(uint32_t));
     memmove(target->child_sizes + target_index, source->child_sizes + source_index, count * sizeof(uint64_t));
-    memmove(target->child_newline_counts + target_index, source->child_newline_counts + source_index, count * sizeof(uint64_t));
+    memmove(target->child_newline_counts + target_index, source->child_newline_counts + source_index,
+            count * sizeof(uint64_t));
 }
 
 // Opens a gap of `count` children before `index`.
@@ -315,7 +319,8 @@ static void tree_path_adjust(Document *document, const PiecePosition *position, 
         PieceBranch *branch = tree_branch(document, position->nodes[level]);
         uint32_t child = position->child_indices[level];
         branch->child_sizes[child] = branch->child_sizes[child] + inserted.size - removed.size;
-        branch->child_newline_counts[child] = branch->child_newline_counts[child] + inserted.newline_count - removed.newline_count;
+        branch->child_newline_counts[child] =
+            branch->child_newline_counts[child] + inserted.newline_count - removed.newline_count;
     }
 }
 
@@ -391,8 +396,8 @@ static void tree_rebalance(Document *document, const PiecePosition *position) {
     for (uint32_t level = height; level > 0; level -= 1) {
         bool is_leaf_level = level == height;
         uint32_t node_index = position->nodes[level];
-        uint32_t entry_count = is_leaf_level ? tree_leaf(document, node_index)->piece_count
-                                             : tree_branch(document, node_index)->child_count;
+        uint32_t entry_count =
+            is_leaf_level ? tree_leaf(document, node_index)->piece_count : tree_branch(document, node_index)->child_count;
         if (entry_count >= PIECE_NODE_FILL_MINIMUM) break;
 
         PieceBranch *parent = tree_branch(document, position->nodes[level - 1]);
@@ -497,7 +502,8 @@ struct LeafRun {
 static LeafRun tree_measure_leaf_run(const Document *document, const PiecePosition *position, uint64_t size) {
     const PieceLeaf *leaf = tree_leaf(document, position->nodes[document->tree_height]);
     LeafRun run = {};
-    for (uint32_t piece_index = position->child_indices[document->tree_height]; piece_index < leaf->piece_count; piece_index += 1) {
+    for (uint32_t piece_index = position->child_indices[document->tree_height]; piece_index < leaf->piece_count;
+         piece_index += 1) {
         const Piece *piece = &leaf->pieces[piece_index];
         if (piece->size > size - run.totals.size) break;
         run.totals.size += piece->size;
@@ -531,7 +537,8 @@ static void tree_replace_leaf_run(Document *document, const PiecePosition *posit
 
 // Removes the pieces that make up document bytes [start_offset, end_offset), both piece
 // boundaries, one leaf at a time, and appends them to `removed_pieces` unless that is null.
-static void tree_remove_pieces(Document *document, uint64_t start_offset, uint64_t end_offset, Array<Piece> *removed_pieces) {
+static void tree_remove_pieces(Document *document, uint64_t start_offset, uint64_t end_offset,
+                               Array<Piece> *removed_pieces) {
     uint64_t remaining_size = end_offset - start_offset;
     while (remaining_size > 0) {
         PiecePosition position;
@@ -575,7 +582,8 @@ static void tree_replace_pieces(Document *document, uint64_t start_offset, uint6
     ASSERT(position.piece_offset == start_offset);
     LeafRun run = tree_measure_leaf_run(document, &position, end_offset - start_offset);
     if (run.totals.size == end_offset - start_offset) {
-        uint64_t leaf_piece_count = tree_leaf(document, position.nodes[document->tree_height])->piece_count - run.piece_count + piece_count;
+        uint64_t leaf_piece_count =
+            tree_leaf(document, position.nodes[document->tree_height])->piece_count - run.piece_count + piece_count;
         bool is_fill_allowed = leaf_piece_count >= PIECE_NODE_FILL_MINIMUM || document->tree_height == 0;
         if (leaf_piece_count <= PIECE_NODE_CAPACITY && is_fill_allowed) {
             tree_replace_leaf_run(document, &position, run, pieces, (uint32_t)piece_count, removed_pieces);
@@ -607,7 +615,8 @@ bool document_create(Document *document, String original, uint64_t first_change_
             }
             uint64_t block_offset = block * NEWLINE_BLOCK_SIZE;
             counts[block] = newline_count;
-            newline_count += bytes_count_newlines(original.data + block_offset, minimum(NEWLINE_BLOCK_SIZE, original.size - block_offset));
+            newline_count += bytes_count_newlines(original.data + block_offset,
+                                                  minimum(NEWLINE_BLOCK_SIZE, original.size - block_offset));
         }
     }
 
@@ -812,7 +821,8 @@ static uint64_t added_store_append(Document *document, String bytes) {
     for (uint64_t block = added->newlines_before_block.count; block * NEWLINE_BLOCK_SIZE < new_size; block += 1) {
         uint64_t *count = array_append(&added->newlines_before_block);
         ASSERT(count != nullptr);
-        if (block > 0) *count = count[-1] + bytes_count_newlines(data + (block - 1) * NEWLINE_BLOCK_SIZE, NEWLINE_BLOCK_SIZE);
+        if (block > 0)
+            *count = count[-1] + bytes_count_newlines(data + (block - 1) * NEWLINE_BLOCK_SIZE, NEWLINE_BLOCK_SIZE);
     }
     added->size = new_size;
 
@@ -825,7 +835,8 @@ static uint64_t added_store_append(Document *document, String bytes) {
 
 static void document_append_change(Document *document, uint64_t offset, uint64_t removed_size, uint64_t inserted_size,
                                    uint64_t first_line, uint64_t removed_newline_count, uint64_t inserted_newline_count) {
-    if (document->changes.count == document->changes.capacity) array_remove(&document->changes, 0, document->changes.capacity / 2);
+    if (document->changes.count == document->changes.capacity)
+        array_remove(&document->changes, 0, document->changes.capacity / 2);
     DocumentChange *change = array_append(&document->changes);
     ASSERT(change != nullptr);
     document->change_sequence += 1;
@@ -882,8 +893,9 @@ struct EditPlan {
 
 // Decides, without changing the document, whether the edits can be applied, and fills the table of
 // inserted copies with the place each distinct `inserted` will have in the added store.
-static bool document_plan_edits(const Document *document, const DocumentEdit *edits, uint64_t edit_count, uint64_t undo_group,
-                                DocumentInsertedCopy *copies, uint64_t copy_slot_count, EditPlan *plan) {
+static bool document_plan_edits(const Document *document, const DocumentEdit *edits, uint64_t edit_count,
+                                uint64_t undo_group, DocumentInsertedCopy *copies, uint64_t copy_slot_count,
+                                EditPlan *plan) {
     uint64_t previous_end_offset = 0;
     uint64_t needed_piece_count = 0;
     uint64_t needed_undo_piece_count = 0;
@@ -914,8 +926,9 @@ static bool document_plan_edits(const Document *document, const DocumentEdit *ed
 
     const DocumentUndoRecord *records = document->undo_records.items;
     uint64_t kept_record_count = document->applied_undo_record_count;
-    uint64_t kept_piece_count = kept_record_count < document->undo_records.count ? records[kept_record_count].first_undo_piece
-                                                                               : document->undo_pieces.count;
+    uint64_t kept_piece_count = kept_record_count < document->undo_records.count
+                                    ? records[kept_record_count].first_undo_piece
+                                    : document->undo_pieces.count;
     uint64_t forgotten_record_count = 0;
     uint64_t forgotten_piece_count = 0;
     if (kept_record_count + plan->applied_edit_count > DOCUMENT_UNDO_EDIT_LIMIT ||
@@ -976,7 +989,8 @@ static void document_apply_edit(Document *document, const DocumentEdit *edit, ui
         piece_position_seek(document, start_offset - 1, &position);
         const Piece *piece = piece_position_piece(document, &position);
         uint64_t piece_end_offset = position.piece_offset + piece->size;
-        uint64_t prefix_newline_count = piece_count_newlines_in_prefix(document, piece, start_offset - position.piece_offset);
+        uint64_t prefix_newline_count =
+            piece_count_newlines_in_prefix(document, piece, start_offset - position.piece_offset);
         first_line = position.newline_count_before + prefix_newline_count;
         bool is_extended = inserted_size > 0 && piece->is_added && piece->store_offset + piece->size == added_offset;
         // The piece in front of the edit belongs to the replaced run when the edit cuts it or
@@ -1035,8 +1049,8 @@ static void document_apply_edit(Document *document, const DocumentEdit *edit, ui
                                  store_count_newlines(piece_store(document, &back_source), removed_start_offset,
                                                       removed_start_offset + edit->removed_size);
         } else {
-            back_newline_count = back_source.newline_count -
-                                 piece_count_newlines_in_prefix(document, &back_source, back_offset_in_piece);
+            back_newline_count =
+                back_source.newline_count - piece_count_newlines_in_prefix(document, &back_source, back_offset_in_piece);
         }
         Piece *back = &replacing[replacing_piece_count];
         *back = back_source;
@@ -1046,10 +1060,12 @@ static void document_apply_edit(Document *document, const DocumentEdit *edit, ui
         replacing_piece_count += 1;
     }
 
-    tree_replace_pieces(document, run_start_offset, run_end_offset, replacing, replacing_piece_count, &document->undo_pieces);
+    tree_replace_pieces(document, run_start_offset, run_end_offset, replacing, replacing_piece_count,
+                        &document->undo_pieces);
     replaced_piece_count = document->undo_pieces.count - first_undo_piece;
-    removed_newline_count = pieces_totals(document->undo_pieces.items + first_undo_piece, replaced_piece_count).newline_count -
-                            front_newline_count - back_newline_count;
+    removed_newline_count =
+        pieces_totals(document->undo_pieces.items + first_undo_piece, replaced_piece_count).newline_count -
+        front_newline_count - back_newline_count;
     if (replacing_piece_count > 0) {
         Piece *recorded_pieces = array_append(&document->undo_pieces, replacing_piece_count);
         ASSERT(recorded_pieces != nullptr);
@@ -1100,7 +1116,8 @@ bool document_apply_edits(Document *document, const DocumentEdit *edits, uint64_
             DocumentInsertedCopy *copy = inserted_copy_slot(copies, copy_slot_count, edits[index].inserted);
             // Copies were given their places in this order, so the one whose place is the end of
             // the store has not been written yet.
-            if (copy->added_offset == document->added.size) copy->newline_count = added_store_append(document, edits[index].inserted);
+            if (copy->added_offset == document->added.size)
+                copy->newline_count = added_store_append(document, edits[index].inserted);
         }
         for (uint64_t index = edit_count; index > 0; index -= 1) {
             const DocumentEdit *edit = &edits[index - 1];
@@ -1152,8 +1169,8 @@ DocumentUndoResult document_undo(Document *document, uint64_t edit_limit, uint64
         document_append_change(document, record->offset, record->inserted_size, record->removed_size, first_line,
                                record->inserted_newline_count, record->removed_newline_count);
         remaining_edit_count -= 1;
-        is_group_left = document->applied_undo_record_count > 0 &&
-                        records[document->applied_undo_record_count - 1].undo_group == group;
+        is_group_left =
+            document->applied_undo_record_count > 0 && records[document->applied_undo_record_count - 1].undo_group == group;
     }
     document->is_undo_unfinished = is_group_left;
     return is_group_left ? DocumentUndoResult::Unfinished : DocumentUndoResult::Finished;
@@ -1196,7 +1213,8 @@ bool document_changes_since(const Document *document, uint64_t after_change_sequ
                             uint64_t *change_count) {
     *changes = nullptr;
     *change_count = 0;
-    if (after_change_sequence < document->first_change_sequence || after_change_sequence > document->change_sequence) return false;
+    if (after_change_sequence < document->first_change_sequence || after_change_sequence > document->change_sequence)
+        return false;
     uint64_t wanted_count = document->change_sequence - after_change_sequence;
     if (wanted_count > document->changes.count) return false;
     *changes = document->changes.items + (document->changes.count - wanted_count);

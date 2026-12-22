@@ -84,8 +84,10 @@ static void atlas_texture_create(AtlasTexture *texture, uint32_t width, uint32_t
 
 static void atlas_paint(uint32_t start_y, uint32_t end_y) {
     for (uint32_t y = start_y; y < end_y; y += 1) {
-        for (uint32_t x = 0; x < atlas.coverage.width; x += 1) atlas.coverage.pixels[(uint64_t)y * atlas.coverage.width + x] = coverage_texel(x, y);
-        for (uint32_t x = 0; x < atlas.color.width; x += 1) color_texel(x, y, atlas.color.pixels + ((uint64_t)y * atlas.color.width + x) * 4);
+        for (uint32_t x = 0; x < atlas.coverage.width; x += 1)
+            atlas.coverage.pixels[(uint64_t)y * atlas.coverage.width + x] = coverage_texel(x, y);
+        for (uint32_t x = 0; x < atlas.color.width; x += 1)
+            color_texel(x, y, atlas.color.pixels + ((uint64_t)y * atlas.color.width + x) * 4);
     }
 }
 
@@ -100,7 +102,8 @@ static bool atlas_changes_are_reset() {
     const AtlasTexture *textures[2] = {&atlas.coverage, &atlas.color};
     bool is_reset = true;
     for (const AtlasTexture *texture : textures) {
-        is_reset = is_reset && texture->changed_start_x == texture->changed_end_x && texture->changed_start_y == texture->changed_end_y;
+        is_reset = is_reset && texture->changed_start_x == texture->changed_end_x &&
+                   texture->changed_start_y == texture->changed_end_y;
     }
     return is_reset;
 }
@@ -117,8 +120,8 @@ static bool span_contains_pixel(float start, float size, uint32_t pixel) {
 }
 
 // The pixels that two spans can both contain, generously: span_contains_pixel decides about each.
-static void spans_pixel_range(float first_start, float first_size, float second_start, float second_size, uint32_t limit, uint32_t *start,
-                              uint32_t *end) {
+static void spans_pixel_range(float first_start, float first_size, float second_start, float second_size, uint32_t limit,
+                              uint32_t *start, uint32_t *end) {
     double low = maximum((double)first_start, (double)second_start) - 1.0;
     double high = minimum((double)first_start + (double)first_size, (double)second_start + (double)second_size) + 1.0;
     *start = 0;
@@ -129,8 +132,8 @@ static void spans_pixel_range(float first_start, float first_size, float second_
     *end = (uint32_t)clamp(high, 0.0, (double)limit);
 }
 
-static uint32_t atlas_texel_index(const AtlasTexture *texture, float atlas_x, float atlas_y, float instance_x, float instance_y, uint32_t x,
-                                  uint32_t y) {
+static uint32_t atlas_texel_index(const AtlasTexture *texture, float atlas_x, float atlas_y, float instance_x,
+                                  float instance_y, uint32_t x, uint32_t y) {
     double texel_x = __builtin_floor((double)atlas_x + ((double)x + 0.5 - (double)instance_x));
     double texel_y = __builtin_floor((double)atlas_y + ((double)y + 0.5 - (double)instance_y));
     uint32_t clamped_x = (uint32_t)clamp(texel_x, 0.0, (double)(texture->width - 1));
@@ -161,25 +164,34 @@ static uint8_t *reference_render(Color background, uint32_t width, uint32_t heig
             spans_pixel_range(batch->clip.x, batch->clip.width, instance->x, instance->width, width, &start_x, &end_x);
             spans_pixel_range(batch->clip.y, batch->clip.height, instance->y, instance->height, height, &start_y, &end_y);
             for (uint32_t y = start_y; y < end_y; y += 1) {
-                if (!span_contains_pixel(batch->clip.y, batch->clip.height, y) || !span_contains_pixel(instance->y, instance->height, y)) continue;
+                if (!span_contains_pixel(batch->clip.y, batch->clip.height, y) ||
+                    !span_contains_pixel(instance->y, instance->height, y))
+                    continue;
                 for (uint32_t x = start_x; x < end_x; x += 1) {
-                    if (!span_contains_pixel(batch->clip.x, batch->clip.width, x) || !span_contains_pixel(instance->x, instance->width, x)) continue;
+                    if (!span_contains_pixel(batch->clip.x, batch->clip.width, x) ||
+                        !span_contains_pixel(instance->x, instance->width, x))
+                        continue;
                     double alpha = instance->color.alpha / 255.0;
-                    double source[4] = {instance->color.blue / 255.0, instance->color.green / 255.0, instance->color.red / 255.0, 1.0};
+                    double source[4] = {instance->color.blue / 255.0, instance->color.green / 255.0,
+                                        instance->color.red / 255.0, 1.0};
                     double factor = alpha;
                     if (instance->kind == DrawKind::Glyph) {
-                        uint32_t texel = atlas_texel_index(&atlas.coverage, instance->atlas_x, instance->atlas_y, instance->x, instance->y, x, y);
+                        uint32_t texel = atlas_texel_index(&atlas.coverage, instance->atlas_x, instance->atlas_y,
+                                                           instance->x, instance->y, x, y);
                         factor = alpha * (atlas.coverage.pixels[texel] / 255.0);
                     } else if (instance->kind == DrawKind::ColorGlyph) {
-                        uint32_t texel = atlas_texel_index(&atlas.color, instance->atlas_x, instance->atlas_y, instance->x, instance->y, x, y);
-                        for (uint32_t channel = 0; channel < 4; channel += 1) source[channel] = atlas.color.pixels[texel * 4 + channel] / 255.0;
+                        uint32_t texel = atlas_texel_index(&atlas.color, instance->atlas_x, instance->atlas_y, instance->x,
+                                                           instance->y, x, y);
+                        for (uint32_t channel = 0; channel < 4; channel += 1)
+                            source[channel] = atlas.color.pixels[texel * 4 + channel] / 255.0;
                     } else if (instance->kind != DrawKind::Rectangle) {
                         factor = 0.0;
                     }
                     uint8_t *pixel = pixels + ((uint64_t)y * width + x) * 4;
                     double source_alpha = source[3] * factor;
                     for (uint32_t channel = 0; channel < 4; channel += 1) {
-                        pixel[channel] = byte_from_unit(source[channel] * factor + (pixel[channel] / 255.0) * (1.0 - source_alpha));
+                        pixel[channel] =
+                            byte_from_unit(source[channel] * factor + (pixel[channel] / 255.0) * (1.0 - source_alpha));
                     }
                 }
             }
@@ -265,7 +277,8 @@ static void test_empty_list() {
         uint8_t *frame = frame_render(background, FRAME_WIDTH, FRAME_HEIGHT);
         bool is_background = true;
         for (uint32_t y = 0; y < FRAME_HEIGHT; y += 1) {
-            for (uint32_t x = 0; x < FRAME_WIDTH; x += 1) is_background = is_background && pixel_equals(frame, FRAME_WIDTH, x, y, background);
+            for (uint32_t x = 0; x < FRAME_WIDTH; x += 1)
+                is_background = is_background && pixel_equals(frame, FRAME_WIDTH, x, y, background);
         }
         CHECK(is_background);
         arena_rewind(&arena, arena_mark);
@@ -532,7 +545,8 @@ static void test_color_glyphs() {
     // The first two instances differ only in a color that must not matter.
     bool is_same = true;
     for (uint32_t row = 10; row < 42; row += 1) {
-        is_same = is_same && memcmp(frame + ((uint64_t)row * FRAME_WIDTH + 10) * 4, frame + ((uint64_t)row * FRAME_WIDTH + 90) * 4, 64 * 4) == 0;
+        is_same = is_same && memcmp(frame + ((uint64_t)row * FRAME_WIDTH + 10) * 4,
+                                    frame + ((uint64_t)row * FRAME_WIDTH + 90) * 4, 64 * 4) == 0;
     }
     CHECK(is_same);
     CHECK(pixel_equals(frame, FRAME_WIDTH, 100, 60, BACKGROUND));
@@ -663,8 +677,10 @@ static void test_atlas_real_size() {
     atlas_paint(0, GLYPH_ATLAS_HEIGHT_MINIMUM);
     list_begin(FRAME_WIDTH, FRAME_HEIGHT);
     list_add_batch({0, 0, FRAME_WIDTH, FRAME_HEIGHT});
-    list_add_instance(DrawKind::Glyph, {0, 0, 200, 60}, GLYPH_ATLAS_COVERAGE_WIDTH - 200, GLYPH_ATLAS_HEIGHT_MINIMUM - 60, {255, 255, 255, 255});
-    list_add_instance(DrawKind::ColorGlyph, {0, 80, 200, 60}, GLYPH_ATLAS_COLOR_WIDTH - 200, GLYPH_ATLAS_HEIGHT_MINIMUM - 60, {255, 255, 255, 255});
+    list_add_instance(DrawKind::Glyph, {0, 0, 200, 60}, GLYPH_ATLAS_COVERAGE_WIDTH - 200, GLYPH_ATLAS_HEIGHT_MINIMUM - 60,
+                      {255, 255, 255, 255});
+    list_add_instance(DrawKind::ColorGlyph, {0, 80, 200, 60}, GLYPH_ATLAS_COLOR_WIDTH - 200, GLYPH_ATLAS_HEIGHT_MINIMUM - 60,
+                      {255, 255, 255, 255});
     CHECK(frame_compare(BACKGROUND, FRAME_WIDTH, FRAME_HEIGHT) <= 1);
     platform_destroy();
 }
@@ -727,7 +743,8 @@ static void test_frame_sizes() {
         platform_begin(size[0], size[1]);
         WindowState state = platform_window_state();
         CHECK(state.width == size[0] && state.height == size[1] && state.scale_factor == 2.0f);
-        CHECK(state.window_buttons_width == 0 && state.title_strip_height == 0 && state.corner_radius == 0 && !state.is_fullscreen);
+        CHECK(state.window_buttons_width == 0 && state.title_strip_height == 0 && state.corner_radius == 0 &&
+              !state.is_fullscreen);
         list_begin(100, 50);
         list_add_batch({0, 0, 100, 50});
         list_add_rectangle({0, 0, 100, 50}, {200, 100, 50, 255});
@@ -759,7 +776,8 @@ static void test_many_instances() {
             if (list.batches.count < DRAW_BATCH_LIMIT) {
                 float clip_x = (float)(random_next(&random_state) % WIDTH) - 20.0f;
                 float clip_y = (float)(random_next(&random_state) % HEIGHT) - 20.0f;
-                list_add_batch({clip_x, clip_y, (float)(random_next(&random_state) % 200), (float)(random_next(&random_state) % 120)});
+                list_add_batch(
+                    {clip_x, clip_y, (float)(random_next(&random_state) % 200), (float)(random_next(&random_state) % 120)});
             }
             uint32_t batch_instance_count = 1 + (uint32_t)(random_next(&random_state) % 11);
             for (uint32_t index = 0; index < batch_instance_count && list.instances.count < INSTANCE_COUNT; index += 1) {
@@ -772,7 +790,8 @@ static void test_many_instances() {
                 float atlas_x = (float)(random_next(&random_state) % (COLOR_WIDTH - 48));
                 float atlas_y = (float)(random_next(&random_state) % (ATLAS_HEIGHT - 32));
                 uint64_t color_bits = random_next(&random_state);
-                Color color = {(uint8_t)color_bits, (uint8_t)(color_bits >> 8), (uint8_t)(color_bits >> 16), (uint8_t)(color_bits >> 24)};
+                Color color = {(uint8_t)color_bits, (uint8_t)(color_bits >> 8), (uint8_t)(color_bits >> 16),
+                               (uint8_t)(color_bits >> 24)};
                 if (random_next(&random_state) % 4 == 0) color.alpha = 255;
                 list_add_instance(kind, {x, y, width, height}, atlas_x, atlas_y, color);
             }
@@ -801,7 +820,8 @@ static void test_instance_limit() {
     bool is_last = true;
     for (uint32_t index = DRAW_INSTANCE_LIMIT - FRAME_WIDTH * FRAME_HEIGHT; index < DRAW_INSTANCE_LIMIT; index += 1) {
         Color color = {(uint8_t)index, (uint8_t)(index >> 8), (uint8_t)(index >> 16), 255};
-        is_last = is_last && pixel_equals(frame, FRAME_WIDTH, index % FRAME_WIDTH, (index / FRAME_WIDTH) % FRAME_HEIGHT, color);
+        is_last =
+            is_last && pixel_equals(frame, FRAME_WIDTH, index % FRAME_WIDTH, (index / FRAME_WIDTH) % FRAME_HEIGHT, color);
     }
     CHECK(is_last);
     // Frames of very different sizes follow each other without disturbing one another.
@@ -818,7 +838,8 @@ static void list_add_test_pattern() {
     list_add_rectangle({8, 8, 48, 32}, {220, 50, 47, 255});
     list_add_rectangle({32, 24, 48, 32}, {133, 153, 0, 255});
     list_add_rectangle({56, 40, 48, 32}, {38, 139, 210, 128});
-    for (uint32_t index = 0; index < 16; index += 1) list_add_rectangle({(float)(120 + index * 8), 8, 8, 24}, {255, 255, 255, (uint8_t)(index * 17)});
+    for (uint32_t index = 0; index < 16; index += 1)
+        list_add_rectangle({(float)(120 + index * 8), 8, 8, 24}, {255, 255, 255, (uint8_t)(index * 17)});
     list_add_instance(DrawKind::Glyph, {120, 40, 128, 32}, 0, 0, {253, 246, 227, 255});
     list_add_instance(DrawKind::ColorGlyph, {120, 80, 128, 32}, 0, 0, {255, 255, 255, 255});
     list_add_instance(DrawKind::ColorGlyph, {120, 116, 128, 32}, 0, 0, {255, 255, 255, 96});
@@ -846,9 +867,12 @@ static bool png_read(String path, uint8_t **pixels, uint32_t *width, uint32_t *h
     uint64_t pixel_size = CGImageGetBitsPerPixel(image) / 8;
     uint64_t row_size = CGImageGetBytesPerRow(image);
     CGImageAlphaInfo alpha = CGImageGetAlphaInfo(image);
-    bool is_layout_known = CGImageGetBitsPerComponent(image) == 8 && (pixel_size == 3 || pixel_size == 4) &&
-                           ((uint32_t)CGImageGetBitmapInfo(image) & (uint32_t)kCGBitmapByteOrderMask) == (uint32_t)kCGBitmapByteOrderDefault;
-    uint64_t red_offset = alpha == kCGImageAlphaFirst || alpha == kCGImageAlphaPremultipliedFirst || alpha == kCGImageAlphaNoneSkipFirst ? 1 : 0;
+    bool is_layout_known =
+        CGImageGetBitsPerComponent(image) == 8 && (pixel_size == 3 || pixel_size == 4) &&
+        ((uint32_t)CGImageGetBitmapInfo(image) & (uint32_t)kCGBitmapByteOrderMask) == (uint32_t)kCGBitmapByteOrderDefault;
+    uint64_t red_offset =
+        alpha == kCGImageAlphaFirst || alpha == kCGImageAlphaPremultipliedFirst || alpha == kCGImageAlphaNoneSkipFirst ? 1
+                                                                                                                       : 0;
     CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(image));
     bool is_read = is_layout_known && data != nullptr;
     if (is_read) {
@@ -924,8 +948,9 @@ static void test_measurements() {
         create_times[index] = time_now_nanoseconds() - start;
     }
     uint64_t create_time = median(create_times, CREATE_COUNT);
-    printf("measure: platform_create with shader compilation, headless %ux%u, repeated in one process: %.1f ms (median of %u)\n", WIDTH,
-           HEIGHT, (double)create_time / 1.0e6, CREATE_COUNT);
+    printf(
+        "measure: platform_create with shader compilation, headless %ux%u, repeated in one process: %.1f ms (median of %u)\n",
+        WIDTH, HEIGHT, (double)create_time / 1.0e6, CREATE_COUNT);
     // The shaders are compiled by a service of the system, so there is nothing but the clock to
     // judge this by; the limit is where only a creation that hangs gets.
     CHECK(create_time < 60000000000ull);
@@ -940,7 +965,8 @@ static void test_measurements() {
         list_add_batch({0, (float)(batch_index * 32), WIDTH, 32});
         for (uint32_t index = 0; index < 400; index += 1) {
             float atlas_x = (float)((index * 16) % (GLYPH_ATLAS_COVERAGE_WIDTH - 16));
-            list_add_instance(DrawKind::Glyph, {(float)((index % 160) * 16), (float)(batch_index * 32), 16, 32}, atlas_x, 0, {220, 220, 220, 255});
+            list_add_instance(DrawKind::Glyph, {(float)((index % 160) * 16), (float)(batch_index * 32), 16, 32}, atlas_x, 0,
+                              {220, 220, 220, 255});
         }
     }
     uint64_t arena_mark = arena.used_size;
@@ -960,9 +986,10 @@ static void test_measurements() {
         encode_times[round] = platform_test_render_encode_nanoseconds();
     }
     uint64_t encode_time = median(encode_times, ROUND_COUNT);
-    printf("measure: platform_render, 20000 instances in 50 batches, %ux%u: %.3f ms on the calling thread until the frame is committed, "
-           "%.3f ms until the GPU has finished it (medians of %u)\n",
-           WIDTH, HEIGHT, (double)encode_time / 1.0e6, (double)median(render_times, ROUND_COUNT) / 1.0e6, ROUND_COUNT);
+    printf(
+        "measure: platform_render, 20000 instances in 50 batches, %ux%u: %.3f ms on the calling thread until the frame is committed, "
+        "%.3f ms until the GPU has finished it (medians of %u)\n",
+        WIDTH, HEIGHT, (double)encode_time / 1.0e6, (double)median(render_times, ROUND_COUNT) / 1.0e6, ROUND_COUNT);
     CHECK(median(thread_times, ROUND_COUNT) < 100000000ull);
 
     list_begin(WIDTH, HEIGHT);
@@ -982,17 +1009,18 @@ static void test_measurements() {
     }
     uint64_t idle_time = median(idle_times, ROUND_COUNT);
     uint64_t update_time = median(update_times, ROUND_COUNT);
-    printf("measure: atlas update of 256 x 256 coverage texels: %.3f ms (an empty frame with it %.3f ms, without %.3f ms, medians of %u)\n",
-           (double)(update_time > idle_time ? update_time - idle_time : 0) / 1.0e6, (double)update_time / 1.0e6, (double)idle_time / 1.0e6,
-           ROUND_COUNT);
+    printf(
+        "measure: atlas update of 256 x 256 coverage texels: %.3f ms (an empty frame with it %.3f ms, without %.3f ms, medians of %u)\n",
+        (double)(update_time > idle_time ? update_time - idle_time : 0) / 1.0e6, (double)update_time / 1.0e6,
+        (double)idle_time / 1.0e6, ROUND_COUNT);
     CHECK(median(thread_times, ROUND_COUNT) < 100000000ull);
 
     uint64_t start = time_now_nanoseconds();
     atlas.coverage.changed_end_x = GLYPH_ATLAS_COVERAGE_WIDTH;
     atlas.coverage.changed_end_y = GLYPH_ATLAS_HEIGHT_MINIMUM;
     platform_render(&list, &atlas, BACKGROUND);
-    printf("measure: atlas update of a whole %u x %u coverage texture: %.3f ms\n", GLYPH_ATLAS_COVERAGE_WIDTH, GLYPH_ATLAS_HEIGHT_MINIMUM,
-           milliseconds_since(start));
+    printf("measure: atlas update of a whole %u x %u coverage texture: %.3f ms\n", GLYPH_ATLAS_COVERAGE_WIDTH,
+           GLYPH_ATLAS_HEIGHT_MINIMUM, milliseconds_since(start));
     platform_destroy();
 }
 
@@ -1000,7 +1028,8 @@ static void test_measurements() {
 static void test_first_create() {
     uint64_t start = time_now_nanoseconds();
     platform_begin(2560, 1600);
-    printf("measure: first platform_create of the process with shader compilation, headless 2560x1600: %.1f ms\n", milliseconds_since(start));
+    printf("measure: first platform_create of the process with shader compilation, headless 2560x1600: %.1f ms\n",
+           milliseconds_since(start));
     platform_destroy();
 }
 

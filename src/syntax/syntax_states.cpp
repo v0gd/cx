@@ -247,7 +247,8 @@ SyntaxState syntax_states_at_line(const SyntaxStates *states, uint64_t line) {
     const SyntaxRun *items = states->runs.items;
     // The place of work first: a pass asks for the line it just recorded.
     bool is_behind_front = states->gap_start == 0 || items[states->gap_start - 1].line <= line;
-    bool is_before_back = states->gap_end == states->runs.capacity || states->line_count - items[states->gap_end].line > line;
+    bool is_before_back =
+        states->gap_end == states->runs.capacity || states->line_count - items[states->gap_end].line > line;
     if (is_behind_front && is_before_back) return syntax_states_front_state(states);
 
     uint64_t low = 0;

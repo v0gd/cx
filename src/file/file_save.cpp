@@ -33,8 +33,8 @@ static int32_t file_operation_check_access(FileOperations *operations, int32_t d
     return faccessat(directory_descriptor, name, access, AT_EACCESS | AT_SYMLINK_NOFOLLOW);
 }
 
-static int64_t file_operation_read_link(FileOperations *operations, int32_t directory_descriptor, const char *name, char *target,
-                                        uint64_t target_capacity) {
+static int64_t file_operation_read_link(FileOperations *operations, int32_t directory_descriptor, const char *name,
+                                        char *target, uint64_t target_capacity) {
     if (file_operation_is_failing(operations)) return -1;
     return readlinkat(directory_descriptor, name, target, target_capacity);
 }
@@ -71,7 +71,8 @@ static int32_t file_operation_set_flags(FileOperations *operations, int32_t desc
     return fchflags(descriptor, flags);
 }
 
-static int32_t file_operation_set_creation_time(FileOperations *operations, int32_t descriptor, struct timespec creation_time) {
+static int32_t file_operation_set_creation_time(FileOperations *operations, int32_t descriptor,
+                                                struct timespec creation_time) {
     if (file_operation_is_failing(operations)) return -1;
     struct attrlist attributes = {};
     attributes.bitmapcount = ATTR_BIT_MAP_COUNT;
@@ -85,24 +86,26 @@ static acl_t file_operation_read_access_control_list(FileOperations *operations,
     return acl_get_fd(descriptor);
 }
 
-static int32_t file_operation_set_access_control_list(FileOperations *operations, int32_t descriptor, acl_t access_control_list) {
+static int32_t file_operation_set_access_control_list(FileOperations *operations, int32_t descriptor,
+                                                      acl_t access_control_list) {
     if (file_operation_is_failing(operations)) return -1;
     return acl_set_fd(descriptor, access_control_list);
 }
 
-static int64_t file_operation_list_attributes(FileOperations *operations, int32_t descriptor, char *names, uint64_t names_capacity) {
+static int64_t file_operation_list_attributes(FileOperations *operations, int32_t descriptor, char *names,
+                                              uint64_t names_capacity) {
     if (file_operation_is_failing(operations)) return -1;
     return flistxattr(descriptor, names, names_capacity, 0);
 }
 
-static int64_t file_operation_read_attribute(FileOperations *operations, int32_t descriptor, const char *name, uint8_t *value,
-                                             uint64_t value_capacity) {
+static int64_t file_operation_read_attribute(FileOperations *operations, int32_t descriptor, const char *name,
+                                             uint8_t *value, uint64_t value_capacity) {
     if (file_operation_is_failing(operations)) return -1;
     return fgetxattr(descriptor, name, value, value_capacity, 0, 0);
 }
 
-static int32_t file_operation_set_attribute(FileOperations *operations, int32_t descriptor, const char *name, const uint8_t *value,
-                                            uint64_t value_size) {
+static int32_t file_operation_set_attribute(FileOperations *operations, int32_t descriptor, const char *name,
+                                            const uint8_t *value, uint64_t value_size) {
     if (file_operation_is_failing(operations)) return -1;
     return fsetxattr(descriptor, name, value, value_size, 0, 0);
 }
@@ -129,7 +132,8 @@ static uint32_t file_operation_read_volume_interfaces(FileOperations *operations
     attributes.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES;
     VolumeCapabilities volume = {};
     if (fgetattrlist(descriptor, &attributes, &volume, sizeof(volume), 0) != 0) return 0;
-    return volume.capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] & volume.capabilities.valid[VOL_CAPABILITIES_INTERFACES];
+    return volume.capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] &
+           volume.capabilities.valid[VOL_CAPABILITIES_INTERFACES];
 }
 
 FileResult encoded_text_write(FileOperations *operations, const EncodedText *text, int32_t descriptor, uint8_t *buffer,
@@ -195,7 +199,8 @@ static void file_target_close(FileTarget *target) {
 // Follows `path`. The descriptors of `target` are -1 or open afterwards, whatever the result, and
 // the caller closes them. With `should_make_directories` the directories that `path` itself names
 // and that are missing are made.
-static FileResult file_target_open(FileOperations *operations, String path, bool should_make_directories, FileTarget *target) {
+static FileResult file_target_open(FileOperations *operations, String path, bool should_make_directories,
+                                   FileTarget *target) {
     *target = {};
     target->directory_descriptor = -1;
     target->old_descriptor = -1;
@@ -249,7 +254,8 @@ static FileResult file_target_open(FileOperations *operations, String path, bool
         }
         if (errno == ENOENT) return FileResult::Ok;
         if (errno == ELOOP) {
-            int64_t link_size = file_operation_read_link(operations, directory_descriptor, target->name, followed_path, PATH_MAX - 1);
+            int64_t link_size =
+                file_operation_read_link(operations, directory_descriptor, target->name, followed_path, PATH_MAX - 1);
             if (link_size < 0) return file_result_from_errno(errno);
             if (link_size >= PATH_MAX - 1) return FileResult::SystemError;
             followed_path[link_size] = 0;
@@ -287,7 +293,8 @@ static void temporary_name_format(const char *name, char *temporary_name) {
         // Cut where a code point ends: file systems refuse names that are not valid UTF-8. Some
         // also refuse a name that ends with a dot or a space.
         file_name.size = utf8_step_start(file_name, TEMPORARY_NAME_FILE_NAME_SIZE_LIMIT);
-        while (file_name.size > 0 && (file_name.data[file_name.size - 1] == '.' || file_name.data[file_name.size - 1] == ' ')) {
+        while (file_name.size > 0 &&
+               (file_name.data[file_name.size - 1] == '.' || file_name.data[file_name.size - 1] == ' ')) {
             file_name.size -= 1;
         }
     }
@@ -360,7 +367,8 @@ static void attributes_keep(FileOperations *operations, int32_t old_descriptor, 
         uint8_t *value = arena_allocate(&arena, (uint64_t)value_size, 1);
         ASSERT(value != nullptr);
         value_size = file_operation_read_attribute(operations, old_descriptor, name, value, (uint64_t)value_size);
-        if (value_size >= 0) file_operation_set_attribute(operations, temporary_descriptor, name, value, (uint64_t)value_size);
+        if (value_size >= 0)
+            file_operation_set_attribute(operations, temporary_descriptor, name, value, (uint64_t)value_size);
         arena_rewind(&arena, arena_used_size);
     }
     arena_destroy(&arena);
@@ -404,7 +412,8 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
     bool has_status = file_operation_read_status(operations, temporary_descriptor, &status) == 0;
     bool has_old_owner = has_status && status.st_uid == old_status->st_uid && status.st_gid == old_status->st_gid;
     if (has_status && !has_old_owner) {
-        has_old_owner = file_operation_set_owner(operations, temporary_descriptor, old_status->st_uid, old_status->st_gid) == 0;
+        has_old_owner =
+            file_operation_set_owner(operations, temporary_descriptor, old_status->st_uid, old_status->st_gid) == 0;
         // Whoever may not give the file away may still be allowed to keep its group.
         if (!has_old_owner && status.st_gid != old_status->st_gid) {
             file_operation_set_owner(operations, temporary_descriptor, (uid_t)-1, old_status->st_gid);
@@ -441,7 +450,8 @@ static FileResult save_put_in_place(Save *save, const char *temporary_name, uint
     FileOperations *operations = save->operations;
     const FileTarget *target = &save->target;
     if ((volume_interfaces & VOL_CAP_INT_RENAME_EXCL) != 0) {
-        if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_EXCL) == 0) {
+        if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_EXCL) ==
+            0) {
             return FileResult::Ok;
         }
         if (errno == EEXIST) return FileResult::ChangedOnDisk;
@@ -472,31 +482,37 @@ static FileResult save_swap_in(Save *save, const char *temporary_name, const str
         if (!file_identity_equals(&identity, &request->expected_identity)) return FileResult::ChangedOnDisk;
     }
     if ((volume_interfaces & VOL_CAP_INT_RENAME_SWAP) != 0) {
-        if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) == 0) {
+        if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) ==
+            0) {
             FileResult result = FileResult::Ok;
             if (!request->should_overwrite_changed_file) {
                 struct stat swapped_status;
-                if (file_operation_read_status_at(operations, target->directory_descriptor, temporary_name, &swapped_status) != 0) {
+                if (file_operation_read_status_at(operations, target->directory_descriptor, temporary_name,
+                                                  &swapped_status) != 0) {
                     result = file_result_from_errno(errno);
                 } else {
                     FileIdentity swapped_identity = file_identity_from_status(&swapped_status);
-                    if (!file_identity_equals(&swapped_identity, &request->expected_identity)) result = FileResult::ChangedOnDisk;
+                    if (!file_identity_equals(&swapped_identity, &request->expected_identity))
+                        result = FileResult::ChangedOnDisk;
                 }
             }
-            if (result == FileResult::Ok && file_operation_unlink(operations, target->directory_descriptor, temporary_name) != 0) {
+            if (result == FileResult::Ok &&
+                file_operation_unlink(operations, target->directory_descriptor, temporary_name) != 0) {
                 result = file_result_from_errno(errno);
             }
             if (result == FileResult::Ok) return FileResult::Ok;
             // Not the file that was expected, or one that cannot be looked at or removed: it goes
             // back where it was. When even that fails, the path holds the new file and the other
             // one stays under the temporary name: it is not ours to remove.
-            if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) != 0) {
+            if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) !=
+                0) {
                 return FileResult::Ok;
             }
             // Whoever replaced or wrote the path while it held the new file meant the path: what
             // came back under the temporary name is theirs then, and returns to the path.
             struct stat returned_status;
-            if (file_operation_read_status_at(operations, target->directory_descriptor, temporary_name, &returned_status) == 0) {
+            if (file_operation_read_status_at(operations, target->directory_descriptor, temporary_name, &returned_status) ==
+                0) {
                 FileIdentity returned_identity = file_identity_from_status(&returned_status);
                 FileIdentity temporary_identity = file_identity_from_status(temporary_status);
                 if (!file_identity_equals(&returned_identity, &temporary_identity)) {
@@ -543,7 +559,8 @@ static FileResult save_replace(Save *save, bool *is_refused) {
         return result;
     }
 
-    if (save->text.size > 0 && file_operation_reserve(operations, temporary_descriptor, save->text.size) != 0 && errno == ENOSPC) {
+    if (save->text.size > 0 && file_operation_reserve(operations, temporary_descriptor, save->text.size) != 0 &&
+        errno == ENOSPC) {
         result = FileResult::NoSpace;
     }
     if (result == FileResult::Ok) {
@@ -553,8 +570,8 @@ static FileResult save_replace(Save *save, bool *is_refused) {
         result = file_result_from_errno(errno);
     }
     if (result == FileResult::Ok) {
-        result = encoded_text_verify(operations, &save->text, temporary_descriptor, save->buffer, save->read_buffer, save->control,
-                                     true);
+        result = encoded_text_verify(operations, &save->text, temporary_descriptor, save->buffer, save->read_buffer,
+                                     save->control, true);
     }
     if (result == FileResult::Ok && target->has_old_file) metadata_keep(operations, target, temporary_descriptor);
 
@@ -604,9 +621,11 @@ static FileResult save_check_old_file_again(Save *save) {
     if (file_operation_read_status_at(save->operations, target->directory_descriptor, target->name, &status) != 0) {
         return errno == ENOENT ? FileResult::ChangedOnDisk : file_result_from_errno(errno);
     }
-    if (status.st_dev != target->old_status.st_dev || status.st_ino != target->old_status.st_ino) return FileResult::ChangedOnDisk;
+    if (status.st_dev != target->old_status.st_dev || status.st_ino != target->old_status.st_ino)
+        return FileResult::ChangedOnDisk;
     FileIdentity identity = file_identity_from_status(&status);
-    if (!save->request->should_overwrite_changed_file && !file_identity_equals(&identity, &save->request->expected_identity)) {
+    if (!save->request->should_overwrite_changed_file &&
+        !file_identity_equals(&identity, &save->request->expected_identity)) {
         return FileResult::ChangedOnDisk;
     }
     return FileResult::Ok;
@@ -638,7 +657,8 @@ static FileResult save_rewrite_in_place(Save *save) {
     if (result == FileResult::Ok && file_operation_read_status(operations, descriptor, &status) != 0) {
         result = file_result_from_errno(errno);
     }
-    if (result == FileResult::Ok && (status.st_dev != target->old_status.st_dev || status.st_ino != target->old_status.st_ino)) {
+    if (result == FileResult::Ok &&
+        (status.st_dev != target->old_status.st_dev || status.st_ino != target->old_status.st_ino)) {
         result = FileResult::ChangedOnDisk;
     }
     if (result == FileResult::Ok) file_descriptor_set_blocking(descriptor);
@@ -652,8 +672,8 @@ static FileResult save_rewrite_in_place(Save *save) {
     recovery_files.directory_descriptor = -1;
     recovery_files.content_descriptor = -1;
     if (result == FileResult::Ok) {
-        result = file_recovery_files_create(operations, &recovery_files, &save->text, request->path, save->buffer, save->read_buffer,
-                                            save->control);
+        result = file_recovery_files_create(operations, &recovery_files, &save->text, request->path, save->buffer,
+                                            save->read_buffer, save->control);
     }
     // The recovery file may lie on the volume of the file and have taken the room that was found there.
     if (result == FileResult::Ok) {
@@ -686,7 +706,8 @@ static FileResult save_rewrite_in_place(Save *save) {
     }
     if (result == FileResult::Ok && file_operation_sync(operations, descriptor) != 0) result = FileResult::SystemError;
     if (result == FileResult::Ok) {
-        result = encoded_text_verify(operations, &save->text, descriptor, save->buffer, save->read_buffer, save->control, false);
+        result =
+            encoded_text_verify(operations, &save->text, descriptor, save->buffer, save->read_buffer, save->control, false);
     }
     if (has_changed_mode) file_operation_set_mode(operations, descriptor, old_mode);
     if (file_operation_read_status(operations, descriptor, &status) == 0) {
@@ -694,7 +715,8 @@ static FileResult save_rewrite_in_place(Save *save) {
     } else {
         result = FileResult::SystemError;
     }
-    if (result == FileResult::Ok && !file_recovery_files_remove(operations, &recovery_files)) result = FileResult::SystemError;
+    if (result == FileResult::Ok && !file_recovery_files_remove(operations, &recovery_files))
+        result = FileResult::SystemError;
     file_recovery_files_close(&recovery_files);
     file_descriptor_close(descriptor);
     return result == FileResult::Ok ? FileResult::Ok : FileResult::InPlaceRewriteIncomplete;
@@ -736,7 +758,8 @@ static FileResult save_run(Save *save) {
             }
         }
         needs_rewrite_in_place = target->old_status.st_nlink > 1;
-        if (!needs_rewrite_in_place && file_operation_check_access(operations, target->directory_descriptor, ".", W_OK | X_OK) != 0) {
+        if (!needs_rewrite_in_place &&
+            file_operation_check_access(operations, target->directory_descriptor, ".", W_OK | X_OK) != 0) {
             if (!error_is_denial(errno)) return file_result_from_errno(errno);
             needs_rewrite_in_place = true;
         }
@@ -802,7 +825,8 @@ static FileResult write_all_run(FileOperations *operations, String path, String 
     if (text.size > 0 && file_operation_reserve(operations, temporary_descriptor, text.size) != 0 && errno == ENOSPC) {
         result = FileResult::NoSpace;
     }
-    if (result == FileResult::Ok) result = encoded_text_write(operations, &text, temporary_descriptor, buffer, nullptr, false);
+    if (result == FileResult::Ok)
+        result = encoded_text_write(operations, &text, temporary_descriptor, buffer, nullptr, false);
     memory_release(buffer, FILE_TRANSFER_SIZE);
     if (result == FileResult::Ok && file_operation_sync(operations, temporary_descriptor) != 0) {
         result = file_result_from_errno(errno);

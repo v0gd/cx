@@ -17,7 +17,8 @@ uint32_t lexer_scan_number(const Lexer *lexer, uint32_t offset, uint8_t separato
             if (byte == '.' && !has_point) {
                 has_point = true;
             } else if (byte == '+' || byte == '-') {
-                bool follows_exponent = is_hexadecimal ? (previous == 'p' || previous == 'P') : (previous == 'e' || previous == 'E');
+                bool follows_exponent =
+                    is_hexadecimal ? (previous == 'p' || previous == 'P') : (previous == 'e' || previous == 'E');
                 if (!follows_exponent) break;
             } else if (separator != 0 && byte == separator && previous_is_word_byte) {
                 uint8_t next = offset + 1 < size ? data[offset + 1] : (uint8_t)0;
@@ -55,7 +56,8 @@ uint32_t lexer_scan_escape(const Lexer *lexer, uint32_t offset) {
     }
     if (kind >= '0' && kind <= '7') {
         uint32_t limit_offset = size - end_offset > 2 ? end_offset + 2 : size;
-        while (end_offset < limit_offset && lexer->data[end_offset] >= '0' && lexer->data[end_offset] <= '7') end_offset += 1;
+        while (end_offset < limit_offset && lexer->data[end_offset] >= '0' && lexer->data[end_offset] <= '7')
+            end_offset += 1;
         return end_offset;
     }
     if (kind >= 0xC0) {
@@ -121,7 +123,8 @@ static uint32_t line_find_separator(const uint8_t *data, uint32_t start_offset, 
         const void *match = memchr(data + offset, 0xE2, size - offset);
         if (match == nullptr) return size;
         offset = (uint32_t)((const uint8_t *)match - data);
-        if (size - offset >= 3 && data[offset + 1] == 0x80 && (data[offset + 2] == 0xA8 || data[offset + 2] == 0xA9)) return offset;
+        if (size - offset >= 3 && data[offset + 1] == 0x80 && (data[offset + 2] == 0xA8 || data[offset + 2] == 0xA9))
+            return offset;
         offset += 1;
     }
     return size;
@@ -156,7 +159,8 @@ SyntaxState syntax_lex_line(Language language, SyntaxState state, String line, T
     // lexing has passed it.
     bool ends_at_carriage_return = language_ends_line_at_carriage_return(language);
     bool ends_at_separator = language_ends_line_at_separator(language);
-    uint32_t carriage_return_offset = ends_at_carriage_return ? line_find_carriage_return(line.data, 0, line_size) : line_size;
+    uint32_t carriage_return_offset =
+        ends_at_carriage_return ? line_find_carriage_return(line.data, 0, line_size) : line_size;
     uint32_t separator_offset = ends_at_separator ? line_find_separator(line.data, 0, line_size) : line_size;
     uint32_t start_offset = 0;
     for (;;) {
@@ -198,19 +202,28 @@ static const LanguageName LANGUAGE_EXTENSIONS[] = {
 };
 
 static const LanguageName LANGUAGE_FILE_NAMES[] = {
-    {".bashrc", Language::Bash},       {".bash_profile", Language::Bash}, {".bash_login", Language::Bash},
-    {".bash_logout", Language::Bash},  {".bash_aliases", Language::Bash}, {".profile", Language::Bash},
-    {".zshrc", Language::Bash},        {".zshenv", Language::Bash},       {".zprofile", Language::Bash},
-    {".zlogin", Language::Bash},       {".zlogout", Language::Bash},      {"SConstruct", Language::Python},
+    {".bashrc", Language::Bash},      {".bash_profile", Language::Bash}, {".bash_login", Language::Bash},
+    {".bash_logout", Language::Bash}, {".bash_aliases", Language::Bash}, {".profile", Language::Bash},
+    {".zshrc", Language::Bash},       {".zshenv", Language::Bash},       {".zprofile", Language::Bash},
+    {".zlogin", Language::Bash},      {".zlogout", Language::Bash},      {"SConstruct", Language::Python},
     {"SConscript", Language::Python},
 };
 
 static const LanguageName LANGUAGE_INTERPRETERS[] = {
-    {"sh", Language::Bash},         {"bash", Language::Bash},         {"zsh", Language::Bash},
-    {"ksh", Language::Bash},        {"dash", Language::Bash},         {"ash", Language::Bash},
-    {"python", Language::Python},   {"pypy", Language::Python},       {"node", Language::JavaScript},
-    {"nodejs", Language::JavaScript}, {"deno", Language::JavaScript}, {"bun", Language::JavaScript},
-    {"ts-node", Language::TypeScript}, {"tsx", Language::TypeScript},
+    {"sh", Language::Bash},
+    {"bash", Language::Bash},
+    {"zsh", Language::Bash},
+    {"ksh", Language::Bash},
+    {"dash", Language::Bash},
+    {"ash", Language::Bash},
+    {"python", Language::Python},
+    {"pypy", Language::Python},
+    {"node", Language::JavaScript},
+    {"nodejs", Language::JavaScript},
+    {"deno", Language::JavaScript},
+    {"bun", Language::JavaScript},
+    {"ts-node", Language::TypeScript},
+    {"tsx", Language::TypeScript},
 };
 
 static bool shebang_is_blank(uint8_t byte) {

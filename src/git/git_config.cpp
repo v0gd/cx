@@ -195,7 +195,8 @@ bool git_config_entry_is(const GitConfigEntry *entry, String section, String key
 bool git_config_parse_integer(String text, int32_t *value) {
     uint64_t offset = 0;
     // strtoimax(), which git reads the number with, skips these six.
-    while (offset < text.size && (text.data[offset] == ' ' || (text.data[offset] >= '\t' && text.data[offset] <= '\r'))) offset += 1;
+    while (offset < text.size && (text.data[offset] == ' ' || (text.data[offset] >= '\t' && text.data[offset] <= '\r')))
+        offset += 1;
     bool is_negative = offset < text.size && text.data[offset] == '-';
     if (offset < text.size && (text.data[offset] == '-' || text.data[offset] == '+')) offset += 1;
     uint64_t base = 10;

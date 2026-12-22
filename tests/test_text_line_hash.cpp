@@ -44,7 +44,8 @@ static uint64_t reference_line_hash(uint64_t secret, String content) {
         uint8_t block[16] = {};
         memcpy(block, content.data + offset, minimum<uint64_t>(16, content.size - offset));
         uint64_t words[2] = {};
-        for (uint32_t byte_index = 0; byte_index < 16; byte_index += 1) words[byte_index / 8] |= (uint64_t)block[byte_index] << (8 * (byte_index % 8));
+        for (uint32_t byte_index = 0; byte_index < 16; byte_index += 1)
+            words[byte_index / 8] |= (uint64_t)block[byte_index] << (8 * (byte_index % 8));
         state = (reference_rotate(state) ^ reference_fold(words[0] + keys[0], words[1] + keys[1])) * keys[2];
     }
     state = (reference_rotate(state) ^ content.size) * keys[2];
@@ -105,7 +106,8 @@ static void check_document_hashes(const Document *document, Arena *arena) {
     for (uint64_t line = 0; line < texts.expected.count; line += stride) {
         if (document_hash_line(document, line) != texts.expected.items[line]) mismatch_count += 1;
     }
-    if (document_hash_line(document, texts.expected.count - 1) != texts.expected.items[texts.expected.count - 1]) mismatch_count += 1;
+    if (document_hash_line(document, texts.expected.count - 1) != texts.expected.items[texts.expected.count - 1])
+        mismatch_count += 1;
     CHECK(mismatch_count == 0);
 }
 
@@ -169,8 +171,7 @@ static void test_edit_histories(uint64_t seed, uint64_t size, uint64_t line_term
     // Back through a part of the history and forward again: other trees, the same text at the end.
     uint64_t group = 0;
     for (uint32_t repeat = 0; repeat < 20; repeat += 1) document_undo(&document, UINT64_MAX, &group);
-    while (document_redo(&document, 7, &group) != DocumentUndoResult::NothingToDo) {
-    }
+    while (document_redo(&document, 7, &group) != DocumentUndoResult::NothingToDo) {}
     check_document_hashes(&document, &arena);
     document_destroy(&document);
 
@@ -282,7 +283,8 @@ static void test_huge_lines() {
     uint64_t second_size = 3 * step_size + 7;
     array_clear(&texts.text);
     uint8_t *bytes = array_append(&texts.text, first_size + second_size + 6);
-    for (uint64_t offset = 0; offset < texts.text.count; offset += 1) bytes[offset] = (uint8_t)('a' + random_next(&random_state) % 26);
+    for (uint64_t offset = 0; offset < texts.text.count; offset += 1)
+        bytes[offset] = (uint8_t)('a' + random_next(&random_state) % 26);
     bytes[step_size - 1] = '\r';
     bytes[2 * step_size - 1] = '\r';
     bytes[2 * step_size] = '\r';
@@ -335,7 +337,8 @@ static void test_full_and_cancelled() {
         for (uint32_t source = 0; source < 2; source += 1) {
             Array<uint64_t> hashes = array_create<uint64_t>(capacity + 1);
             *array_append(&hashes) = 77;
-            bool is_complete = source == 0 ? text_hash_lines(text, &hashes, nullptr) : document_snapshot_hash_lines(&snapshot, &hashes, nullptr);
+            bool is_complete = source == 0 ? text_hash_lines(text, &hashes, nullptr)
+                                           : document_snapshot_hash_lines(&snapshot, &hashes, nullptr);
             CHECK(is_complete == (capacity >= 4));
             CHECK(hashes.count == minimum<uint64_t>(capacity, 4) + 1 && hashes.items[0] == 77);
             CHECK(memcmp(hashes.items + 1, texts.expected.items, (hashes.count - 1) * sizeof(uint64_t)) == 0);
@@ -382,7 +385,8 @@ static void test_avalanche() {
                 uint64_t hash = line_hash({line, size});
                 line[bit / 8] ^= (uint8_t)(1 << (bit % 8));
                 uint64_t difference = hash ^ line_hash({line, size});
-                for (uint32_t hash_bit = 0; hash_bit < 64; hash_bit += 1) flip_counts[hash_bit] += (difference >> hash_bit) & 1;
+                for (uint32_t hash_bit = 0; hash_bit < 64; hash_bit += 1)
+                    flip_counts[hash_bit] += (difference >> hash_bit) & 1;
                 flipped_bit_count += (uint64_t)__builtin_popcountll(difference);
             }
             hash_pair_count += sample_count;
@@ -395,9 +399,10 @@ static void test_avalanche() {
         }
     }
     double mean_flipped_bit_count = (double)flipped_bit_count / (double)hash_pair_count;
-    printf("avalanche: %llu line pairs, %.3f of 64 hash bits flip on average; the least fair of all pairs of a line bit and a hash bit "
-           "flips with probability 0.5 +- %.4f (%llu samples each)\n",
-           (unsigned long long)hash_pair_count, mean_flipped_bit_count, worst_deviation, (unsigned long long)sample_count);
+    printf(
+        "avalanche: %llu line pairs, %.3f of 64 hash bits flip on average; the least fair of all pairs of a line bit and a hash bit "
+        "flips with probability 0.5 +- %.4f (%llu samples each)\n",
+        (unsigned long long)hash_pair_count, mean_flipped_bit_count, worst_deviation, (unsigned long long)sample_count);
     CHECK(is_every_bit_pair_fair);
     CHECK(mean_flipped_bit_count > 31.9 && mean_flipped_bit_count < 32.1);
 }
@@ -453,7 +458,8 @@ static void test_collisions_and_distribution() {
     double count = (double)line_count;
     bool is_every_bit_balanced = true;
     for (uint32_t bit = 0; bit < 64; bit += 1) {
-        is_every_bit_balanced = is_every_bit_balanced && is_near((double)bit_counts[bit], count / 2, __builtin_sqrt(count) / 2);
+        is_every_bit_balanced =
+            is_every_bit_balanced && is_near((double)bit_counts[bit], count / 2, __builtin_sqrt(count) / 2);
     }
     CHECK(is_every_bit_balanced);
     double expected_bucket_count = count / 65536.0;
@@ -480,13 +486,16 @@ static void test_collisions_and_distribution() {
     double expected_repeated_count = count * count / 8589934592.0;
     uint64_t repeated_counts[3];
     for (uint32_t slice = 0; slice < 3; slice += 1) {
-        for (uint64_t index = 0; index < line_count; index += 1) keys.items[index] = (hashes[index] >> (16 * slice)) & 0xffffffffull;
+        for (uint64_t index = 0; index < line_count; index += 1)
+            keys.items[index] = (hashes[index] >> (16 * slice)) & 0xffffffffull;
         repeated_counts[slice] = count_repeated_keys(keys.items, values.items, line_count, &scratch);
         CHECK(is_near((double)repeated_counts[slice], expected_repeated_count, __builtin_sqrt(expected_repeated_count)));
     }
-    printf("collisions: %llu among %llu lines; of their 32-bit slices %llu, %llu and %llu repeat (%.0f expected); chi-square of 65536 buckets %.0f and %.0f\n",
-           (unsigned long long)collision_count, (unsigned long long)line_count, (unsigned long long)repeated_counts[0],
-           (unsigned long long)repeated_counts[1], (unsigned long long)repeated_counts[2], expected_repeated_count, low_chi_square, high_chi_square);
+    printf(
+        "collisions: %llu among %llu lines; of their 32-bit slices %llu, %llu and %llu repeat (%.0f expected); chi-square of 65536 buckets %.0f and %.0f\n",
+        (unsigned long long)collision_count, (unsigned long long)line_count, (unsigned long long)repeated_counts[0],
+        (unsigned long long)repeated_counts[1], (unsigned long long)repeated_counts[2], expected_repeated_count,
+        low_chi_square, high_chi_square);
     array_destroy(&keys);
     array_destroy(&values);
     arena_destroy(&scratch);
@@ -509,7 +518,8 @@ static void test_secrets() {
             uint64_t size = 8 + random_next(&random_state) % (sizeof(line) - 7);
             for (uint64_t offset = 0; offset < size; offset += 1) line[offset] = (uint8_t)random_next(&random_state);
             hashes[secret_index][index] = line_hash({line, size});
-            if (index % 1000 == 0 && hashes[secret_index][index] != reference_line_hash(secrets[secret_index], {line, size})) mismatch_count += 1;
+            if (index % 1000 == 0 && hashes[secret_index][index] != reference_line_hash(secrets[secret_index], {line, size}))
+                mismatch_count += 1;
         }
         CHECK(mismatch_count == 0);
     }
@@ -537,8 +547,9 @@ static void test_secrets() {
             }
             bool is_every_bit_independent = true;
             for (uint32_t bit = 0; bit < 64; bit += 1) {
-                is_every_bit_independent = is_every_bit_independent &&
-                                           is_near((double)difference_counts[bit], LINE_COUNT / 2.0, __builtin_sqrt((double)LINE_COUNT) / 2);
+                is_every_bit_independent =
+                    is_every_bit_independent &&
+                    is_near((double)difference_counts[bit], LINE_COUNT / 2.0, __builtin_sqrt((double)LINE_COUNT) / 2);
             }
             CHECK(equal_count == 0 && is_every_bit_independent);
             // The order of two hashes agrees under both secrets for half of the pairs.
@@ -563,7 +574,8 @@ static void test_every_split() {
         uint64_t letter_percent = text_index % 2 == 0 ? 30 : 92;
         for (uint64_t offset = 0; offset < size; offset += 1) {
             bool is_letter = random_next(&random_state) % 100 < letter_percent;
-            text_bytes[offset] = is_letter ? (uint8_t)('c' + random_next(&random_state) % 20) : alphabet[random_next(&random_state) % 8];
+            text_bytes[offset] =
+                is_letter ? (uint8_t)('c' + random_next(&random_state) % 20) : alphabet[random_next(&random_state) % 8];
         }
         String text = {text_bytes, size};
         expect_line_hashes(text, &texts.expected);
@@ -572,13 +584,17 @@ static void test_every_split() {
         uint64_t line = 0;
         for (uint64_t offset = 0; offset <= size; offset += 1) {
             if (offset < size && text_bytes[offset] != '\n') continue;
-            uint64_t content_end = offset < size && offset > line_start && text_bytes[offset - 1] == '\r' ? offset - 1 : offset;
-            if (texts.expected.items[line] != reference_line_hash(TEST_SECRET, {text_bytes + line_start, content_end - line_start})) mismatch_count += 1;
+            uint64_t content_end =
+                offset < size && offset > line_start && text_bytes[offset - 1] == '\r' ? offset - 1 : offset;
+            if (texts.expected.items[line] !=
+                reference_line_hash(TEST_SECRET, {text_bytes + line_start, content_end - line_start}))
+                mismatch_count += 1;
             line_start = offset + 1;
             line += 1;
         }
         array_clear(&texts.hashes);
-        if (!text_hash_lines(text, &texts.hashes, nullptr) || !hashes_equal(&texts.hashes, &texts.expected)) mismatch_count += 1;
+        if (!text_hash_lines(text, &texts.hashes, nullptr) || !hashes_equal(&texts.hashes, &texts.expected))
+            mismatch_count += 1;
 
         constexpr uint64_t THREE_PIECE_SIZE_LIMIT = 40;
         for (uint64_t first_cut = 0; first_cut <= size; first_cut += 1) {
@@ -595,12 +611,15 @@ static void test_every_split() {
                 arena_rewind(&arena, 0);
                 CHECK(document_snapshot_create(&snapshot, &document, &arena));
                 array_clear(&texts.hashes);
-                if (!document_snapshot_hash_lines(&snapshot, &texts.hashes, nullptr) || !hashes_equal(&texts.hashes, &texts.expected)) {
+                if (!document_snapshot_hash_lines(&snapshot, &texts.hashes, nullptr) ||
+                    !hashes_equal(&texts.hashes, &texts.expected)) {
                     mismatch_count += 1;
                 }
-                for (uint64_t document_line = 0; document_line < texts.expected.count && document_line < document_line_count(&document);
+                for (uint64_t document_line = 0;
+                     document_line < texts.expected.count && document_line < document_line_count(&document);
                      document_line += 1) {
-                    if (document_hash_line(&document, document_line) != texts.expected.items[document_line]) mismatch_count += 1;
+                    if (document_hash_line(&document, document_line) != texts.expected.items[document_line])
+                        mismatch_count += 1;
                 }
                 document_destroy(&document);
                 document_count += 1;
@@ -695,7 +714,8 @@ static void measure_hashing() {
     for (uint32_t shape = 0; shape < 2; shape += 1) {
         uint64_t line_count = 1;
         if (shape == 0) {
-            for (uint64_t offset = 0; offset < size; offset += 1) bytes[offset] = offset % line_size == line_size - 1 ? (uint8_t)'\n' : (uint8_t)('a' + offset % 23);
+            for (uint64_t offset = 0; offset < size; offset += 1)
+                bytes[offset] = offset % line_size == line_size - 1 ? (uint8_t)'\n' : (uint8_t)('a' + offset % 23);
             line_count = size / line_size + 1;
         } else {
             for (uint64_t offset = 0; offset < size; offset += 1) bytes[offset] = (uint8_t)('a' + offset % 23);
@@ -729,13 +749,15 @@ static void measure_hashing() {
         uint64_t random_state = 104;
         uint64_t hash_sum = 0;
         uint64_t time_before = time_now_nanoseconds();
-        for (uint64_t index = 0; index < query_count; index += 1) hash_sum += document_hash_line(&document, random_next(&random_state) % line_count);
+        for (uint64_t index = 0; index < query_count; index += 1)
+            hash_sum += document_hash_line(&document, random_next(&random_state) % line_count);
         uint64_t line_nanoseconds = (time_now_nanoseconds() - time_before) / query_count;
         CHECK(hash_sum != 0);
-        printf("measure: %s: text_hash_lines %.0f MB/s, document_snapshot_hash_lines %.0f MB/s in one piece and %.0f MB/s in %llu pieces, "
-               "document_hash_line %llu ns per line\n",
-               shape == 0 ? "256 MB of 40-byte lines" : "one line of 256 MB", text_speed, snapshot_speed, pieces_speed,
-               (unsigned long long)snapshot.piece_count, (unsigned long long)line_nanoseconds);
+        printf(
+            "measure: %s: text_hash_lines %.0f MB/s, document_snapshot_hash_lines %.0f MB/s in one piece and %.0f MB/s in %llu pieces, "
+            "document_hash_line %llu ns per line\n",
+            shape == 0 ? "256 MB of 40-byte lines" : "one line of 256 MB", text_speed, snapshot_speed, pieces_speed,
+            (unsigned long long)snapshot.piece_count, (unsigned long long)line_nanoseconds);
         array_destroy(&edits);
         document_destroy(&document);
     }

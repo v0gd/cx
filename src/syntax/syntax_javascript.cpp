@@ -17,38 +17,38 @@ constexpr uint8_t JAVASCRIPT_CONTEXT_TEMPLATE_EXPRESSION = 1;   // "${" in a tem
 constexpr uint8_t JAVASCRIPT_CONTEXT_BRACE = 2;                 // "{" inside a template expression
 
 static constexpr Keyword JAVASCRIPT_KEYWORDS[] = {
-    {"as", TokenKind::Keyword},       {"async", TokenKind::Keyword},      {"await", TokenKind::Keyword},
-    {"break", TokenKind::Keyword},    {"case", TokenKind::Keyword},       {"catch", TokenKind::Keyword},
-    {"class", TokenKind::Keyword},    {"const", TokenKind::Keyword},      {"constructor", TokenKind::Keyword},
-    {"continue", TokenKind::Keyword}, {"debugger", TokenKind::Keyword},   {"default", TokenKind::Keyword},
-    {"delete", TokenKind::Keyword},   {"do", TokenKind::Keyword},         {"else", TokenKind::Keyword},
-    {"export", TokenKind::Keyword},   {"extends", TokenKind::Keyword},    {"finally", TokenKind::Keyword},
-    {"for", TokenKind::Keyword},      {"from", TokenKind::Keyword},       {"function", TokenKind::Keyword},
-    {"get", TokenKind::Keyword},      {"if", TokenKind::Keyword},         {"import", TokenKind::Keyword},
-    {"in", TokenKind::Keyword},       {"instanceof", TokenKind::Keyword}, {"let", TokenKind::Keyword},
-    {"new", TokenKind::Keyword},      {"of", TokenKind::Keyword},         {"return", TokenKind::Keyword},
-    {"set", TokenKind::Keyword},      {"static", TokenKind::Keyword},     {"super", TokenKind::Keyword},
-    {"switch", TokenKind::Keyword},   {"this", TokenKind::Keyword},       {"throw", TokenKind::Keyword},
-    {"try", TokenKind::Keyword},      {"typeof", TokenKind::Keyword},     {"var", TokenKind::Keyword},
-    {"void", TokenKind::Keyword},     {"while", TokenKind::Keyword},      {"with", TokenKind::Keyword},
-    {"yield", TokenKind::Keyword},
-    {"true", TokenKind::Constant},    {"false", TokenKind::Constant},     {"null", TokenKind::Constant},
-    {"undefined", TokenKind::Constant}, {"NaN", TokenKind::Constant},     {"Infinity", TokenKind::Constant},
+    {"as", TokenKind::Keyword},        {"async", TokenKind::Keyword},      {"await", TokenKind::Keyword},
+    {"break", TokenKind::Keyword},     {"case", TokenKind::Keyword},       {"catch", TokenKind::Keyword},
+    {"class", TokenKind::Keyword},     {"const", TokenKind::Keyword},      {"constructor", TokenKind::Keyword},
+    {"continue", TokenKind::Keyword},  {"debugger", TokenKind::Keyword},   {"default", TokenKind::Keyword},
+    {"delete", TokenKind::Keyword},    {"do", TokenKind::Keyword},         {"else", TokenKind::Keyword},
+    {"export", TokenKind::Keyword},    {"extends", TokenKind::Keyword},    {"finally", TokenKind::Keyword},
+    {"for", TokenKind::Keyword},       {"from", TokenKind::Keyword},       {"function", TokenKind::Keyword},
+    {"get", TokenKind::Keyword},       {"if", TokenKind::Keyword},         {"import", TokenKind::Keyword},
+    {"in", TokenKind::Keyword},        {"instanceof", TokenKind::Keyword}, {"let", TokenKind::Keyword},
+    {"new", TokenKind::Keyword},       {"of", TokenKind::Keyword},         {"return", TokenKind::Keyword},
+    {"set", TokenKind::Keyword},       {"static", TokenKind::Keyword},     {"super", TokenKind::Keyword},
+    {"switch", TokenKind::Keyword},    {"this", TokenKind::Keyword},       {"throw", TokenKind::Keyword},
+    {"try", TokenKind::Keyword},       {"typeof", TokenKind::Keyword},     {"var", TokenKind::Keyword},
+    {"void", TokenKind::Keyword},      {"while", TokenKind::Keyword},      {"with", TokenKind::Keyword},
+    {"yield", TokenKind::Keyword},     {"true", TokenKind::Constant},      {"false", TokenKind::Constant},
+    {"null", TokenKind::Constant},     {"undefined", TokenKind::Constant}, {"NaN", TokenKind::Constant},
+    {"Infinity", TokenKind::Constant},
 };
 
 // Words that TypeScript adds. Its keywords are all contextual: they are keywords only in front of
 // the name or type they apply to.
 static constexpr Keyword TYPESCRIPT_KEYWORDS[] = {
-    {"abstract", TokenKind::Keyword},   {"asserts", TokenKind::Keyword},   {"declare", TokenKind::Keyword},
-    {"enum", TokenKind::Keyword},       {"implements", TokenKind::Keyword}, {"infer", TokenKind::Keyword},
-    {"interface", TokenKind::Keyword},  {"is", TokenKind::Keyword},        {"keyof", TokenKind::Keyword},
-    {"module", TokenKind::Keyword},     {"namespace", TokenKind::Keyword}, {"override", TokenKind::Keyword},
-    {"private", TokenKind::Keyword},    {"protected", TokenKind::Keyword}, {"public", TokenKind::Keyword},
-    {"readonly", TokenKind::Keyword},   {"satisfies", TokenKind::Keyword}, {"type", TokenKind::Keyword},
-    {"unique", TokenKind::Keyword},
-    {"any", TokenKind::Type},           {"bigint", TokenKind::Type},       {"boolean", TokenKind::Type},
-    {"never", TokenKind::Type},         {"number", TokenKind::Type},       {"object", TokenKind::Type},
-    {"string", TokenKind::Type},        {"symbol", TokenKind::Type},       {"unknown", TokenKind::Type},
+    {"abstract", TokenKind::Keyword},  {"asserts", TokenKind::Keyword},    {"declare", TokenKind::Keyword},
+    {"enum", TokenKind::Keyword},      {"implements", TokenKind::Keyword}, {"infer", TokenKind::Keyword},
+    {"interface", TokenKind::Keyword}, {"is", TokenKind::Keyword},         {"keyof", TokenKind::Keyword},
+    {"module", TokenKind::Keyword},    {"namespace", TokenKind::Keyword},  {"override", TokenKind::Keyword},
+    {"private", TokenKind::Keyword},   {"protected", TokenKind::Keyword},  {"public", TokenKind::Keyword},
+    {"readonly", TokenKind::Keyword},  {"satisfies", TokenKind::Keyword},  {"type", TokenKind::Keyword},
+    {"unique", TokenKind::Keyword},    {"any", TokenKind::Type},           {"bigint", TokenKind::Type},
+    {"boolean", TokenKind::Type},      {"never", TokenKind::Type},         {"number", TokenKind::Type},
+    {"object", TokenKind::Type},       {"string", TokenKind::Type},        {"symbol", TokenKind::Type},
+    {"unknown", TokenKind::Type},
 };
 
 static constexpr auto JAVASCRIPT_KEYWORD_TABLE = keyword_table_make(JAVASCRIPT_KEYWORDS);
@@ -120,7 +120,8 @@ static void javascript_lex_template(Lexer *lexer, JavascriptLine *line, uint32_t
         }
         // With every tracked level in use the expression could not be told from a brace when it
         // closes, so the template is lexed without it.
-        if (byte == '$' && size - offset >= 2 && data[offset + 1] == '{' && lexer->state.context_depth < SYNTAX_CONTEXT_DEPTH_LIMIT) {
+        if (byte == '$' && size - offset >= 2 && data[offset + 1] == '{' &&
+            lexer->state.context_depth < SYNTAX_CONTEXT_DEPTH_LIMIT) {
             lexer_add_token(lexer, piece_start_offset, offset, TokenKind::String);
             lexer_add_token(lexer, offset, offset + 2, TokenKind::StringEscape);
             state_push_context(&lexer->state, JAVASCRIPT_CONTEXT_TEMPLATE_EXPRESSION);
@@ -313,7 +314,8 @@ static void javascript_lex_code(Lexer *lexer, JavascriptLine *line) {
             lexer->offset = offset + 2;
         } else if (character_has(byte, CHARACTER_OPERATOR)) {
             uint32_t end_offset = offset + 1;
-            while (end_offset < lexer->size && character_has(data[end_offset], CHARACTER_OPERATOR) && data[end_offset] != '/') {
+            while (end_offset < lexer->size && character_has(data[end_offset], CHARACTER_OPERATOR) &&
+                   data[end_offset] != '/') {
                 end_offset += 1;
             }
             lexer_add_token(lexer, offset, end_offset, TokenKind::Operator);
@@ -321,7 +323,8 @@ static void javascript_lex_code(Lexer *lexer, JavascriptLine *line) {
             line->is_after_value = false;
         } else if (byte == '@' && (character_has(next, CHARACTER_IDENTIFIER_START) || next == '$')) {
             uint32_t end_offset = offset + 1;
-            while (end_offset < lexer->size && (javascript_is_identifier_byte(data[end_offset]) || data[end_offset] == '.')) {
+            while (end_offset < lexer->size &&
+                   (javascript_is_identifier_byte(data[end_offset]) || data[end_offset] == '.')) {
                 end_offset += 1;
             }
             lexer_add_token(lexer, offset, end_offset, TokenKind::Preprocessor);
@@ -361,7 +364,8 @@ void javascript_lex_line(Lexer *lexer, bool is_typescript) {
     }
 
     uint32_t start_offset = lexer->offset;
-    bool is_hashbang = start_offset == 0 && line.mode == JAVASCRIPT_MODE_CODE && state->context_depth == 0 && lexer_matches(lexer, 0, "#!");
+    bool is_hashbang =
+        start_offset == 0 && line.mode == JAVASCRIPT_MODE_CODE && state->context_depth == 0 && lexer_matches(lexer, 0, "#!");
     if (is_hashbang) {
         lexer_add_token(lexer, 0, lexer->size, TokenKind::Comment);
         lexer->offset = lexer->size;

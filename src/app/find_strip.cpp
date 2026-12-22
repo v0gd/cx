@@ -1168,7 +1168,8 @@ static void find_strip_update_replace_all(App *app) {
     }
     Document *document = find_strip_replace_document(app);
     if (document == nullptr) {
-        bool is_untouched = strip->replace_state == FindStripReplaceState::Applying && strip->replace_applied_edit_count == 0;
+        bool is_untouched =
+            strip->replace_state == FindStripReplaceState::Applying && strip->replace_applied_edit_count == 0;
         find_strip_report(app, MessageKind::Warning,
                           is_untouched
                               ? string_literal("the document changed while replace all searched: nothing was replaced")

@@ -223,7 +223,8 @@ static int32_t model_bracket(const Model *model, String pattern, uint64_t offset
 
 // Whether pattern[pattern_offset..] matches text[text_offset..] by trying everything. With
 // `is_path_name` a '/' is matched only by a '/' and by "**" between separators.
-static bool model_match(Model *model, String pattern, uint64_t pattern_offset, String text, uint64_t text_offset, bool is_path_name) {
+static bool model_match(Model *model, String pattern, uint64_t pattern_offset, String text, uint64_t text_offset,
+                        bool is_path_name) {
     model->step_count += 1;
     if (model->step_count > MODEL_STEP_LIMIT) {
         model->has_given_up = true;
@@ -242,7 +243,8 @@ static bool model_match(Model *model, String pattern, uint64_t pattern_offset, S
                                                pattern.data[run_end_offset + 1] == '/';
             is_spanning = run_end_offset - pattern_offset >= 2 && is_behind_separator &&
                           (run_end_offset == pattern.size || is_before_separator || is_before_escaped_separator);
-            if (is_spanning && is_before_separator && model_match(model, pattern, run_end_offset + 1, text, text_offset, true)) {
+            if (is_spanning && is_before_separator &&
+                model_match(model, pattern, run_end_offset + 1, text, text_offset, true)) {
                 return true;
             }
         }
@@ -301,8 +303,10 @@ static bool model_pattern_matches(Model *model, const ModelPattern *pattern, Str
     // matcher, for which that rest is a whole pattern.
     uint64_t literal_size = 0;
     while (literal_size < text.size && !model_is_special(text.data[literal_size])) literal_size += 1;
-    if (path.size < literal_size || !model_bytes_equal(model->is_case_insensitive, text.data, path.data, literal_size)) return false;
-    return model_match(model, string_slice(text, literal_size, text.size), 0, string_slice(path, literal_size, path.size), 0, true);
+    if (path.size < literal_size || !model_bytes_equal(model->is_case_insensitive, text.data, path.data, literal_size))
+        return false;
+    return model_match(model, string_slice(text, literal_size, text.size), 0, string_slice(path, literal_size, path.size), 0,
+                       true);
 }
 
 enum struct ModelDecision : uint8_t {
@@ -403,11 +407,13 @@ static IgnoreFixture ignore_fixture_create() {
 
     StringBuilder arguments = string_builder_create(8192, &fixture.arena);
     string_builder_append(&arguments, string_literal("init -q work"));
-    CHECK(git_fixture_run(&fixture.git, fixture.git.root_path, string_builder_string(&arguments), &fixture.arena, 0, nullptr) == 0);
+    CHECK(git_fixture_run(&fixture.git, fixture.git.root_path, string_builder_string(&arguments), &fixture.arena, 0,
+                          nullptr) == 0);
     arguments = string_builder_create(8192, &fixture.arena);
     string_builder_append(&arguments, string_literal("config core.excludesFile "));
     shell_append_quoted(&arguments, fixture.global_excludes_path);
-    CHECK(git_fixture_run(&fixture.git, fixture.work_tree_path, string_builder_string(&arguments), &fixture.arena, 0, nullptr) == 0);
+    CHECK(git_fixture_run(&fixture.git, fixture.work_tree_path, string_builder_string(&arguments), &fixture.arena, 0,
+                          nullptr) == 0);
     // Names reach git through its standard input exactly as the test wrote them.
     CHECK(git_fixture_run(&fixture.git, fixture.work_tree_path, string_literal("config core.precomposeunicode false"),
                           &fixture.arena, 0, nullptr) == 0);
@@ -457,8 +463,8 @@ static void git_check_ignore(IgnoreFixture *fixture, const String *paths, uint32
     String output = {};
     // The exit status is 1 when no path is ignored.
     // A record holds the path, the path of a pattern file that lies beside or above it, and a pattern line.
-    int32_t status = git_fixture_run(&fixture->git, fixture->work_tree_path, string_builder_string(&arguments), &fixture->arena,
-                                     input_size * 3 + (uint64_t)path_count * 512 + 65536, &output);
+    int32_t status = git_fixture_run(&fixture->git, fixture->work_tree_path, string_builder_string(&arguments),
+                                     &fixture->arena, input_size * 3 + (uint64_t)path_count * 512 + 65536, &output);
     CHECK(status == 0 || status == 1);
 
     // Each record is: source, line number, pattern, path, every one followed by a zero byte.
@@ -552,7 +558,9 @@ static const RuleSet RULE_SETS[] = {
     // Comments, blank lines, line terminators, the byte order mark.
     {"# c\n\n#x\nfoo\n", "+foo|-#x|-# c", false},
     {"foo\r\nbar\r\nba\rz\n", "+foo|+bar|-foo\r|+ba\rz", false},
-    {"\xEF\xBB\xBF" "foo\nbar", "+foo|+bar", false},
+    {"\xEF\xBB\xBF"
+     "foo\nbar",
+     "+foo|+bar", false},
     {"\xEF\xBB\xBF#foo\nbar\n", "-foo|-#foo|+bar", false},
     // Negation, and the order of lines.
     {"*.o\n!keep.o\n", "+a.o|-keep.o|-d/keep.o|+d/x.o", false},
@@ -632,8 +640,8 @@ static void test_rules(IgnoreFixture *fixture) {
             if (rule_set->is_case_insensitive != is_case_insensitive) continue;
             String path = paths[query_index];
             model_reset(fixture->model, is_case_insensitive);
-            model_add_file(fixture->model, ModelFileKind::DirectoryFile, string_slice(path, 0, string_find_byte(path, '/', 0)),
-                           string_from_c_string(rule_set->patterns));
+            model_add_file(fixture->model, ModelFileKind::DirectoryFile,
+                           string_slice(path, 0, string_find_byte(path, '/', 0)), string_from_c_string(rule_set->patterns));
             bool is_ignored = git_ignore_is_path_ignored(&ignore, path, is_directory[query_index]);
             bool is_ignored_by_model = model_is_path_ignored(fixture->model, path, is_directory[query_index]);
             bool is_as_expected = is_ignored == is_expected_ignored[query_index] &&
@@ -643,8 +651,8 @@ static void test_rules(IgnoreFixture *fixture) {
             if (!is_as_expected) {
                 fprintf(stderr, "rule set %u, path '", rule_set_of_query[query_index]);
                 test_print_bytes(path);
-                fprintf(stderr, "': expected %d, git_ignore %d, model %d, git %d\n", is_expected_ignored[query_index], is_ignored,
-                        is_ignored_by_model, is_ignored_by_git[query_index]);
+                fprintf(stderr, "': expected %d, git_ignore %d, model %d, git %d\n", is_expected_ignored[query_index],
+                        is_ignored, is_ignored_by_model, is_ignored_by_git[query_index]);
             }
         }
         CHECK(!ignore.is_truncated && ignore.depth == 0 && ignore.directory_path_size == 0);
@@ -734,16 +742,81 @@ static String random_path(uint64_t *random_state, const Scenario *scenario, Aren
 }
 
 static const char *const PATTERN_TOKENS[] = {
-    "a", "a", "a", "b", "b", "A", "B", ".", "-", "ab", "*", "*", "*", "?", "?", "**", "/", "/", "/", "**/", "/**", "/**/", "*/", "/*",
-    "[ab]", "[!a]", "[^b]", "[a-b]", "[A-B]", "[!a-b]", "[]a]", "[a-]", "[-a]", "[a\\]]", "[\\a]", "[a/b]", "[.-b]",
-    "[[:alpha:]]", "[[:upper:]]", "[[:lower:]]", "[[:digit:].]", "[![:alpha:]]", "[[:punct:]]", "[[:alnum:]-]",
-    "[[:alpha:]", "[[:nope:]]", "[a", "[", "]", "[]", "[!]", "[[:]", "[[:a]",
-    "\\a", "\\A", "\\*", "\\?", "\\[", "\\\\", "\\/", "\\ ", "\\!", "\\#", "\\-", " ", "!", "#", "^", ":",
+    "a",
+    "a",
+    "a",
+    "b",
+    "b",
+    "A",
+    "B",
+    ".",
+    "-",
+    "ab",
+    "*",
+    "*",
+    "*",
+    "?",
+    "?",
+    "**",
+    "/",
+    "/",
+    "/",
+    "**/",
+    "/**",
+    "/**/",
+    "*/",
+    "/*",
+    "[ab]",
+    "[!a]",
+    "[^b]",
+    "[a-b]",
+    "[A-B]",
+    "[!a-b]",
+    "[]a]",
+    "[a-]",
+    "[-a]",
+    "[a\\]]",
+    "[\\a]",
+    "[a/b]",
+    "[.-b]",
+    "[[:alpha:]]",
+    "[[:upper:]]",
+    "[[:lower:]]",
+    "[[:digit:].]",
+    "[![:alpha:]]",
+    "[[:punct:]]",
+    "[[:alnum:]-]",
+    "[[:alpha:]",
+    "[[:nope:]]",
+    "[a",
+    "[",
+    "]",
+    "[]",
+    "[!]",
+    "[[:]",
+    "[[:a]",
+    "\\a",
+    "\\A",
+    "\\*",
+    "\\?",
+    "\\[",
+    "\\\\",
+    "\\/",
+    "\\ ",
+    "\\!",
+    "\\#",
+    "\\-",
+    " ",
+    "!",
+    "#",
+    "^",
+    ":",
 };
 
 // One pattern line without its terminator: tokens strung together, or a path of the scenario with
 // some of it replaced by wildcards, so that it matches more often than chance would have it.
-static void random_append_pattern(StringBuilder *line, uint64_t *random_state, const Scenario *scenario, String directory_path) {
+static void random_append_pattern(StringBuilder *line, uint64_t *random_state, const Scenario *scenario,
+                                  String directory_path) {
     static const char RAW_BYTES[] = "ab*?[]!-/\\ #^:.A";
     static const char *const REPLACEMENTS[] = {"*", "?", "[ab]", "**", "", "[!a]", "[a-b]", "[[:alpha:]]"};
     if (random_chance(random_state, 8)) {
@@ -773,7 +846,8 @@ static void random_append_pattern(StringBuilder *line, uint64_t *random_state, c
         if (prefix_roll >= 12 && prefix_roll < 22) string_builder_append(line, string_literal("**/"));
         if (prefix_roll >= 22 && prefix_roll < 27) string_builder_append(line, string_literal("*/"));
         bool should_escape = random_chance(random_state, 50);
-        uint64_t replaced_offset = random_chance(random_state, 40) ? random_below(random_state, (uint32_t)path.size) : INVALID_OFFSET;
+        uint64_t replaced_offset =
+            random_chance(random_state, 40) ? random_below(random_state, (uint32_t)path.size) : INVALID_OFFSET;
         for (uint64_t offset = 0; offset < path.size; offset += 1) {
             uint8_t byte = path.data[offset];
             if (offset == replaced_offset) {
@@ -796,14 +870,15 @@ static void random_append_pattern(StringBuilder *line, uint64_t *random_state, c
         }
         if (random_chance(random_state, 15)) string_builder_append_byte(line, '/');
     }
-    if (random_chance(random_state, 4)) string_builder_append(line, random_chance(random_state, 50) ? string_literal(" ") : string_literal("  "));
+    if (random_chance(random_state, 4))
+        string_builder_append(line, random_chance(random_state, 50) ? string_literal(" ") : string_literal("  "));
     if (random_chance(random_state, 2)) string_builder_append_byte(line, '\\');
     if (random_chance(random_state, 3)) string_builder_append_byte(line, '\r');
 }
 
 // The content of a pattern file with up to `line_limit` lines for the directory `directory_path` of the scenario.
-static String random_pattern_file(uint64_t *random_state, const Scenario *scenario, String directory_path, uint32_t line_limit,
-                                  Arena *arena) {
+static String random_pattern_file(uint64_t *random_state, const Scenario *scenario, String directory_path,
+                                  uint32_t line_limit, Arena *arena) {
     StringBuilder content = string_builder_create(1024, arena);
     if (random_chance(random_state, 3)) string_builder_append(&content, string_literal("\xEF\xBB\xBF"));
     uint32_t line_count = 1 + random_below(random_state, line_limit);
@@ -837,7 +912,8 @@ static void scenario_generate(Scenario *scenario, uint64_t *random_state, uint32
         scenario->query_count += 1;
     }
     if (random_chance(random_state, 85)) {
-        scenario_add_file(scenario, ModelFileKind::DirectoryFile, String{}, random_pattern_file(random_state, scenario, String{}, 5, arena));
+        scenario_add_file(scenario, ModelFileKind::DirectoryFile, String{},
+                          random_pattern_file(random_state, scenario, String{}, 5, arena));
     }
     uint32_t nested_file_count = random_below(random_state, 3);
     for (uint32_t nested_file_index = 0; nested_file_index < nested_file_count; nested_file_index += 1) {
@@ -848,17 +924,20 @@ static void scenario_generate(Scenario *scenario, uint64_t *random_state, uint32
         // On a file system that ignores case, two directories that differ in case only are one.
         bool is_known = false;
         for (uint32_t file_index = 0; file_index < scenario->file_count; file_index += 1) {
-            if (string_equals_ignoring_ascii_case(scenario->files[file_index].directory_path, directory_path)) is_known = true;
+            if (string_equals_ignoring_ascii_case(scenario->files[file_index].directory_path, directory_path))
+                is_known = true;
         }
         if (is_known) continue;
         scenario_add_file(scenario, ModelFileKind::DirectoryFile, directory_path,
                           random_pattern_file(random_state, scenario, directory_path, 3, arena));
     }
     if (has_repository_files && random_chance(random_state, 45)) {
-        scenario_add_file(scenario, ModelFileKind::InfoExclude, String{}, random_pattern_file(random_state, scenario, String{}, 3, arena));
+        scenario_add_file(scenario, ModelFileKind::InfoExclude, String{},
+                          random_pattern_file(random_state, scenario, String{}, 3, arena));
     }
     if (has_repository_files && random_chance(random_state, 45)) {
-        scenario_add_file(scenario, ModelFileKind::GlobalExcludes, String{}, random_pattern_file(random_state, scenario, String{}, 3, arena));
+        scenario_add_file(scenario, ModelFileKind::GlobalExcludes, String{},
+                          random_pattern_file(random_state, scenario, String{}, 3, arena));
     }
 }
 
@@ -904,7 +983,8 @@ static void test_random_patterns_against_model(IgnoreFixture *fixture) {
             if (file->kind != ModelFileKind::DirectoryFile) continue;
             git_fixture_create_directories(&fixture->git, work_tree_path, file->directory_path, arena);
             String directory_path = path_join(work_tree_path, file->directory_path, arena);
-            git_fixture_write_file(&fixture->git, path_join(directory_path, string_literal(".gitignore"), arena), file->content);
+            git_fixture_write_file(&fixture->git, path_join(directory_path, string_literal(".gitignore"), arena),
+                                   file->content);
         }
         git_fixture_write_file(&fixture->git, info_exclude_path, info_exclude_content);
         git_fixture_write_file(&fixture->git, global_excludes_path, global_excludes_content);
@@ -932,7 +1012,8 @@ static void test_random_patterns_against_model(IgnoreFixture *fixture) {
                     fprintf(stderr, "seed %llx, round %u, case-insensitive %d, path '", (unsigned long long)seed, round,
                             is_case_insensitive);
                     test_print_bytes(path);
-                    fprintf(stderr, "' (directory %d): git_ignore %d, model %d\n", is_directory, is_ignored, is_ignored_by_model);
+                    fprintf(stderr, "' (directory %d): git_ignore %d, model %d\n", is_directory, is_ignored,
+                            is_ignored_by_model);
                     scenario_print(scenario);
                 }
             }
@@ -1000,12 +1081,14 @@ static void scenario_create_entries(IgnoreFixture *fixture, const Scenario *scen
         }
         for (uint32_t file_index = 0; file_index < scenario->file_count; file_index += 1) {
             String directory_path = scenario->files[file_index].directory_path;
-            if (path_is_below_ignoring_case(path, directory_path) || string_equals_ignoring_ascii_case(path, directory_path)) {
+            if (path_is_below_ignoring_case(path, directory_path) ||
+                string_equals_ignoring_ascii_case(path, directory_path)) {
                 has_entry_below = true;
             }
         }
         if (has_entry_below) continue;
-        if (path_directory(path).size > 0) git_fixture_create_directories(&fixture->git, base_path, path_directory(path), arena);
+        if (path_directory(path).size > 0)
+            git_fixture_create_directories(&fixture->git, base_path, path_directory(path), arena);
         const char *entry_path = fixture_c_path(fixture, path_join(base_path, path, arena));
         if (roll < 18) {
             symlink(".", entry_path);
@@ -1084,7 +1167,8 @@ static void test_random_patterns_against_git(IgnoreFixture *fixture) {
             git_round->set_directory_paths[set_index] = set_directory_path;
             work_tree_create_directory(fixture, set_directory_path);
             for (uint32_t file_index = 0; file_index < scenario->file_count; file_index += 1) {
-                String directory_path = relative_path_join(set_directory_path, scenario->files[file_index].directory_path, arena);
+                String directory_path =
+                    relative_path_join(set_directory_path, scenario->files[file_index].directory_path, arena);
                 work_tree_create_directory(fixture, directory_path);
                 work_tree_write_file(fixture, path_join(directory_path, string_literal(".gitignore"), arena),
                                      scenario->files[file_index].content);
@@ -1095,7 +1179,8 @@ static void test_random_patterns_against_git(IgnoreFixture *fixture) {
                 struct stat status;
                 git_round->paths[path_count] = path;
                 git_round->is_directory[path_count] =
-                    lstat(fixture_c_path(fixture, work_tree_file_path(fixture, path)), &status) == 0 && S_ISDIR(status.st_mode);
+                    lstat(fixture_c_path(fixture, work_tree_file_path(fixture, path)), &status) == 0 &&
+                    S_ISDIR(status.st_mode);
                 path_count += 1;
             }
         }
@@ -1114,7 +1199,7 @@ static void test_random_patterns_against_git(IgnoreFixture *fixture) {
                 }
                 repository_file_contents[kind_index] = string_builder_string(&content);
                 git_round->repository_files[git_round->repository_file_count] = {(ModelFileKind)kind_index, String{},
-                                                                                  repository_file_contents[kind_index]};
+                                                                                 repository_file_contents[kind_index]};
                 git_round->repository_file_count += 1;
             }
         }
@@ -1137,9 +1222,10 @@ static void test_random_patterns_against_git(IgnoreFixture *fixture) {
                     }
                     for (uint32_t file_index = 0; file_index < scenario->file_count; file_index += 1) {
                         const ScenarioFile *file = &scenario->files[file_index];
-                        model_add_file(fixture->model, file->kind,
-                                       relative_path_join(git_round->set_directory_paths[set_index], file->directory_path, arena),
-                                       file->content);
+                        model_add_file(
+                            fixture->model, file->kind,
+                            relative_path_join(git_round->set_directory_paths[set_index], file->directory_path, arena),
+                            file->content);
                     }
                 }
                 String path = git_round->paths[path_index];
@@ -1175,12 +1261,59 @@ static void test_random_patterns_against_git(IgnoreFixture *fixture) {
 // Every character class and the other kinds of bracket expression against every byte a name can hold.
 static void test_bracket_expressions_against_git(IgnoreFixture *fixture) {
     static const char *const EXPRESSIONS[] = {
-        "[[:alnum:]]", "[[:alpha:]]", "[[:blank:]]", "[[:cntrl:]]", "[[:digit:]]", "[[:graph:]]", "[[:lower:]]",
-        "[[:print:]]", "[[:punct:]]", "[[:space:]]", "[[:upper:]]", "[[:xdigit:]]", "[![:alnum:]]", "[^[:space:][:upper:]]",
-        "[a-f]", "[!a-f]", "[A-F0-9]", "[--0]", "[\\]-a]", "[]-a]", "[a-\\z]", "[\x01-\x1f]", "[\x80-\xff]", "[!\x80-\xfe]",
-        "[z-a]", "[%-%]", "[a-c-e]", "[\xe9\xc9]", "[!]]", "[^^]", "[*?]", "?", "*", "\\[", "[B-b]", "[b-B]",
-        "[[:a[[:a]", "[[:alpha:[[:alpha:]", "[[:alpha:][[:digit:]]", "[[:alpha:][:nope:]]", "[[:alpha:]-z]", "[a-[:alpha:]]",
-        "[[:]", "[[:]]", "[[::]]", "[[=a=]]", "[[.a.]]", "[\\]", "[\\-^]", "[!-/]", "[a-]", "[]-]", "[^]-]",
+        "[[:alnum:]]",
+        "[[:alpha:]]",
+        "[[:blank:]]",
+        "[[:cntrl:]]",
+        "[[:digit:]]",
+        "[[:graph:]]",
+        "[[:lower:]]",
+        "[[:print:]]",
+        "[[:punct:]]",
+        "[[:space:]]",
+        "[[:upper:]]",
+        "[[:xdigit:]]",
+        "[![:alnum:]]",
+        "[^[:space:][:upper:]]",
+        "[a-f]",
+        "[!a-f]",
+        "[A-F0-9]",
+        "[--0]",
+        "[\\]-a]",
+        "[]-a]",
+        "[a-\\z]",
+        "[\x01-\x1f]",
+        "[\x80-\xff]",
+        "[!\x80-\xfe]",
+        "[z-a]",
+        "[%-%]",
+        "[a-c-e]",
+        "[\xe9\xc9]",
+        "[!]]",
+        "[^^]",
+        "[*?]",
+        "?",
+        "*",
+        "\\[",
+        "[B-b]",
+        "[b-B]",
+        "[[:a[[:a]",
+        "[[:alpha:[[:alpha:]",
+        "[[:alpha:][[:digit:]]",
+        "[[:alpha:][:nope:]]",
+        "[[:alpha:]-z]",
+        "[a-[:alpha:]]",
+        "[[:]",
+        "[[:]]",
+        "[[::]]",
+        "[[=a=]]",
+        "[[.a.]]",
+        "[\\]",
+        "[\\-^]",
+        "[!-/]",
+        "[a-]",
+        "[]-]",
+        "[^]-]",
     };
     constexpr uint32_t EXPRESSION_COUNT = sizeof(EXPRESSIONS) / sizeof(EXPRESSIONS[0]);
     constexpr uint32_t BYTE_COUNT = 254;
@@ -1225,18 +1358,21 @@ static void test_bracket_expressions_against_git(IgnoreFixture *fixture) {
             uint32_t expression_index = path_index / BYTE_COUNT;
             if (path_index % BYTE_COUNT == 0) {
                 model_reset(fixture->model, is_case_insensitive);
-                model_add_file(fixture->model, ModelFileKind::DirectoryFile, directory_paths[expression_index], contents[expression_index]);
+                model_add_file(fixture->model, ModelFileKind::DirectoryFile, directory_paths[expression_index],
+                               contents[expression_index]);
             }
             bool is_ignored = git_ignore_is_path_ignored(&ignore, paths[path_index], false);
             bool is_ignored_by_model = model_is_path_ignored(fixture->model, paths[path_index], false);
-            bool is_agreed = is_ignored == is_ignored_by_git[path_index] && is_ignored_by_model == is_ignored_by_git[path_index];
+            bool is_agreed =
+                is_ignored == is_ignored_by_git[path_index] && is_ignored_by_model == is_ignored_by_git[path_index];
             CHECK(is_agreed);
             if (!is_agreed) {
                 fprintf(stderr, "expression '");
                 test_print_bytes(string_from_c_string(EXPRESSIONS[expression_index]));
                 fprintf(stderr, "', case-insensitive %d, path '", is_case_insensitive);
                 test_print_bytes(paths[path_index]);
-                fprintf(stderr, "': git %d, git_ignore %d, model %d\n", is_ignored_by_git[path_index], is_ignored, is_ignored_by_model);
+                fprintf(stderr, "': git %d, git_ignore %d, model %d\n", is_ignored_by_git[path_index], is_ignored,
+                        is_ignored_by_model);
             }
         }
         git_ignore_destroy(&ignore);
@@ -1307,8 +1443,10 @@ static void test_precedence(IgnoreFixture *fixture) {
     for (uint32_t file_index = 0; file_index < sizeof(FILES) / sizeof(FILES[0]); file_index += 1) {
         const TreeFile *file = &FILES[file_index];
         String content = string_from_c_string(file->content);
-        if (file->kind == ModelFileKind::GlobalExcludes) git_fixture_write_file(&fixture->git, fixture->global_excludes_path, content);
-        if (file->kind == ModelFileKind::InfoExclude) git_fixture_write_file(&fixture->git, fixture->info_exclude_path, content);
+        if (file->kind == ModelFileKind::GlobalExcludes)
+            git_fixture_write_file(&fixture->git, fixture->global_excludes_path, content);
+        if (file->kind == ModelFileKind::InfoExclude)
+            git_fixture_write_file(&fixture->git, fixture->info_exclude_path, content);
         if (file->kind != ModelFileKind::DirectoryFile) continue;
         String directory_path = string_from_c_string(file->directory_path);
         work_tree_create_directory(fixture, directory_path);
@@ -1336,7 +1474,8 @@ static void test_unusual_pattern_files(IgnoreFixture *fixture) {
     const char *patterns_c_path = fixture_c_path(fixture, patterns_path);
 
     work_tree_create_directory(fixture, string_literal("u/linked"));
-    CHECK(symlink(patterns_c_path, fixture_c_path(fixture, work_tree_file_path(fixture, string_literal("u/linked/.gitignore")))) == 0);
+    CHECK(symlink(patterns_c_path,
+                  fixture_c_path(fixture, work_tree_file_path(fixture, string_literal("u/linked/.gitignore")))) == 0);
     work_tree_create_directory(fixture, string_literal("u/directory/.gitignore"));
     work_tree_create_directory(fixture, string_literal("u/pipe"));
     CHECK(mkfifo(fixture_c_path(fixture, work_tree_file_path(fixture, string_literal("u/pipe/.gitignore"))), 0644) == 0);
@@ -1365,8 +1504,13 @@ static void test_unusual_pattern_files(IgnoreFixture *fixture) {
     CHECK(mkfifo(fixture_c_path(fixture, pipe_path), 0644) == 0);
     git_fixture_write_file(&fixture->git, unreadable_path, string_literal("hidden\n"));
     CHECK(chmod(fixture_c_path(fixture, unreadable_path), 0) == 0);
-    String unusual_paths[] = {pipe_path, directory_path, missing_path, unreadable_path, String{},
-                              string_literal("relative/\0path"), fixture->work_tree_path};
+    String unusual_paths[] = {pipe_path,
+                              directory_path,
+                              missing_path,
+                              unreadable_path,
+                              String{},
+                              string_literal("relative/\0path"),
+                              fixture->work_tree_path};
     for (uint32_t path_index = 0; path_index < sizeof(unusual_paths) / sizeof(unusual_paths[0]); path_index += 1) {
         // The superuser reads a file whatever its mode says.
         if (path_index == 3 && geteuid() == 0) continue;
@@ -1385,7 +1529,8 @@ static String test_work_tree_create(IgnoreFixture *fixture, String name) {
     return work_tree_path;
 }
 
-static void test_work_tree_write_ignore_file(IgnoreFixture *fixture, String work_tree_path, String directory_path, String content) {
+static void test_work_tree_write_ignore_file(IgnoreFixture *fixture, String work_tree_path, String directory_path,
+                                             String content) {
     Arena *arena = &fixture->arena;
     String absolute_directory_path = work_tree_path;
     if (directory_path.size > 0) {
@@ -1398,11 +1543,7 @@ static void test_work_tree_write_ignore_file(IgnoreFixture *fixture, String work
 // What the .gitignore of a directory of test_directory_stack holds; empty when it has none.
 static String stack_file_content(String directory_path) {
     static const char *const CONTENTS[] = {
-        "n1\n/a1\n*.o\n",
-        "!n1\nx/a2\n!*.o\nkeep/\n",
-        "**/a3\n/y\n!z\nx/**/n0\n",
-        "*\n!x\n!y\n!z\n",
-        "",
+        "n1\n/a1\n*.o\n", "!n1\nx/a2\n!*.o\nkeep/\n", "**/a3\n/y\n!z\nx/**/n0\n", "*\n!x\n!y\n!z\n", "",
     };
     if (directory_path.size == 0) return string_literal("n0\n/a0\nz/x/y\ny/**\n!y/x\n");
     return string_from_c_string(CONTENTS[hash_bytes(directory_path.data, directory_path.size) % 5]);
@@ -1414,7 +1555,8 @@ constexpr uint32_t STACK_DEPTH_LIMIT = 7;
 // the path are what a list kept beside them says, and names are decided as the model decides them.
 static void test_directory_stack(IgnoreFixture *fixture) {
     static const char *const CHILD_NAMES[] = {"x", "y", "z", "w"};
-    static const char *const ENTRY_NAMES[] = {"n0", "n1", "a0", "a1", "a2", "a3", "x", "y", "z", "f.o", "keep", "info", "global"};
+    static const char *const ENTRY_NAMES[] = {"n0", "n1", "a0",  "a1",   "a2",   "a3",    "x",
+                                              "y",  "z",  "f.o", "keep", "info", "global"};
     uint64_t seed = 0x1D0C5EED0003ull;
     uint64_t random_state = seed;
     Arena *arena = &fixture->arena;
@@ -1464,7 +1606,8 @@ static void test_directory_stack(IgnoreFixture *fixture) {
             path_size_at_depth[depth] = path.size;
             String name = {};
             if (depth > 0) {
-                name = string_from_c_string(CHILD_NAMES[random_chance(&random_state, 10) ? 3 : random_below(&random_state, 3)]);
+                name =
+                    string_from_c_string(CHILD_NAMES[random_chance(&random_state, 10) ? 3 : random_below(&random_state, 3)]);
                 if (path.size > 0) string_builder_append_byte(&path, '/');
                 string_builder_append(&path, name);
             }
@@ -1495,12 +1638,14 @@ static void test_directory_stack(IgnoreFixture *fixture) {
             if (offset > 0 && !is_directory_end) continue;
             String parent_path = string_slice(directory_path, 0, offset);
             String content = stack_file_content(parent_path);
-            bool has_file = content.size > 0 && path_depth(parent_path) <= 4 && string_find_byte(parent_path, 'w', 0) == INVALID_OFFSET;
+            bool has_file =
+                content.size > 0 && path_depth(parent_path) <= 4 && string_find_byte(parent_path, 'w', 0) == INVALID_OFFSET;
             if (has_file) model_add_file(fixture->model, ModelFileKind::DirectoryFile, parent_path, content);
             if (directory_path.size == 0) break;
         }
         for (uint32_t query = 0; query < 6; query += 1) {
-            String name = string_from_c_string(ENTRY_NAMES[random_below(&random_state, sizeof(ENTRY_NAMES) / sizeof(ENTRY_NAMES[0]))]);
+            String name =
+                string_from_c_string(ENTRY_NAMES[random_below(&random_state, sizeof(ENTRY_NAMES) / sizeof(ENTRY_NAMES[0]))]);
             bool is_directory = random_chance(&random_state, 40);
             String entry_path = relative_path_join(directory_path, name, arena);
             bool is_ignored_by_model = model_decide(fixture->model, entry_path, is_directory) == ModelDecision::Ignored;
@@ -1509,18 +1654,21 @@ static void test_directory_stack(IgnoreFixture *fixture) {
             if (is_ignored != is_ignored_by_model) {
                 fprintf(stderr, "seed %llx, step %u, entry '", (unsigned long long)seed, step);
                 test_print_bytes(entry_path);
-                fprintf(stderr, "' (directory %d): git_ignore %d, model %d\n", is_directory, is_ignored, is_ignored_by_model);
+                fprintf(stderr, "' (directory %d): git_ignore %d, model %d\n", is_directory, is_ignored,
+                        is_ignored_by_model);
             }
         }
     }
     while (depth > 0) {
         git_ignore_leave_directory(&ignore);
         depth -= 1;
-        CHECK(ignore.patterns.count == pattern_count_at_depth[depth] && ignore.arena.used_size == arena_used_size_at_depth[depth]);
+        CHECK(ignore.patterns.count == pattern_count_at_depth[depth] &&
+              ignore.arena.used_size == arena_used_size_at_depth[depth]);
     }
     CHECK(ignore.depth == 0 && ignore.directory_path_size == 0);
     git_ignore_leave_directory(&ignore);
-    CHECK(ignore.depth == 0 && ignore.patterns.count == pattern_count_at_depth[0] && ignore.arena.used_size == arena_used_size_at_depth[0]);
+    CHECK(ignore.depth == 0 && ignore.patterns.count == pattern_count_at_depth[0] &&
+          ignore.arena.used_size == arena_used_size_at_depth[0]);
     git_ignore_destroy(&ignore);
     CHECK(ignore.arena.memory == nullptr && ignore.patterns.items == nullptr && ignore.directory_path == nullptr);
 }
@@ -1549,7 +1697,8 @@ static void test_depth_limit(IgnoreFixture *fixture) {
         git_ignore_leave_directory(&ignore);
         CHECK(ignore.depth == enter_count - 1);
         CHECK(ignore.patterns.count == 2);
-        CHECK(git_ignore_is_ignored(&ignore, string_literal("anchored"), false) == (enter_count - 1 <= GIT_IGNORE_DEPTH_LIMIT));
+        CHECK(git_ignore_is_ignored(&ignore, string_literal("anchored"), false) ==
+              (enter_count - 1 <= GIT_IGNORE_DEPTH_LIMIT));
     }
     CHECK(ignore.directory_path_size == 0);
     git_ignore_leave_directory(&ignore);
@@ -1613,8 +1762,13 @@ static void test_invalid_directory_names(IgnoreFixture *fixture) {
     String work_tree_path = test_work_tree_create(fixture, string_literal("names-work"));
     test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, string_literal("plain\n**/anchored\n"));
     test_work_tree_write_ignore_file(fixture, work_tree_path, string_literal("a/b"), string_literal("below\n"));
-    String names[] = {String{}, string_literal("."), string_literal(".."), string_literal("a/b"), string_literal("a\0b"),
-                      string_literal("/"), string_literal("a/")};
+    String names[] = {String{},
+                      string_literal("."),
+                      string_literal(".."),
+                      string_literal("a/b"),
+                      string_literal("a\0b"),
+                      string_literal("/"),
+                      string_literal("a/")};
     for (uint32_t name_index = 0; name_index < sizeof(names) / sizeof(names[0]); name_index += 1) {
         GitIgnore ignore = {};
         git_ignore_create(&ignore, work_tree_path, String{}, String{}, false);
@@ -1675,7 +1829,8 @@ static void test_file_size_limit(IgnoreFixture *fixture) {
     GitIgnore ignore = {};
 
     // The limit falls between "straddle" and "_tail".
-    String content = pattern_file_content_create(arena, GIT_IGNORE_FILE_SIZE_LIMIT + 12, string_literal("straddle_tail\nafter\n"));
+    String content =
+        pattern_file_content_create(arena, GIT_IGNORE_FILE_SIZE_LIMIT + 12, string_literal("straddle_tail\nafter\n"));
     test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, content);
     git_ignore_create(&ignore, work_tree_path, String{}, String{}, false);
     git_ignore_enter_directory(&ignore, String{});
@@ -1813,7 +1968,8 @@ static void test_arena_limit(IgnoreFixture *fixture) {
     uint8_t *data = arena_allocate(arena, LINE_COUNT * LINE_SIZE, 1);
     ASSERT(data != nullptr);
     memset(data, 'q', LINE_COUNT * LINE_SIZE);
-    for (uint64_t line_index = 0; line_index < LINE_COUNT; line_index += 1) data[line_index * LINE_SIZE + LINE_SIZE - 1] = '\n';
+    for (uint64_t line_index = 0; line_index < LINE_COUNT; line_index += 1)
+        data[line_index * LINE_SIZE + LINE_SIZE - 1] = '\n';
     String long_name = {data, LINE_SIZE - 1};
     test_work_tree_write_ignore_file(fixture, work_tree_path, String{}, String{data, LINE_COUNT * LINE_SIZE});
     // Every directory "n/n/.../n" gets the same file under another name, which costs no disk space.
@@ -1823,7 +1979,8 @@ static void test_arena_limit(IgnoreFixture *fixture) {
         if (level > 1) string_builder_append_byte(&directory_path, '/');
         string_builder_append_byte(&directory_path, 'n');
         git_fixture_create_directories(&fixture->git, work_tree_path, string_builder_string(&directory_path), arena);
-        String file_path = path_join(path_join(work_tree_path, string_builder_string(&directory_path), arena), string_literal(".gitignore"), arena);
+        String file_path = path_join(path_join(work_tree_path, string_builder_string(&directory_path), arena),
+                                     string_literal(".gitignore"), arena);
         CHECK(link(first_file_path, fixture_c_path(fixture, file_path)) == 0);
     }
 
@@ -1879,7 +2036,8 @@ static void test_long_paths(IgnoreFixture *fixture) {
     GitIgnore ignore = {};
     git_ignore_create(&ignore, String{}, excludes_path, String{}, false);
     git_ignore_enter_directory(&ignore, String{});
-    CHECK(!ignore.is_truncated && ignore.patterns.count == 1 && git_ignore_is_ignored(&ignore, string_literal("excluded"), false));
+    CHECK(!ignore.is_truncated && ignore.patterns.count == 1 &&
+          git_ignore_is_ignored(&ignore, string_literal("excluded"), false));
     git_ignore_destroy(&ignore);
 
     // Six nested directories with names of 200 bytes, each with a .gitignore that hides its level.
@@ -1944,7 +2102,8 @@ static void test_many_stars_against_long_run(IgnoreFixture *fixture) {
     Arena *arena = &fixture->arena;
     arena_rewind(arena, 0);
     work_tree_create_directory(fixture, string_literal("stars"));
-    work_tree_write_file(fixture, string_literal("stars/.gitignore"), string_literal("a*a*a*a*a*a*b\n/x/a*a*a*a*a*a*c\n*a*a*a*a*a*a*a*d\n"));
+    work_tree_write_file(fixture, string_literal("stars/.gitignore"),
+                         string_literal("a*a*a*a*a*a*b\n/x/a*a*a*a*a*a*c\n*a*a*a*a*a*a*a*d\n"));
     GitIgnore ignore = ignore_create(fixture, false);
     const char *const suffixes[] = {"b", "c", "d"};
     for (uint32_t suffix_index = 0; suffix_index < 3; suffix_index += 1) {
@@ -1980,7 +2139,8 @@ static void test_double_stars_against_deep_path(IgnoreFixture *fixture) {
     for (uint32_t component_count = 0; component_count <= 250; component_count += 1) {
         StringBuilder path = string_builder_create(1024, arena);
         string_builder_append(&path, string_literal("deep/x"));
-        for (uint32_t component = 0; component < component_count; component += 1) string_builder_append(&path, string_literal("/a"));
+        for (uint32_t component = 0; component < component_count; component += 1)
+            string_builder_append(&path, string_literal("/a"));
         uint64_t directories_size = path.size;
         string_builder_append(&path, string_literal("/b"));
         CHECK(git_ignore_is_path_ignored(&ignore, string_builder_string(&path), false) == (component_count >= 2));
@@ -2085,16 +2245,19 @@ static void test_pattern_file_read_faults(IgnoreFixture *fixture) {
         test_read_faults.cut_path = fault_case->is_file_cut ? ignore_file_c_path : nullptr;
         test_read_faults.cut_size = fault_case->cut_size;
         git_ignore_enter_directory(&ignore, String{});
-        bool is_fault_reached = test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
+        bool is_fault_reached =
+            test_read_faults.call_count >= fault_case->fault_call_index && test_read_faults.interrupt_count == 0;
         test_read_faults = {};
         if (ignore.patterns.count != (fault_case->is_loaded ? 3u : 0u)) {
-            fprintf(stderr, "pattern file read fault case %u: %llu patterns\n", case_index, (unsigned long long)ignore.patterns.count);
+            fprintf(stderr, "pattern file read fault case %u: %llu patterns\n", case_index,
+                    (unsigned long long)ignore.patterns.count);
         }
         CHECK(is_fault_reached && !ignore.is_truncated);
         CHECK(ignore.patterns.count == (fault_case->is_loaded ? 3u : 0u));
         CHECK(git_ignore_is_ignored(&ignore, string_literal("one"), false) == fault_case->is_loaded);
         CHECK(git_ignore_is_ignored(&ignore, string_literal("three"), false) == fault_case->is_loaded);
-        CHECK(!git_ignore_is_ignored(&ignore, string_literal("tw"), false) && !git_ignore_is_ignored(&ignore, string_literal("th"), false));
+        CHECK(!git_ignore_is_ignored(&ignore, string_literal("tw"), false) &&
+              !git_ignore_is_ignored(&ignore, string_literal("th"), false));
         if (!fault_case->is_loaded) CHECK(ignore.arena.used_size == arena_used_size);
         git_ignore_leave_directory(&ignore);
         CHECK(ignore.arena.used_size == arena_used_size);
@@ -2118,7 +2281,8 @@ static void test_pattern_file_read_faults(IgnoreFixture *fixture) {
     test_open_interrupt_count = 2;
     git_ignore_enter_directory(&ignore, String{});
     CHECK(test_open_interrupt_count == 0 && ignore.patterns.count == 5 && !ignore.is_truncated);
-    CHECK(git_ignore_is_ignored(&ignore, string_literal("global"), false) && git_ignore_is_ignored(&ignore, string_literal("info"), false));
+    CHECK(git_ignore_is_ignored(&ignore, string_literal("global"), false) &&
+          git_ignore_is_ignored(&ignore, string_literal("info"), false));
     CHECK(git_ignore_is_ignored(&ignore, string_literal("two"), false));
     git_ignore_destroy(&ignore);
 }
@@ -2144,7 +2308,8 @@ static void test_call_work_limit(IgnoreFixture *fixture) {
         StringBuilder excludes = string_builder_create((excludes_other_count + 1) * (NAME_SIZE + 1), arena);
         string_builder_append(&excludes, name);
         string_builder_append_byte(&excludes, '\n');
-        for (uint64_t line_index = 0; line_index < excludes_other_count; line_index += 1) string_builder_append(&excludes, other_line);
+        for (uint64_t line_index = 0; line_index < excludes_other_count; line_index += 1)
+            string_builder_append(&excludes, other_line);
         git_fixture_write_file(&fixture->git, excludes_path, string_builder_string(&excludes));
         StringBuilder content = string_builder_create((other_count - excludes_other_count) * (NAME_SIZE + 1), arena);
         for (uint64_t line_index = excludes_other_count; line_index < other_count; line_index += 1) {
@@ -2191,8 +2356,8 @@ static void test_call_work_limit(IgnoreFixture *fixture) {
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
     TestTimes call_times = test_times_since(start_times);
     uint64_t call_nanoseconds = call_times.clock_nanoseconds / CALL_COUNT;
-    printf("git_ignore: a call given up at the work limit, with %u patterns that take 60000 steps each, takes %llu ns\n", PATTERN_COUNT,
-           (unsigned long long)call_nanoseconds);
+    printf("git_ignore: a call given up at the work limit, with %u patterns that take 60000 steps each, takes %llu ns\n",
+           PATTERN_COUNT, (unsigned long long)call_nanoseconds);
     // Generous, as in test_work_limit: without the limit of a call this is fifty times as much.
     CHECK(call_times.thread_nanoseconds / CALL_COUNT < 2000ull * 1000 * 1000);
     git_ignore_destroy(&ignore);
@@ -2311,20 +2476,23 @@ static void test_invalid_bytes(IgnoreFixture *fixture) {
     Arena *arena = &fixture->arena;
     arena_rewind(arena, 0);
     work_tree_create_directory(fixture, string_literal("bytes"));
-    work_tree_write_file(fixture, string_literal("bytes/.gitignore"),
-                         string_literal("ab\0cd\n\xff\xfe*\n[\x80-\xbf]z\ncaf\xc3\xa9\n\xc3\x89t\xc3\xa9\nlone\rcr\n\r\n\0\n#\0x\n\0#y\n"
-                                        "\xc0\xaf\n\xed\xa0\x80?\n*\xf4\x90\x80\x80\n"));
-    check_queries(fixture,
-                  "+bytes/ab|-bytes/abcd|-bytes/cd|+bytes/\xff\xfeX|+bytes/\xff\xfe|-bytes/\xff|+bytes/\x90z|-bytes/\xc0z"
-                  "|+bytes/caf\xc3\xa9|-bytes/cafe|-bytes/caf\xc3|+bytes/\xc3\x89t\xc3\xa9|-bytes/\xc3\xa9t\xc3\xa9"
-                  "|-bytes/\xc3\x89T\xc3\xa9|+bytes/lone\rcr|-bytes/lone|-bytes/y|-bytes/x|-bytes/#|-bytes/\r"
-                  "|+bytes/\xc0\xaf|+bytes/\xed\xa0\x80q|-bytes/\xed\xa0\x80|+bytes/q\xf4\x90\x80\x80|+bytes/\xf4\x90\x80\x80",
-                  false);
+    work_tree_write_file(
+        fixture, string_literal("bytes/.gitignore"),
+        string_literal("ab\0cd\n\xff\xfe*\n[\x80-\xbf]z\ncaf\xc3\xa9\n\xc3\x89t\xc3\xa9\nlone\rcr\n\r\n\0\n#\0x\n\0#y\n"
+                       "\xc0\xaf\n\xed\xa0\x80?\n*\xf4\x90\x80\x80\n"));
+    check_queries(
+        fixture,
+        "+bytes/ab|-bytes/abcd|-bytes/cd|+bytes/\xff\xfeX|+bytes/\xff\xfe|-bytes/\xff|+bytes/\x90z|-bytes/\xc0z"
+        "|+bytes/caf\xc3\xa9|-bytes/cafe|-bytes/caf\xc3|+bytes/\xc3\x89t\xc3\xa9|-bytes/\xc3\xa9t\xc3\xa9"
+        "|-bytes/\xc3\x89T\xc3\xa9|+bytes/lone\rcr|-bytes/lone|-bytes/y|-bytes/x|-bytes/#|-bytes/\r"
+        "|+bytes/\xc0\xaf|+bytes/\xed\xa0\x80q|-bytes/\xed\xa0\x80|+bytes/q\xf4\x90\x80\x80|+bytes/\xf4\x90\x80\x80",
+        false);
     // Case is folded for ASCII letters only, whatever the bytes around them are.
-    check_queries(fixture,
-                  "+bytes/AB|+bytes/CAF\xc3\xa9|-bytes/caf\xc3\x89|+bytes/\xc3\x89T\xc3\xa9|-bytes/\xc3\xa9t\xc3\xa9|+bytes/LONE\rCR"
-                  "|+bytes/\xff\xfex|+bytes/\x90Z",
-                  true);
+    check_queries(
+        fixture,
+        "+bytes/AB|+bytes/CAF\xc3\xa9|-bytes/caf\xc3\x89|+bytes/\xc3\x89T\xc3\xa9|-bytes/\xc3\xa9t\xc3\xa9|+bytes/LONE\rCR"
+        "|+bytes/\xff\xfex|+bytes/\x90Z",
+        true);
 }
 
 struct TreeNode {
@@ -2346,18 +2514,50 @@ struct WalkFrame {
 // there. Returns the number of nodes; `ignore_file_contents[node]` is empty for a directory without one.
 static uint32_t tree_generate(TreeNode *nodes, String *ignore_file_contents, uint32_t node_limit, uint32_t file_target,
                               uint64_t *random_state, Arena *arena) {
-    static const char *const DIRECTORY_NAMES[] = {"src", "lib", "build", "out", "node_modules", "test", "docs", "tmp", "cache",
-                                                  "vendor", "include", "gen", "obj", "bin", "third_party", "assets"};
-    static const char *const FILE_STEMS[] = {"main", "util", "test", "data", "gen_parser", "index", "README", "notes", "core", "x"};
-    static const char *const FILE_EXTENSIONS[] = {"c", "h", "o", "log", "tmp", "txt", "md", "pyc", "py", "a", "d", "bak", "swp"};
-    static const char *const SPECIAL_NAMES[] = {"Makefile", ".DS_Store", "core", "tags", "keep.log", "important.o", "a.out", "#x#"};
+    static const char *const DIRECTORY_NAMES[] = {"src",  "lib", "build",       "out",    "node_modules", "test",
+                                                  "docs", "tmp", "cache",       "vendor", "include",      "gen",
+                                                  "obj",  "bin", "third_party", "assets"};
+    static const char *const FILE_STEMS[] = {"main",  "util",   "test",  "data", "gen_parser",
+                                             "index", "README", "notes", "core", "x"};
+    static const char *const FILE_EXTENSIONS[] = {"c",   "h",  "o", "log", "tmp", "txt", "md",
+                                                  "pyc", "py", "a", "d",   "bak", "swp"};
+    static const char *const SPECIAL_NAMES[] = {"Makefile", ".DS_Store",   "core",  "tags",
+                                                "keep.log", "important.o", "a.out", "#x#"};
     static const char *const FILE_PATTERNS[] = {
-        "*.o", "*.log", "*.tmp", "*.py[co]", "!keep.log", "docs/**/*.md", "/src/*/gen_*", "test?.c", "!important.o", ".DS_Store",
-        "*.sw?", "!/cache/data*.txt", "**/bin/*.a", "*.d", "tags", "[Mm]akefile", "!*.h", "core", "x[0-9].*", "/lib/**/test*",
-        "*~", "\\#*#", "*.bak", "a.out", "include/**/x*.h", "/*.txt", "!*.o", "!*.log", "data*", "**/notes*.txt",
+        "*.o",
+        "*.log",
+        "*.tmp",
+        "*.py[co]",
+        "!keep.log",
+        "docs/**/*.md",
+        "/src/*/gen_*",
+        "test?.c",
+        "!important.o",
+        ".DS_Store",
+        "*.sw?",
+        "!/cache/data*.txt",
+        "**/bin/*.a",
+        "*.d",
+        "tags",
+        "[Mm]akefile",
+        "!*.h",
+        "core",
+        "x[0-9].*",
+        "/lib/**/test*",
+        "*~",
+        "\\#*#",
+        "*.bak",
+        "a.out",
+        "include/**/x*.h",
+        "/*.txt",
+        "!*.o",
+        "!*.log",
+        "data*",
+        "**/notes*.txt",
     };
-    static const char *const DIRECTORY_PATTERNS[] = {"build/", "/out", "**/tmp/", "node_modules/", "/gen/", "cache",
-                                                     "obj/**", "vendor/*/docs/", "!src/", "!/docs/", "!build/", "bin"};
+    static const char *const DIRECTORY_PATTERNS[] = {"build/", "/out",    "**/tmp/", "node_modules/",
+                                                     "/gen/",  "cache",   "obj/**",  "vendor/*/docs/",
+                                                     "!src/",  "!/docs/", "!build/", "bin"};
     constexpr uint32_t FILE_PATTERN_COUNT = sizeof(FILE_PATTERNS) / sizeof(FILE_PATTERNS[0]);
     constexpr uint32_t DIRECTORY_PATTERN_COUNT = sizeof(DIRECTORY_PATTERNS) / sizeof(DIRECTORY_PATTERNS[0]);
     uint32_t directory_target = file_target / 22 + 1;
@@ -2450,7 +2650,8 @@ static void test_walk_against_git(IgnoreFixture *fixture) {
         work_tree_create_directory(fixture, node->path);
         if (ignore_file_contents[node_index].size == 0) continue;
         ignore_file_count += 1;
-        work_tree_write_file(fixture, path_join(node->path, string_literal(".gitignore"), arena), ignore_file_contents[node_index]);
+        work_tree_write_file(fixture, path_join(node->path, string_literal(".gitignore"), arena),
+                             ignore_file_contents[node_index]);
     }
     git_fixture_write_file(&fixture->git, fixture->global_excludes_path, string_literal("*.swp\n.DS_Store\n"));
     git_fixture_write_file(&fixture->git, fixture->info_exclude_path, string_literal("*.bak\n/walk/assets/\n"));
@@ -2507,8 +2708,8 @@ static void test_walk_against_git(IgnoreFixture *fixture) {
         if (mismatch_count <= 10) {
             fprintf(stderr, "walk: '");
             test_print_bytes(nodes[node_index].path);
-            fprintf(stderr, "' (directory %d): git_ignore %d, git %d\n", nodes[node_index].is_directory, nodes[node_index].is_ignored,
-                    is_ignored_by_git[node_index]);
+            fprintf(stderr, "' (directory %d): git_ignore %d, git %d\n", nodes[node_index].is_directory,
+                    nodes[node_index].is_ignored, is_ignored_by_git[node_index]);
         }
     }
     CHECK(mismatch_count == 0);
@@ -2525,7 +2726,8 @@ static void test_walk_against_git(IgnoreFixture *fixture) {
 
 // The cost of one git_ignore_is_ignored with 200 patterns in scope, none of which matches.
 static void measure_patterns_in_scope(IgnoreFixture *fixture) {
-    static const char *const KIND_NAMES[] = {"literal names", "names with wildcards", "literal paths", "paths with wildcards"};
+    static const char *const KIND_NAMES[] = {"literal names", "names with wildcards", "literal paths",
+                                             "paths with wildcards"};
     Arena *arena = &fixture->arena;
     arena_rewind(arena, 0);
     String work_tree_path = test_work_tree_create(fixture, string_literal("measure-work"));
@@ -2545,7 +2747,8 @@ static void measure_patterns_in_scope(IgnoreFixture *fixture) {
         StringBuilder content = string_builder_create(PATTERN_COUNT * 64, arena);
         for (uint32_t pattern_index = 0; pattern_index < PATTERN_COUNT; pattern_index += 1) {
             if (kind == 0) {
-                string_builder_append(&content, pattern_index % 2 == 0 ? string_literal("module_") : string_literal("generated_"));
+                string_builder_append(&content,
+                                      pattern_index % 2 == 0 ? string_literal("module_") : string_literal("generated_"));
                 string_builder_append_uint64(&content, pattern_index + 5000);
                 string_builder_append(&content, string_literal(".cpp\n"));
             } else if (kind == 1) {

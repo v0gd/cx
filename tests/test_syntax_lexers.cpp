@@ -34,8 +34,8 @@ enum struct EndState : uint8_t {
     NotZero,
 };
 
-static void expect_tokens_from(Language language, SyntaxState start_state, String source, String expected, EndState end_state,
-                               const char *file, int32_t line_number) {
+static void expect_tokens_from(Language language, SyntaxState start_state, String source, String expected,
+                               EndState end_state, const char *file, int32_t line_number) {
     Arena arena = arena_create(RENDER_CAPACITY + 4096);
     StringBuilder rendered = string_builder_create(RENDER_CAPACITY, &arena);
     uint64_t violation_count_before = test_lexer.violation_count;
@@ -46,21 +46,26 @@ static void expect_tokens_from(Language language, SyntaxState start_state, Strin
     test_check_count += 1;
     if (!is_as_expected) {
         test_report_failure("tokens and end state as expected", file, line_number);
-        fprintf(stderr, "  language: %.*s\n  source:\n%.*s\n  expected:\n%.*s\n  actual:\n%.*s\n  end state is zero: %d, violations: %llu\n",
-                (int)language_name(language).size, (const char *)language_name(language).data, (int)source.size,
-                (const char *)source.data, (int)expected.size, (const char *)expected.data, (int)rendered.size,
-                (const char *)rendered.data, test_state_is_zero(state) ? 1 : 0,
-                (unsigned long long)(test_lexer.violation_count - violation_count_before));
+        fprintf(
+            stderr,
+            "  language: %.*s\n  source:\n%.*s\n  expected:\n%.*s\n  actual:\n%.*s\n  end state is zero: %d, violations: %llu\n",
+            (int)language_name(language).size, (const char *)language_name(language).data, (int)source.size,
+            (const char *)source.data, (int)expected.size, (const char *)expected.data, (int)rendered.size,
+            (const char *)rendered.data, test_state_is_zero(state) ? 1 : 0,
+            (unsigned long long)(test_lexer.violation_count - violation_count_before));
     }
     arena_destroy(&arena);
 }
 
-#define EXPECT_TOKENS(language, source, expected) \
-    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::Zero, __FILE__, __LINE__)
-#define EXPECT_TOKENS_OPEN(language, source, expected) \
-    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::NotZero, __FILE__, __LINE__)
-#define EXPECT_TOKENS_ANY(language, source, expected) \
-    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::Any, __FILE__, __LINE__)
+#define EXPECT_TOKENS(language, source, expected)                                                                           \
+    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::Zero, __FILE__, \
+                       __LINE__)
+#define EXPECT_TOKENS_OPEN(language, source, expected)                                                                      \
+    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::NotZero,        \
+                       __FILE__, __LINE__)
+#define EXPECT_TOKENS_ANY(language, source, expected)                                                                       \
+    expect_tokens_from(language, SyntaxState{}, string_literal(source), string_literal(expected), EndState::Any, __FILE__,  \
+                       __LINE__)
 
 static SyntaxState lex_text(Language language, SyntaxState state, String source) {
     return lex_source(language, state, source, nullptr);
@@ -70,8 +75,9 @@ static SyntaxState lex_text(Language language, SyntaxState state, String source)
 // Breaks the construct into two lines at every offset in [first_cut_offset, last_cut_offset] and
 // expects each time that the construct ends where it ends on one line: the suffix has its tokens
 // and nothing is open behind it.
-static void expect_construct_cut_anywhere(Language language, String construct, uint32_t first_cut_offset, uint32_t last_cut_offset,
-                                          String suffix, String expected_suffix, const char *file, int32_t line_number) {
+static void expect_construct_cut_anywhere(Language language, String construct, uint32_t first_cut_offset,
+                                          uint32_t last_cut_offset, String suffix, String expected_suffix, const char *file,
+                                          int32_t line_number) {
     Arena arena = arena_create(RENDER_CAPACITY + 4096);
     uint32_t failure_count = 0;
     for (uint32_t cut_offset = first_cut_offset; cut_offset <= last_cut_offset; cut_offset += 1) {
@@ -91,34 +97,38 @@ static void expect_construct_cut_anywhere(Language language, String construct, u
             if (rendered.size > 0) string_builder_append_byte(&rendered, ' ');
             string_builder_append_byte(&rendered, test_token_kind_letter(token->kind));
             string_builder_append_byte(&rendered, '[');
-            string_builder_append(&rendered, string_slice(string_builder_string(&second_line), token->start_offset, token->end_offset));
+            string_builder_append(&rendered,
+                                  string_slice(string_builder_string(&second_line), token->start_offset, token->end_offset));
             string_builder_append_byte(&rendered, ']');
         }
         if (!string_equals(string_builder_string(&rendered), expected_suffix) || !test_state_is_zero(state)) {
             failure_count += 1;
             fprintf(stderr, "  %.*s: cut at %u of %.*s: suffix lexed as %.*s\n", (int)language_name(language).size,
-                    (const char *)language_name(language).data, cut_offset, (int)construct.size, (const char *)construct.data,
-                    (int)rendered.size, (const char *)rendered.data);
+                    (const char *)language_name(language).data, cut_offset, (int)construct.size,
+                    (const char *)construct.data, (int)rendered.size, (const char *)rendered.data);
         }
         arena_rewind(&arena, used_size_before);
     }
     test_check_count += 1;
-    if (failure_count != 0) test_report_failure("the construct ends in the same place wherever it is cut", file, line_number);
+    if (failure_count != 0)
+        test_report_failure("the construct ends in the same place wherever it is cut", file, line_number);
     arena_destroy(&arena);
 }
 
-#define EXPECT_CUT_ANYWHERE(language, construct, first_cut_offset, last_cut_offset, suffix, expected_suffix)                      \
-    expect_construct_cut_anywhere(language, string_literal(construct), first_cut_offset, last_cut_offset, string_literal(suffix), \
-                                  string_literal(expected_suffix), __FILE__, __LINE__)
+#define EXPECT_CUT_ANYWHERE(language, construct, first_cut_offset, last_cut_offset, suffix, expected_suffix)                \
+    expect_construct_cut_anywhere(language, string_literal(construct), first_cut_offset, last_cut_offset,                   \
+                                  string_literal(suffix), string_literal(expected_suffix), __FILE__, __LINE__)
 
 static void test_cpp_tokens() {
     EXPECT_TOKENS(Language::Cpp, "int main() { return 0; }", "t[int] f[main] k[return] n[0]");
     EXPECT_TOKENS(Language::Cpp, "// comment", "c[// comment]");
     EXPECT_TOKENS(Language::Cpp, "x = y /* c */ + 1;", "o[=] c[/* c */] o[+] n[1]");
     EXPECT_TOKENS(Language::Cpp, "\"a\\n\\\"b\" 'c' '\\''", "s[\"a] e[\\n] e[\\\"] s[b\"] s['c'] s['] e[\\'] s[']");
-    EXPECT_TOKENS(Language::Cpp, "0x1F 1.5e-3f 1'000'000 .5 0b101u 1e+5 0x1p-3", "n[0x1F] n[1.5e-3f] n[1'000'000] n[.5] n[0b101u] n[1e+5] n[0x1p-3]");
+    EXPECT_TOKENS(Language::Cpp, "0x1F 1.5e-3f 1'000'000 .5 0b101u 1e+5 0x1p-3",
+                  "n[0x1F] n[1.5e-3f] n[1'000'000] n[.5] n[0b101u] n[1e+5] n[0x1p-3]");
     EXPECT_TOKENS(Language::Cpp, "a = 0x1e+2; b = 1.f; c = x1.y;", "o[=] n[0x1e] o[+] n[2] o[=] n[1.f] o[=]");
-    EXPECT_TOKENS(Language::Cpp, "const char *p = nullptr; if (true) sizeof(x);", "k[const] t[char] o[*] o[=] C[nullptr] k[if] C[true] k[sizeof]");
+    EXPECT_TOKENS(Language::Cpp, "const char *p = nullptr; if (true) sizeof(x);",
+                  "k[const] t[char] o[*] o[=] C[nullptr] k[if] C[true] k[sizeof]");
     EXPECT_TOKENS(Language::Cpp, "foo(bar(1), baz); uint32_t(x); NULL", "f[foo] f[bar] n[1] t[uint32_t] C[NULL]");
     EXPECT_TOKENS(Language::Cpp, "L\"x\" u'y' U\"z\" u8\"w\" Lx\"q\"", "s[L\"x\"] s[u'y'] s[U\"z\"] s[u8\"w\"] s[\"q\"]");
     EXPECT_TOKENS(Language::Cpp, "x = a / b; y = a /= 2; z = a//c", "o[=] o[/] o[=] o[/=] n[2] o[=] c[//c]");
@@ -129,7 +139,8 @@ static void test_cpp_tokens() {
     EXPECT_TOKENS(Language::Cpp, "'a", "s['a]");
     EXPECT_TOKENS(Language::Cpp, "\"unterminated", "s[\"unterminated]");
     EXPECT_TOKENS(Language::Cpp, "\"unterminated\nint x;", "s[\"unterminated]\nt[int]");
-    EXPECT_TOKENS(Language::Cpp, "'\"' \"'\" '\\\\' \"\\\\\" 1", "s['\"'] s[\"'\"] s['] e[\\\\] s['] s[\"] e[\\\\] s[\"] n[1]");
+    EXPECT_TOKENS(Language::Cpp, "'\"' \"'\" '\\\\' \"\\\\\" 1",
+                  "s['\"'] s[\"'\"] s['] e[\\\\] s['] s[\"] e[\\\\] s[\"] n[1]");
     EXPECT_TOKENS(Language::Cpp, "fooR\"(x)\" xR\"(y)\" 1", "s[\"(x)\"] s[\"(y)\"] n[1]");
     EXPECT_TOKENS(Language::Cpp, "", "");
 }
@@ -146,7 +157,8 @@ static void test_cpp_preprocessor() {
     EXPECT_TOKENS(Language::Cpp, "x = 1; #define NOT_FIRST", "o[=] n[1]");
     EXPECT_TOKENS(Language::Cpp, "/* a */ #define X", "c[/* a */] p[#define]");
     // A directive goes on behind a backslash, where '#' is the stringify operator and not a directive.
-    EXPECT_TOKENS(Language::Cpp, "#define A(x) \\\n  #x + x##1 \\\n  + 2\n#define B", "p[#define] f[A]\no[#] o[+] o[##] n[1]\no[+] n[2]\np[#define]");
+    EXPECT_TOKENS(Language::Cpp, "#define A(x) \\\n  #x + x##1 \\\n  + 2\n#define B",
+                  "p[#define] f[A]\no[#] o[+] o[##] n[1]\no[+] n[2]\np[#define]");
     EXPECT_TOKENS_OPEN(Language::Cpp, "#define A \\", "p[#define]");
     EXPECT_TOKENS(Language::Cpp, "#define A \\ \n#x", "p[#define]\np[#x]");
     EXPECT_TOKENS(Language::Cpp, "int a; \\\n#define B", "t[int]\np[#define]");
@@ -160,7 +172,8 @@ static void test_cpp_preprocessor() {
 static void test_cpp_multi_line() {
     EXPECT_TOKENS(Language::Cpp, "a /* b\nc\n d */ e(1)", "c[/* b]\nc[c]\nc[ d */] f[e] n[1]");
     EXPECT_TOKENS_OPEN(Language::Cpp, "/* never closed\n\"x\" // y", "c[/* never closed]\nc[\"x\" // y]");
-    EXPECT_TOKENS(Language::Cpp, "/*/ still open\n*/ 1 /**/ 2 /***/ 3", "c[/*/ still open]\nc[*/] n[1] c[/**/] n[2] c[/***/] n[3]");
+    EXPECT_TOKENS(Language::Cpp, "/*/ still open\n*/ 1 /**/ 2 /***/ 3",
+                  "c[/*/ still open]\nc[*/] n[1] c[/**/] n[2] c[/***/] n[3]");
     EXPECT_TOKENS(Language::Cpp, "// a \\\nb c\nint x;", "c[// a \\]\nc[b c]\nt[int]");
     EXPECT_TOKENS(Language::Cpp, "// a \\\n\\\nstill\nint x;", "c[// a \\]\nc[\\]\nc[still]\nt[int]");
     EXPECT_TOKENS(Language::Cpp, "// a \\\n\nint x;", "c[// a \\]\n\nt[int]");
@@ -170,7 +183,8 @@ static void test_cpp_multi_line() {
     EXPECT_TOKENS(Language::Cpp, "auto s = R\"x(a)\" )x\";", "k[auto] o[=] s[R\"x(a)\" )x\"]");
     EXPECT_TOKENS(Language::Cpp, "R\"(a\nb)\" 1", "s[R\"(a]\ns[b)\"] n[1]");
     EXPECT_TOKENS(Language::Cpp, "u8R\"ab(x\n)a\" )ab \"\n)ab\" 2", "s[u8R\"ab(x]\ns[)a\" )ab \"]\ns[)ab\"] n[2]");
-    EXPECT_TOKENS(Language::Cpp, "LR\"0123456789abcdef(x\n\\)0123456789abcdef\" 3", "s[LR\"0123456789abcdef(x]\ns[\\)0123456789abcdef\"] n[3]");
+    EXPECT_TOKENS(Language::Cpp, "LR\"0123456789abcdef(x\n\\)0123456789abcdef\" 3",
+                  "s[LR\"0123456789abcdef(x]\ns[\\)0123456789abcdef\"] n[3]");
     // Seventeen delimiter characters, or one that a delimiter cannot have, make an ordinary string.
     EXPECT_TOKENS(Language::Cpp, "R\"0123456789abcdefg(x\n4", "s[R\"0123456789abcdefg(x]\nn[4]");
     EXPECT_TOKENS(Language::Cpp, "R\"a b(x)a b\" 5", "s[R\"a b(x)a b\"] n[5]");
@@ -200,12 +214,16 @@ static void test_go_tokens() {
     EXPECT_TOKENS(Language::Go, "func Map[T any](xs []T, f func(T) T) []T {", "k[func] f[Map] t[any] k[func]");
     EXPECT_TOKENS(Language::Go, "func (s *Stack[T]) Push(v T) { x := func() {}; y := Map[int](xs) }",
                   "k[func] o[*] f[Push] o[:=] k[func] o[:=] t[int]");
-    EXPECT_TOKENS(Language::Go, "var x int32 = 0x1F + 1_000 + 1e-3 + 0o17 + 3i", "k[var] t[int32] o[=] n[0x1F] o[+] n[1_000] o[+] n[1e-3] o[+] n[0o17] o[+] n[3i]");
-    EXPECT_TOKENS(Language::Go, "s := \"a\\tb\" + 'c' + '\\''", "o[:=] s[\"a] e[\\t] s[b\"] o[+] s['c'] o[+] s['] e[\\'] s[']");
+    EXPECT_TOKENS(Language::Go, "var x int32 = 0x1F + 1_000 + 1e-3 + 0o17 + 3i",
+                  "k[var] t[int32] o[=] n[0x1F] o[+] n[1_000] o[+] n[1e-3] o[+] n[0o17] o[+] n[3i]");
+    EXPECT_TOKENS(Language::Go, "s := \"a\\tb\" + 'c' + '\\''",
+                  "o[:=] s[\"a] e[\\t] s[b\"] o[+] s['c'] o[+] s['] e[\\'] s[']");
     EXPECT_TOKENS(Language::Go, "x := y // comment", "o[:=] c[// comment]");
     EXPECT_TOKENS(Language::Go, "a /* b */ c <- d", "c[/* b */] o[<-]");
-    EXPECT_TOKENS(Language::Go, "for i := range items { fmt.Println(i, true, iota) }", "k[for] o[:=] k[range] f[Println] C[true] C[iota]");
-    EXPECT_TOKENS(Language::Go, "type T struct { m map[string]error; c chan any }", "k[type] k[struct] k[map] t[string] t[error] k[chan] t[any]");
+    EXPECT_TOKENS(Language::Go, "for i := range items { fmt.Println(i, true, iota) }",
+                  "k[for] o[:=] k[range] f[Println] C[true] C[iota]");
+    EXPECT_TOKENS(Language::Go, "type T struct { m map[string]error; c chan any }",
+                  "k[type] k[struct] k[map] t[string] t[error] k[chan] t[any]");
     // An interpreted string does not go on behind a backslash, and a line comment does not either.
     EXPECT_TOKENS(Language::Go, "\"abc\\\nx := 1", "s[\"abc] e[\\]\no[:=] n[1]");
     EXPECT_TOKENS(Language::Go, "// a \\\nx := 1", "c[// a \\]\no[:=] n[1]");
@@ -225,8 +243,10 @@ static void test_python_tokens() {
     EXPECT_TOKENS(Language::Python, "# comment", "c[# comment]");
     EXPECT_TOKENS(Language::Python, "x = 'a\\n' + \"b\" + r'c\\n' + b\"d\" # e",
                   "o[=] s['a] e[\\n] s['] o[+] s[\"b\"] o[+] s[r'c\\n'] o[+] s[b\"d\"] c[# e]");
-    EXPECT_TOKENS(Language::Python, "1_000 0xFF 1e-5 3.14j .5 0b1 0o7 1.", "n[1_000] n[0xFF] n[1e-5] n[3.14j] n[.5] n[0b1] n[0o7] n[1.]");
-    EXPECT_TOKENS(Language::Python, "for i in range(10): print(str(i), True, x.y)", "k[for] k[in] f[range] n[10] o[:] f[print] t[str] C[True]");
+    EXPECT_TOKENS(Language::Python, "1_000 0xFF 1e-5 3.14j .5 0b1 0o7 1.",
+                  "n[1_000] n[0xFF] n[1e-5] n[3.14j] n[.5] n[0b1] n[0o7] n[1.]");
+    EXPECT_TOKENS(Language::Python, "for i in range(10): print(str(i), True, x.y)",
+                  "k[for] k[in] f[range] n[10] o[:] f[print] t[str] C[True]");
     EXPECT_TOKENS(Language::Python, "@app.route(\"/x\")\n  @staticmethod\nx = a @ b\n@\nm @= n@o",
                   "p[@app.route] s[\"/x\"]\np[@staticmethod]\no[=] o[@]\no[@]\no[@=] o[@]");
     // "match", "case" and "type" are keywords only as the first word of a line, in front of a
@@ -248,7 +268,8 @@ static void test_python_tokens() {
                   "k[lambda] o[:] k[not] k[if] k[else] k[is] C[None] k[or] C[NotImplemented]");
     EXPECT_TOKENS(Language::Python, "rb'x' Rb\"x\" bR'x' f\"x\" F'x' fr\"x\" rf'x' u'x' br'x' t'x' tR'x'",
                   "s[rb'x'] s[Rb\"x\"] s[bR'x'] s[f\"x\"] s[F'x'] s[fr\"x\"] s[rf'x'] s[u'x'] s[br'x'] s[t'x'] s[tR'x']");
-    EXPECT_TOKENS(Language::Python, "ub'x' bb'x' abc'x' ur'x' rr'x' ff'x' x.r'y'", "s['x'] s['x'] s['x'] s['x'] s['x'] s['x'] s[r'y']");
+    EXPECT_TOKENS(Language::Python, "ub'x' bb'x' abc'x' ur'x' rr'x' ff'x' x.r'y'",
+                  "s['x'] s['x'] s['x'] s['x'] s['x'] s['x'] s[r'y']");
     EXPECT_TOKENS(Language::Python, "'a\\'b' \"c\\x41\\u00e9\\U0001F600\\101\"",
                   "s['a] e[\\'] s[b'] s[\"c] e[\\x41] e[\\u00e9] e[\\U0001F600] e[\\101] s[\"]");
     EXPECT_TOKENS(Language::Python, "r'a\\'b' r\"\\\\\" 1", "s[r'a\\'b'] s[r\"\\\\\"] n[1]");
@@ -269,16 +290,18 @@ static void test_python_format_strings() {
     EXPECT_TOKENS(Language::Python, "'{x}' b'{x}'", "s['{x}'] s[b'{x}']");
     EXPECT_TOKENS(Language::Python, "f\"\"\"a{x\ny}b\"\"\" 1", "s[f\"\"\"a] e[{]\ns[y] e[}] s[b\"\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"\"\"{x \"\"\" 1", "s[f\"\"\"] e[{] s[\"\"\"] n[1]");
-    EXPECT_TOKENS(Language::Python, "f\"{len(a) + 1:>{w}} {y != z} {n:,} {v!r}\" 1",
-                  "s[f\"] e[{] f[len] o[+] n[1] s[:>{w}] e[}] s[ ] e[{] o[!=] e[}] s[ ] e[{] s[:,] e[}] s[ ] e[{] s[!r] e[}] "
-                  "s[\"] n[1]");
+    EXPECT_TOKENS(
+        Language::Python, "f\"{len(a) + 1:>{w}} {y != z} {n:,} {v!r}\" 1",
+        "s[f\"] e[{] f[len] o[+] n[1] s[:>{w}] e[}] s[ ] e[{] o[!=] e[}] s[ ] e[{] s[:,] e[}] s[ ] e[{] s[!r] e[}] "
+        "s[\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f'{a[\"k:v\"]} {b[1:2]} {(lambda v: v)(3)} {x = }' 1",
                   "s[f'] e[{] s[\"k:v\"] e[}] s[ ] e[{] n[1] o[:] n[2] e[}] s[ ] e[{] k[lambda] o[:] n[3] e[}] s[ ] e[{] "
                   "o[=] e[}] s['] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"{f'{x:>3}' if x is not None else 0.5}\" 1",
                   "s[f\"] e[{] s[f'] e[{] s[:>3] e[}] s['] k[if] k[is] k[not] C[None] k[else] n[0.5] e[}] s[\"] n[1]");
-    EXPECT_TOKENS(Language::Python, "f\"\"\"{f'''{f\"{f'{x}'}\"}'''}\"\"\" 1",
-                  "s[f\"\"\"] e[{] s[f'''] e[{] s[f\"] e[{] s[f'] e[{] e[}] s['] e[}] s[\"] e[}] s['''] e[}] s[\"\"\"] n[1]");
+    EXPECT_TOKENS(
+        Language::Python, "f\"\"\"{f'''{f\"{f'{x}'}\"}'''}\"\"\" 1",
+        "s[f\"\"\"] e[{] s[f'''] e[{] s[f\"] e[{] s[f'] e[{] e[}] s['] e[}] s[\"] e[}] s['''] e[}] s[\"\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"{'}'}\" 1", "s[f\"] e[{] s['] e[}] s['] e[}] s[\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"\"\"{a +\nb:>3}\"\"\" 1", "s[f\"\"\"] e[{] o[+]\ns[b:>3] e[}] s[\"\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "f\"\\N{GREEK SMALL LETTER MU}{x}\" '\\N{EM DASH}' 1",
@@ -288,7 +311,8 @@ static void test_python_format_strings() {
 
 static void test_python_multi_line() {
     EXPECT_TOKENS(Language::Python, "\"\"\"doc\"\"\"", "s[\"\"\"doc\"\"\"]");
-    EXPECT_TOKENS(Language::Python, "x = \"\"\"a\nb # not a comment\n\"\"\" + 1", "o[=] s[\"\"\"a]\ns[b # not a comment]\ns[\"\"\"] o[+] n[1]");
+    EXPECT_TOKENS(Language::Python, "x = \"\"\"a\nb # not a comment\n\"\"\" + 1",
+                  "o[=] s[\"\"\"a]\ns[b # not a comment]\ns[\"\"\"] o[+] n[1]");
     EXPECT_TOKENS(Language::Python, "'''a \"\" ' '' b''' 1", "s['''a \"\" ' '' b'''] n[1]");
     EXPECT_TOKENS(Language::Python, "\"\"\"\"a\"\"\" 1", "s[\"\"\"\"a\"\"\"] n[1]");
     EXPECT_TOKENS(Language::Python, "\"\"\"a\\\"\"\" b\"\"\" 1", "s[\"\"\"a] e[\\\"] s[\"\" b\"\"\"] n[1]");
@@ -314,8 +338,9 @@ static void test_python_multi_line() {
 
 // A triple-quoted string with every prefix and both quotes, cut at every place behind its opening.
 static void test_python_prefixes() {
-    static const char *const PREFIXES[] = {"",   "r",  "R",  "u",  "U",  "b",  "B",  "f",  "F",  "t",  "T",  "rb", "rB", "Rb", "RB",
-                                           "br", "bR", "Br", "BR", "rf", "rF", "Rf", "RF", "fr", "fR", "Fr", "FR", "rt", "Rt", "tr", "TR"};
+    static const char *const PREFIXES[] = {"",   "r",  "R",  "u",  "U",  "b",  "B",  "f",  "F",  "t",  "T",
+                                           "rb", "rB", "Rb", "RB", "br", "bR", "Br", "BR", "rf", "rF", "Rf",
+                                           "RF", "fr", "fR", "Fr", "FR", "rt", "Rt", "tr", "TR"};
     Arena arena = arena_create(1 << 16);
     for (const char *prefix : PREFIXES) {
         for (uint32_t quote_index = 0; quote_index < 2; quote_index += 1) {
@@ -330,8 +355,9 @@ static void test_python_prefixes() {
             string_builder_append(&construct, quotes);
             String text = string_builder_string(&construct);
             // Not inside the closing quotes: two of them and a line end close nothing.
-            expect_construct_cut_anywhere(Language::Python, text, first_cut_offset, (uint32_t)text.size - 3, string_literal(" + 7 # d"),
-                                          string_literal("o[+] n[7] c[# d]"), __FILE__, __LINE__);
+            expect_construct_cut_anywhere(Language::Python, text, first_cut_offset, (uint32_t)text.size - 3,
+                                          string_literal(" + 7 # d"), string_literal("o[+] n[7] c[# d]"), __FILE__,
+                                          __LINE__);
             arena_rewind(&arena, 0);
         }
     }
@@ -345,14 +371,17 @@ static void test_javascript_tokens() {
     EXPECT_TOKENS(Language::JavaScript, "x /* c */ + 1 /**/", "c[/* c */] o[+] n[1] c[/**/]");
     EXPECT_TOKENS(Language::JavaScript, "/*/ still open\n*/ 1 /***/ 2", "c[/*/ still open]\nc[*/] n[1] c[/***/] n[2]");
     EXPECT_TOKENS(Language::JavaScript, "'abc\\'\nlet x", "s['abc] e[\\']\nk[let]");
-    EXPECT_TOKENS(Language::JavaScript, "0xFF 1e3 1_000n .5 0b11 0o7 1.5e-3", "n[0xFF] n[1e3] n[1_000n] n[.5] n[0b11] n[0o7] n[1.5e-3]");
-    EXPECT_TOKENS(Language::JavaScript, "'a\\n' \"b\\u{1F600}\\x41\\u00e9\"", "s['a] e[\\n] s['] s[\"b] e[\\u{1F600}] e[\\x41] e[\\u00e9] s[\"]");
+    EXPECT_TOKENS(Language::JavaScript, "0xFF 1e3 1_000n .5 0b11 0o7 1.5e-3",
+                  "n[0xFF] n[1e3] n[1_000n] n[.5] n[0b11] n[0o7] n[1.5e-3]");
+    EXPECT_TOKENS(Language::JavaScript, "'a\\n' \"b\\u{1F600}\\x41\\u00e9\"",
+                  "s['a] e[\\n] s['] s[\"b] e[\\u{1F600}] e[\\x41] e[\\u00e9] s[\"]");
     EXPECT_TOKENS(Language::JavaScript, "'unterminated\nlet x", "s['unterminated]\nk[let]");
     EXPECT_TOKENS(Language::JavaScript, "if (a === null || b !== undefined) throw new Error(NaN)",
                   "k[if] o[===] C[null] o[||] o[!==] C[undefined] k[throw] k[new] f[Error] C[NaN]");
     EXPECT_TOKENS(Language::JavaScript, "class A extends B { static #x = 1; }", "k[class] k[extends] k[static] o[=] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "x => x * 2; a?.b ?? c; $el.on(_x$)", "o[=>] o[*] n[2] o[?] o[??] f[on]");
-    EXPECT_TOKENS(Language::JavaScript, "a.return; a.class.new(); [...this.items]; f(...super.x)", "f[new] k[this] f[f] k[super]");
+    EXPECT_TOKENS(Language::JavaScript, "a.return; a.class.new(); [...this.items]; f(...super.x)",
+                  "f[new] k[this] f[f] k[super]");
     EXPECT_TOKENS(Language::JavaScript, "@Component({}) class X {}\n@a.b.c", "p[@Component] k[class]\np[@a.b.c]");
     EXPECT_TOKENS(Language::JavaScript, "#!/usr/bin/env node\nlet x\n#!x", "c[#!/usr/bin/env node]\nk[let]\nc[#!x]");
     EXPECT_TOKENS(Language::JavaScript, "interface Foo { x: number }", "o[:]");
@@ -386,8 +415,9 @@ static void test_javascript_regular_expressions() {
     EXPECT_TOKENS(Language::JavaScript, "x = y++ / 2; z = --y / 2", "o[=] o[++] o[/] n[2] o[=] o[--] o[/] n[2]");
     EXPECT_TOKENS(Language::JavaScript, "f(/a/, /b/); [/c/]; x = !/d/; y = a ? /e/ : /f/",
                   "f[f] s[/a/] s[/b/] s[/c/] o[=] o[!] s[/d/] o[=] o[?] s[/e/] o[:] s[/f/]");
-    EXPECT_TOKENS(Language::JavaScript, "this / 2; true / 2; x[0] / 2; f() / 2; 1 / 2; 'a' / 2; `a` / 2",
-                  "k[this] o[/] n[2] C[true] o[/] n[2] n[0] o[/] n[2] f[f] o[/] n[2] n[1] o[/] n[2] s['a'] o[/] n[2] s[`a`] o[/] n[2]");
+    EXPECT_TOKENS(
+        Language::JavaScript, "this / 2; true / 2; x[0] / 2; f() / 2; 1 / 2; 'a' / 2; `a` / 2",
+        "k[this] o[/] n[2] C[true] o[/] n[2] n[0] o[/] n[2] f[f] o[/] n[2] n[1] o[/] n[2] s['a'] o[/] n[2] s[`a`] o[/] n[2]");
     EXPECT_TOKENS(Language::JavaScript, "typeof /a/; case /b/: void /c/; a in /d/",
                   "k[typeof] s[/a/] k[case] s[/b/] o[:] k[void] s[/c/] k[in] s[/d/]");
     EXPECT_TOKENS(Language::JavaScript, "x = /unterminated\ny = 1", "o[=] s[/unterminated]\no[=] n[1]");
@@ -407,7 +437,8 @@ static void test_javascript_regular_expressions() {
     CHECK(test_state_is_zero(lex_text(Language::JavaScript, SyntaxState{}, string_literal("x = a +"))));
     CHECK(test_state_is_zero(lex_text(Language::TypeScript, SyntaxState{}, string_literal("f(x)"))));
     CHECK(test_state_is_zero(lex_text(Language::TypeScript, SyntaxState{}, string_literal("`a${b}`"))));
-    EXPECT_TOKENS(Language::JavaScript, "x = a // why\n\n  /* c */\n/ 2 / 3", "o[=] c[// why]\n\nc[/* c */]\no[/] n[2] o[/] n[3]");
+    EXPECT_TOKENS(Language::JavaScript, "x = a // why\n\n  /* c */\n/ 2 / 3",
+                  "o[=] c[// why]\n\nc[/* c */]\no[/] n[2] o[/] n[3]");
     EXPECT_TOKENS(Language::JavaScript, "x = a /* c\n d */ / 2 / 3", "o[=] c[/* c]\nc[ d */] o[/] n[2] o[/] n[3]");
     EXPECT_TOKENS(Language::JavaScript, "x = ( /* c\n d */ /re/ )", "o[=] c[/* c]\nc[ d */] s[/re/]");
     EXPECT_TOKENS(Language::JavaScript, "/re/", "s[/re/]");
@@ -429,15 +460,18 @@ static void test_javascript_templates() {
     EXPECT_TOKENS(Language::JavaScript, "`${ {a: {b: 1}}.a.b }` + 1", "s[`] e[${] o[:] o[:] n[1] e[}] s[`] o[+] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "`${ f(function () { return `x${1}`; }) }`",
                   "s[`] e[${] f[f] k[function] k[return] s[`x] e[${] n[1] e[}] s[`] e[}] s[`]");
-    EXPECT_TOKENS(Language::JavaScript, "`a\nb ${x\n+ 1} c\n` + 2", "s[`a]\ns[b ] e[${]\no[+] n[1] e[}] s[ c]\ns[`] o[+] n[2]");
+    EXPECT_TOKENS(Language::JavaScript, "`a\nb ${x\n+ 1} c\n` + 2",
+                  "s[`a]\ns[b ] e[${]\no[+] n[1] e[}] s[ c]\ns[`] o[+] n[2]");
     EXPECT_TOKENS(Language::JavaScript, "`${ '}' + \"}\" + /}/ } // not a comment\n` // a comment",
                   "s[`] e[${] s['}'] o[+] s[\"}\"] o[+] s[/}/] e[}] s[ // not a comment]\ns[`] c[// a comment]");
     EXPECT_TOKENS(Language::JavaScript, "`${ /* }\n} */ 1 }` + 1", "s[`] e[${] c[/* }]\nc[} */] n[1] e[}] s[`] o[+] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "`${ 'a\\\nb}' }` + 1", "s[`] e[${] s['a] e[\\]\ns[b}'] e[}] s[`] o[+] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "tag`a` / 2; `${a}` / 2; `${ b / 2 }`",
                   "s[`a`] o[/] n[2] s[`] e[${] e[}] s[`] o[/] n[2] s[`] e[${] o[/] n[2] e[}] s[`]");
-    EXPECT_TOKENS(Language::JavaScript, "`${ /re/ }` + `${\n/re/ }`", "s[`] e[${] s[/re/] e[}] s[`] o[+] s[`] e[${]\ns[/re/] e[}] s[`]");
-    EXPECT_TOKENS(Language::JavaScript, "`${ a // }\n} b` + `${ {a: 1}.a / 2 }` / 3", "s[`] e[${] c[// }]\ne[}] s[ b`] o[+] s[`] e[${] o[:] n[1] o[/] n[2] e[}] s[`] o[/] n[3]");
+    EXPECT_TOKENS(Language::JavaScript, "`${ /re/ }` + `${\n/re/ }`",
+                  "s[`] e[${] s[/re/] e[}] s[`] o[+] s[`] e[${]\ns[/re/] e[}] s[`]");
+    EXPECT_TOKENS(Language::JavaScript, "`${ a // }\n} b` + `${ {a: 1}.a / 2 }` / 3",
+                  "s[`] e[${] c[// }]\ne[}] s[ b`] o[+] s[`] e[${] o[:] n[1] o[/] n[2] e[}] s[`] o[/] n[3]");
     EXPECT_TOKENS(Language::JavaScript, "`${ xs.map(x => { return `<${x}>` }) }` + '${y}'",
                   "s[`] e[${] f[map] o[=>] k[return] s[`<] e[${] e[}] s[>`] e[}] s[`] o[+] s['${y}']");
     EXPECT_TOKENS_OPEN(Language::JavaScript, "`never closed\nlet x = '", "s[`never closed]\ns[let x = ']");
@@ -458,7 +492,8 @@ static void test_javascript_templates() {
 static void test_typescript_tokens() {
     EXPECT_TOKENS(Language::TypeScript, "interface Foo { x: number; readonly y: string }",
                   "k[interface] o[:] t[number] k[readonly] o[:] t[string]");
-    EXPECT_TOKENS(Language::TypeScript, "type A = keyof B; let type = 1; type.x; f(type)", "k[type] o[=] k[keyof] k[let] o[=] n[1] f[f]");
+    EXPECT_TOKENS(Language::TypeScript, "type A = keyof B; let type = 1; type.x; f(type)",
+                  "k[type] o[=] k[keyof] k[let] o[=] n[1] f[f]");
     EXPECT_TOKENS(Language::TypeScript, "abstract class A implements B { private x: any; public constructor() {} }",
                   "k[abstract] k[class] k[implements] k[private] o[:] t[any] k[public] k[constructor]");
     EXPECT_TOKENS(Language::TypeScript, "declare module \"m\" { enum E { A } }\nnamespace N {}",
@@ -474,12 +509,18 @@ static void test_typescript_tokens() {
 static void test_line_ends_inside_lines() {
     EXPECT_TOKENS(Language::JavaScript, "'abc\rx = 1", "s['abc] o[=] n[1]");
     EXPECT_TOKENS(Language::JavaScript, "// c\rx = 1 // d\r\ny", "c[// c] o[=] n[1] c[// d]\n");
-    EXPECT_TOKENS(Language::JavaScript, "// c\xE2\x80\xA8x = 1 // d\xE2\x80\xA9y = 'z\xE2\x80\xA8'", "c[// c] o[=] n[1] c[// d] o[=] s['z] s[']");
+    EXPECT_TOKENS(Language::JavaScript, "// c\xE2\x80\xA8x = 1 // d\xE2\x80\xA9y = 'z\xE2\x80\xA8'",
+                  "c[// c] o[=] n[1] c[// d] o[=] s['z] s[']");
     EXPECT_TOKENS(Language::JavaScript, "x = /re\xE2\x80\xA8/ 2", "o[=] s[/re] o[/] n[2]");
     EXPECT_TOKENS(Language::JavaScript, "'a\\\rb' + 1", "s['a] e[\\] s[b'] o[+] n[1]");
     // A template and a block comment go on, and U+2027 and U+202A are not line ends.
-    EXPECT_TOKENS(Language::JavaScript, "`a\rb\xE2\x80\xA8""c` /* d\re\xE2\x80\xA9""f */ 1", "s[`a] s[b] s[c`] c[/* d] c[e] c[f */] n[1]");
-    EXPECT_TOKENS(Language::JavaScript, "// c\xE2\x80\xA7x \xE2\x80\xAAy \xE2\x80 z \xE2", "c[// c\xE2\x80\xA7x \xE2\x80\xAAy \xE2\x80 z \xE2]");
+    EXPECT_TOKENS(Language::JavaScript,
+                  "`a\rb\xE2\x80\xA8"
+                  "c` /* d\re\xE2\x80\xA9"
+                  "f */ 1",
+                  "s[`a] s[b] s[c`] c[/* d] c[e] c[f */] n[1]");
+    EXPECT_TOKENS(Language::JavaScript, "// c\xE2\x80\xA7x \xE2\x80\xAAy \xE2\x80 z \xE2",
+                  "c[// c\xE2\x80\xA7x \xE2\x80\xAAy \xE2\x80 z \xE2]");
     EXPECT_TOKENS(Language::TypeScript, "// c\xE2\x80\xA8let x\r// d\rlet y", "c[// c] k[let] c[// d] k[let]");
     EXPECT_TOKENS(Language::Cpp, "// c\rint x; // d \\\rstill\r#define A \"b\rint y;",
                   "c[// c] t[int] c[// d \\] c[still] p[#define] s[\"b] t[int]");
@@ -495,30 +536,41 @@ static void test_bash_tokens() {
     EXPECT_TOKENS(Language::Bash, "echo \"hello $name\" 'single $x' $'ansi\\n\\x41'",
                   "s[\"hello ] v[$name] s[\"] s['single $x'] s[$'ansi] e[\\n] e[\\x41] s[']");
     EXPECT_TOKENS(Language::Bash, "if [ -f \"$x\" ]; then echo ok; fi", "k[if] s[\"] v[$x] s[\"] o[;] k[then] o[;] k[fi]");
-    EXPECT_TOKENS(Language::Bash, "x=1; y+=2; export PATH=$PATH:/bin", "v[x] o[=] o[;] v[y] o[+=] o[;] k[export] v[PATH] o[=] v[$PATH]");
+    EXPECT_TOKENS(Language::Bash, "x=1; y+=2; export PATH=$PATH:/bin",
+                  "v[x] o[=] o[;] v[y] o[+=] o[;] k[export] v[PATH] o[=] v[$PATH]");
     EXPECT_TOKENS(Language::Bash, "# comment\necho a # b\necho a#b $# ${#x}", "c[# comment]\nc[# b]\nv[$#] v[${#x}]");
-    EXPECT_TOKENS(Language::Bash, "${x:-default} ${arr[@]} $1 $? $$ $@ $_x $ $%", "v[${x:-default}] v[${arr[@]}] v[$1] v[$?] v[$$] v[$@] v[$_x]");
+    EXPECT_TOKENS(Language::Bash, "${x:-default} ${arr[@]} $1 $? $$ $@ $_x $ $%",
+                  "v[${x:-default}] v[${arr[@]}] v[$1] v[$?] v[$$] v[$@] v[$_x]");
     EXPECT_TOKENS(Language::Bash, "echo $(ls -l) `date` $((1 + 2))", "e[$(] e[)] e[`] e[`] e[$((] n[1] o[+] n[2] e[))]");
-    EXPECT_TOKENS(Language::Bash, "for i in 1 2 3; do echo $i; done", "k[for] k[in] n[1] n[2] n[3] o[;] k[do] v[$i] o[;] k[done]");
-    EXPECT_TOKENS(Language::Bash, "function foo { echo; }\nfoo() { :; }\nmy-func.x() { :; }", "k[function] f[foo] o[;]\nf[foo] o[;]\nf[my-func.x] o[;]");
+    EXPECT_TOKENS(Language::Bash, "for i in 1 2 3; do echo $i; done",
+                  "k[for] k[in] n[1] n[2] n[3] o[;] k[do] v[$i] o[;] k[done]");
+    EXPECT_TOKENS(Language::Bash, "function foo { echo; }\nfoo() { :; }\nmy-func.x() { :; }",
+                  "k[function] f[foo] o[;]\nf[foo] o[;]\nf[my-func.x] o[;]");
     EXPECT_TOKENS(Language::Bash, "case $x in a) echo;; *) ;; esac", "k[case] v[$x] k[in] o[;;] o[;;] k[esac]");
     EXPECT_TOKENS(Language::Bash, "while read -r line; do :; done < \"$file\" 2>&1 >> log",
                   "k[while] o[;] k[do] o[;] k[done] o[<] s[\"] v[$file] s[\"] n[2] o[>&] n[1] o[>>]");
-    EXPECT_TOKENS(Language::Bash, "for ((i = 0; i < 10; i++)); do :; done", "k[for] o[((] o[=] n[0] o[<] n[10] o[++] o[))] o[;] k[do] o[;] k[done]");
+    EXPECT_TOKENS(Language::Bash, "for ((i = 0; i < 10; i++)); do :; done",
+                  "k[for] o[((] o[=] n[0] o[<] n[10] o[++] o[))] o[;] k[do] o[;] k[done]");
     EXPECT_TOKENS(Language::Bash, "(( x = 16#FF + 2 )) && echo", "o[((] o[=] n[16#FF] o[+] n[2] o[))] o[&&]");
-    EXPECT_TOKENS(Language::Bash, "a=$((1<<2)); cat <<< \"here $x\"", "v[a] o[=] e[$((] n[1] o[<<] n[2] e[))] o[;] o[<<<] s[\"here ] v[$x] s[\"]");
-    EXPECT_TOKENS(Language::Bash, "echo \\$x \\\" \\\\ 'a'\\''b' \\# c", "e[\\$] e[\\\"] e[\\\\] s['a'] e[\\'] s['b'] e[\\#]");
+    EXPECT_TOKENS(Language::Bash, "a=$((1<<2)); cat <<< \"here $x\"",
+                  "v[a] o[=] e[$((] n[1] o[<<] n[2] e[))] o[;] o[<<<] s[\"here ] v[$x] s[\"]");
+    EXPECT_TOKENS(Language::Bash, "echo \\$x \\\" \\\\ 'a'\\''b' \\# c",
+                  "e[\\$] e[\\\"] e[\\\\] s['a'] e[\\'] s['b'] e[\\#]");
     // Words are keywords only where a command starts.
-    EXPECT_TOKENS(Language::Bash, "echo if then done; ifx; x.if; ! if a; then b; fi", "o[;] o[;] o[;] k[if] o[;] k[then] o[;] k[fi]");
-    EXPECT_TOKENS(Language::Bash, "x=( a b ); arr=($(ls)); f() ( exit ); if", "v[x] o[=] o[;] v[arr] o[=] e[$(] e[)] o[;] f[f] k[exit] o[;] k[if]");
-    EXPECT_TOKENS(Language::Bash, "[[ $x =~ ^(a|b)$ ]] && y=$([[ $x =~ ^(a|b)$ ]]); if", "v[$x] o[|] o[&&] v[y] o[=] e[$(] v[$x] o[|] e[)] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "echo if then done; ifx; x.if; ! if a; then b; fi",
+                  "o[;] o[;] o[;] k[if] o[;] k[then] o[;] k[fi]");
+    EXPECT_TOKENS(Language::Bash, "x=( a b ); arr=($(ls)); f() ( exit ); if",
+                  "v[x] o[=] o[;] v[arr] o[=] e[$(] e[)] o[;] f[f] k[exit] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "[[ $x =~ ^(a|b)$ ]] && y=$([[ $x =~ ^(a|b)$ ]]); if",
+                  "v[$x] o[|] o[&&] v[y] o[=] e[$(] v[$x] o[|] e[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "function f() { :; }; if", "k[function] f[f] o[;] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "main () {\n  echo main ()\n}\ng  () { :; }", "f[main]\n\n\no[;]");
     EXPECT_TOKENS(Language::Bash, "a=$(echo ')' \\) \")\"); if", "v[a] o[=] e[$(] s[')'] e[\\)] s[\")\"] e[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "echo ${x:-\"}\"} \"$((1+2)) ${y:-$'z'}\"; if",
                   "v[${x:-] s[\"}\"] v[}] s[\"] e[$((] n[1] o[+] n[2] e[))] s[ ] v[${y:-] v[$] v['z'}] s[\"] o[;] k[if]");
     // A comment in a backtick substitution ends with the substitution; in "$(" it has the line.
-    EXPECT_TOKENS(Language::Bash, "x=`echo a # b` ; if\ny=\"`# c`\" ; if", "v[x] o[=] e[`] c[# b] e[`] o[;] k[if]\nv[y] o[=] s[\"] e[`] c[# c] e[`] s[\"] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "x=`echo a # b` ; if\ny=\"`# c`\" ; if",
+                  "v[x] o[=] e[`] c[# b] e[`] o[;] k[if]\nv[y] o[=] s[\"] e[`] c[# c] e[`] s[\"] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "x=`echo a # b\n` ; if", "v[x] o[=] e[`] c[# b]\ne[`] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "x=$(echo a # b) ; if\n) ; if", "v[x] o[=] e[$(] c[# b) ; if]\ne[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "", "");
@@ -529,8 +581,10 @@ static void test_bash_nesting() {
                   "s[\"a ] e[\\$] s[x ] e[\\\"] s[ ] e[\\\\] s[ \\n ] e[$(] s[\"b ] e[$(] s[\"d\"] e[)] s[\"] e[)] s[ e\"]");
     EXPECT_TOKENS(Language::Bash, "\"${x:-\"y $z\"}\" '${x}'", "s[\"] v[${x:-] s[\"y ] v[$z] s[\"] v[}] s[\"] s['${x}']");
     // Inside double quotes a single quote is text, also in a parameter expansion.
-    EXPECT_TOKENS(Language::Bash, "echo \"it's ${x:-'q'}\" ${y:-'q}'} z", "s[\"it's ] v[${x:-'q'}] s[\"] v[${y:-] s['q}'] v[}]");
-    EXPECT_TOKENS(Language::Bash, "echo \"`echo \"a\"` b\" `echo \\`c\\``", "s[\"] e[`] s[\"a\"] e[`] s[ b\"] e[`] e[\\`] e[\\`] e[`]");
+    EXPECT_TOKENS(Language::Bash, "echo \"it's ${x:-'q'}\" ${y:-'q}'} z",
+                  "s[\"it's ] v[${x:-'q'}] s[\"] v[${y:-] s['q}'] v[}]");
+    EXPECT_TOKENS(Language::Bash, "echo \"`echo \"a\"` b\" `echo \\`c\\``",
+                  "s[\"] e[`] s[\"a\"] e[`] s[ b\"] e[`] e[\\`] e[\\`] e[`]");
     EXPECT_TOKENS(Language::Bash, "echo \"a\nb $x\n\" c", "s[\"a]\ns[b ] v[$x]\ns[\"]");
     EXPECT_TOKENS(Language::Bash, "echo 'a\n# b $x \\\n' c", "s['a]\ns[# b $x \\]\ns[']");
     EXPECT_TOKENS(Language::Bash, "echo $'a\n\\'b\\n\n' c", "s[$'a]\ne[\\'] s[b] e[\\n]\ns[']");
@@ -545,15 +599,18 @@ static void test_bash_nesting() {
     // The ')' of a case pattern does not close the substitution the case stands in.
     EXPECT_TOKENS(Language::Bash, "x=$(case $y in a) echo 1;; (b) echo 2;; esac)\nif",
                   "v[x] o[=] e[$(] k[case] v[$y] k[in] n[1] o[;;] n[2] o[;;] k[esac] e[)]\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "x=$(\ncase $y in\na) echo 1;;\nesac\n)\nif", "v[x] o[=] e[$(]\nk[case] v[$y] k[in]\nn[1] o[;;]\nk[esac]\ne[)]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "x=$(\ncase $y in\na) echo 1;;\nesac\n)\nif",
+                  "v[x] o[=] e[$(]\nk[case] v[$y] k[in]\nn[1] o[;;]\nk[esac]\ne[)]\nk[if]");
     // A '$' that starts nothing is a piece of the text around it, and "$'" is no string in quotes.
-    EXPECT_TOKENS(Language::Bash, "echo \"a $ b $'c' ${d:-$}\" $ ; if", "s[\"a ] s[$] s[ b ] s[$] s['c' ] v[${d:-] v[$] v[}] s[\"] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "echo \"a $ b $'c' ${d:-$}\" $ ; if",
+                  "s[\"a ] s[$] s[ b ] s[$] s['c' ] v[${d:-] v[$] v[}] s[\"] o[;] k[if]");
     EXPECT_TOKENS_OPEN(Language::Bash, "echo \"never closed\nif '", "s[\"never closed]\ns[if ']");
     EXPECT_TOKENS_OPEN(Language::Bash, "echo $(never closed\nif", "e[$(]\nk[if]");
     EXPECT_TOKENS(Language::Bash, ") } ; if", "o[;] k[if]");
     // A line that continues a command does not start with a command, unless the command was complete.
     EXPECT_TOKENS(Language::Bash, "echo a \\\n  if done \\\n  case\nif", "e[\\]\ne[\\]\n\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "a && \\\n  if b; then \\\n  exit; fi", "o[&&] e[\\]\nk[if] o[;] k[then] e[\\]\nk[exit] o[;] k[fi]");
+    EXPECT_TOKENS(Language::Bash, "a && \\\n  if b; then \\\n  exit; fi",
+                  "o[&&] e[\\]\nk[if] o[;] k[then] e[\\]\nk[exit] o[;] k[fi]");
     EXPECT_TOKENS(Language::Bash, "x=$(echo \\\n  case)\nif", "v[x] o[=] e[$(] e[\\]\ne[)]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "echo a # b \\\nif", "c[# b \\]\nk[if]");
 
@@ -577,17 +634,21 @@ static void test_bash_here_documents() {
     EXPECT_TOKENS(Language::Bash, "cat <<E\"O\"F\n$x\nEOF\nif", "o[<<] s[E\"O\"F]\ns[$x]\ns[EOF]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "cat <<''\n$x\n\nif", "o[<<] s['']\ns[$x]\n\nk[if]");
     // "<<-" lets tab characters stand in front of the delimiter; "<<" does not.
-    EXPECT_TOKENS(Language::Bash, "cat <<-EOF\n\tbody\n \tEOF\n\t\tEOF\nif", "o[<<-] s[EOF]\ns[\tbody]\ns[ \tEOF]\ns[\t\tEOF]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<-EOF\n\tbody\n \tEOF\n\t\tEOF\nif",
+                  "o[<<-] s[EOF]\ns[\tbody]\ns[ \tEOF]\ns[\t\tEOF]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "cat <<EOF\n\tEOF\nEOF\nif", "o[<<] s[EOF]\ns[\tEOF]\ns[EOF]\nk[if]");
     // The delimiter ends the body only when it is alone on its line.
-    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n EOF\nEOF \nEOFX\nXEOF\nEO\nEOF\nif", "o[<<] s[EOF]\ns[ EOF]\ns[EOF ]\ns[EOFX]\ns[XEOF]\ns[EO]\ns[EOF]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n EOF\nEOF \nEOFX\nXEOF\nEO\nEOF\nif",
+                  "o[<<] s[EOF]\ns[ EOF]\ns[EOF ]\ns[EOFX]\ns[XEOF]\ns[EO]\ns[EOF]\nk[if]");
     // Several on one line follow each other; of more than two the first and the last are told apart.
     EXPECT_TOKENS(Language::Bash, "cat <<A <<-'B' ; echo\na $x\nA\n\tb $x\n\tB\nif",
                   "o[<<] s[A] o[<<-] s['B'] o[;]\ns[a ] v[$x]\ns[A]\ns[\tb $x]\ns[\tB]\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "cat <<A <<B <<C\na\nA\nb\nB\nc\nC\nif", "o[<<] s[A] o[<<] s[B] o[<<] s[C]\ns[a]\ns[A]\ns[b]\ns[B]\ns[c]\ns[C]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<A <<B <<C\na\nA\nb\nB\nc\nC\nif",
+                  "o[<<] s[A] o[<<] s[B] o[<<] s[C]\ns[a]\ns[A]\ns[b]\ns[B]\ns[c]\ns[C]\nk[if]");
     // Inside more than two levels there is room for one delimiter only: the last.
-    EXPECT_TOKENS(Language::Bash, "x=\"$(echo \"$(cat <<A <<B\na\nA\nb\nB\n)\")\" ; if",
-                  "v[x] o[=] s[\"] e[$(] s[\"] e[$(] o[<<] s[A] o[<<] s[B]\ns[a]\ns[A]\ns[b]\ns[B]\ne[)] s[\"] e[)] s[\"] o[;] k[if]");
+    EXPECT_TOKENS(
+        Language::Bash, "x=\"$(echo \"$(cat <<A <<B\na\nA\nb\nB\n)\")\" ; if",
+        "v[x] o[=] s[\"] e[$(] s[\"] e[$(] o[<<] s[A] o[<<] s[B]\ns[a]\ns[A]\ns[b]\ns[B]\ne[)] s[\"] e[)] s[\"] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "x=$(echo \"$(cat <<A <<B\na\nA\nb\nB\n)\") ; if",
                   "v[x] o[=] e[$(] s[\"] e[$(] o[<<] s[A] o[<<] s[B]\ns[a]\ns[A]\ns[b]\ns[B]\ne[)] s[\"] e[)] o[;] k[if]");
     EXPECT_TOKENS(Language::Bash, "x=$(cat <<A <<B\na $y\nA\nb\nB\n) ; if",
@@ -595,16 +656,22 @@ static void test_bash_here_documents() {
     EXPECT_TOKENS_OPEN(Language::Bash, "cat <<A <<B\na\nB\nA\nif", "o[<<] s[A] o[<<] s[B]\ns[a]\ns[B]\ns[A]\ns[if]");
     // The body starts behind the line end that ends the command, not behind one inside a quote or
     // behind a backslash.
-    EXPECT_TOKENS(Language::Bash, "cat <<EOF | grep x; echo \"a\nb\" c\nbody\nEOF\nif", "o[<<] s[EOF] o[|] o[;] s[\"a]\ns[b\"]\ns[body]\ns[EOF]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<EOF | grep x; echo \"a\nb\" c\nbody\nEOF\nif",
+                  "o[<<] s[EOF] o[|] o[;] s[\"a]\ns[b\"]\ns[body]\ns[EOF]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "cat <<EOF \\\n  if\nbody\nEOF\nif", "o[<<] s[EOF] e[\\]\n\ns[body]\ns[EOF]\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "x=$(cat <<EOF\nbody )\nEOF\n) ; if", "v[x] o[=] e[$(] o[<<] s[EOF]\ns[body )]\ns[EOF]\ne[)] o[;] k[if]");
-    EXPECT_TOKENS(Language::Bash, "echo \"$(cat <<EOF\nbody \"\nEOF\n)\" ; if", "s[\"] e[$(] o[<<] s[EOF]\ns[body \"]\ns[EOF]\ne[)] s[\"] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "x=$(cat <<EOF\nbody )\nEOF\n) ; if",
+                  "v[x] o[=] e[$(] o[<<] s[EOF]\ns[body )]\ns[EOF]\ne[)] o[;] k[if]");
+    EXPECT_TOKENS(Language::Bash, "echo \"$(cat <<EOF\nbody \"\nEOF\n)\" ; if",
+                  "s[\"] e[$(] o[<<] s[EOF]\ns[body \"]\ns[EOF]\ne[)] s[\"] o[;] k[if]");
     // What opens in a body line ends with the line.
-    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n$(unclosed \"x\n${y\n`z\nEOF\nif", "o[<<] s[EOF]\ne[$(] s[\"x]\nv[${y]\ne[`]\ns[EOF]\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n$(cat <<X)\nX\nEOF\nif", "o[<<] s[EOF]\ne[$(] o[<<] s[X] e[)]\ns[X]\ns[EOF]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n$(unclosed \"x\n${y\n`z\nEOF\nif",
+                  "o[<<] s[EOF]\ne[$(] s[\"x]\nv[${y]\ne[`]\ns[EOF]\nk[if]");
+    EXPECT_TOKENS(Language::Bash, "cat <<EOF\n$(cat <<X)\nX\nEOF\nif",
+                  "o[<<] s[EOF]\ne[$(] o[<<] s[X] e[)]\ns[X]\ns[EOF]\nk[if]");
     EXPECT_TOKENS_OPEN(Language::Bash, "cat <<EOF\nbody\nEOF2", "o[<<] s[EOF]\ns[body]\ns[EOF2]");
     EXPECT_TOKENS(Language::Bash, "cat <<\nif", "o[<<]\nk[if]");
-    EXPECT_TOKENS(Language::Bash, "cat <<EOF # c\n# not a comment\nEOF\n# c", "o[<<] s[EOF] c[# c]\ns[# not a comment]\ns[EOF]\nc[# c]");
+    EXPECT_TOKENS(Language::Bash, "cat <<EOF # c\n# not a comment\nEOF\n# c",
+                  "o[<<] s[EOF] c[# c]\ns[# not a comment]\ns[EOF]\nc[# c]");
     // "UQMKCA" and "umbaaaa" have the same delimiter hash: a line of another size is not the end.
     EXPECT_TOKENS(Language::Bash, "cat <<UQMKCA\numbaaaa\nUQMKCA\nif", "o[<<] s[UQMKCA]\ns[umbaaaa]\ns[UQMKCA]\nk[if]");
     EXPECT_TOKENS(Language::Bash, "cat <<umbaaaa\nUQMKCA\numbaaaa\nif", "o[<<] s[umbaaaa]\ns[UQMKCA]\ns[umbaaaa]\nk[if]");
@@ -637,8 +704,10 @@ static bool prefix_is_compatible(Language language, SyntaxState state, String li
     syntax_lex_line(language, state, prefix, test_lexer.other_tokens, TEST_TOKEN_CAPACITY, &prefix_count);
     bool is_compatible = test_tokens_are_valid(test_lexer.other_tokens, prefix_count, prefix_size);
     uint32_t settled_count = 0;
-    while (settled_count < prefix_count && test_lexer.other_tokens[settled_count].end_offset + PREFIX_LOOKAHEAD_LIMIT <= prefix_size) {
-        if (settled_count >= full_count || !tokens_equal(&test_lexer.other_tokens[settled_count], &test_lexer.tokens[settled_count])) {
+    while (settled_count < prefix_count &&
+           test_lexer.other_tokens[settled_count].end_offset + PREFIX_LOOKAHEAD_LIMIT <= prefix_size) {
+        if (settled_count >= full_count ||
+            !tokens_equal(&test_lexer.other_tokens[settled_count], &test_lexer.tokens[settled_count])) {
             is_compatible = false;
         }
         settled_count += 1;
@@ -669,8 +738,8 @@ static void print_string_escaped(String text) {
 
 // Lexes `line` with every property checked, including prefixes of `prefix_count` random sizes.
 // Reports the line when a property does not hold. Returns the state behind the line.
-static SyntaxState lex_checked(Language language, SyntaxState state, String line, uint32_t prefix_count, uint64_t *random_state,
-                               uint64_t seed, uint64_t round) {
+static SyntaxState lex_checked(Language language, SyntaxState state, String line, uint32_t prefix_count,
+                               uint64_t *random_state, uint64_t seed, uint64_t round) {
     uint64_t violation_count_before = test_lexer.violation_count;
     SyntaxState end_state = test_lex(&test_lexer, language, state, line);
     bool is_right = test_lexer.violation_count == violation_count_before;
@@ -686,9 +755,9 @@ static SyntaxState lex_checked(Language language, SyntaxState state, String line
     test_check_count += 1;
     if (!is_right) {
         test_report_failure("every property of syntax_lex_line holds", __FILE__, __LINE__);
-        fprintf(stderr, "  language %.*s, seed %llu, round %llu, start state mode %u depth %u, line: ", (int)language_name(language).size,
-                (const char *)language_name(language).data, (unsigned long long)seed, (unsigned long long)round, state.mode,
-                state.context_depth);
+        fprintf(stderr, "  language %.*s, seed %llu, round %llu, start state mode %u depth %u, line: ",
+                (int)language_name(language).size, (const char *)language_name(language).data, (unsigned long long)seed,
+                (unsigned long long)round, state.mode, state.context_depth);
         print_string_escaped(string_slice(line, 0, 400));
     }
     return end_state;
@@ -769,14 +838,16 @@ static void test_line_size_limit() {
             SyntaxState end_state = lex_checked(language, state, text, 1, &random_state, seed, round);
             // The same as the first SYNTAX_LINE_SIZE_LIMIT bytes alone.
             uint32_t limit_count = 0;
-            SyntaxState limit_state = syntax_lex_line(language, state, string_slice(text, 0, SYNTAX_LINE_SIZE_LIMIT), limit_tokens,
-                                                      TEST_TOKEN_CAPACITY, &limit_count);
+            SyntaxState limit_state = syntax_lex_line(language, state, string_slice(text, 0, SYNTAX_LINE_SIZE_LIMIT),
+                                                      limit_tokens, TEST_TOKEN_CAPACITY, &limit_count);
             bool is_same = test_states_equal(limit_state, end_state) && limit_count == test_lexer.token_count;
             for (uint32_t index = 0; is_same && index < limit_count; index += 1) {
                 is_same = tokens_equal(&limit_tokens[index], &test_lexer.tokens[index]);
             }
             CHECK(is_same);
-            if (!is_same) fprintf(stderr, "  language %u, seed %llu, round %llu\n", (uint32_t)language, (unsigned long long)seed, (unsigned long long)round);
+            if (!is_same)
+                fprintf(stderr, "  language %u, seed %llu, round %llu\n", (uint32_t)language, (unsigned long long)seed,
+                        (unsigned long long)round);
             state = end_state;
             arena_rewind(&arena, used_size_before);
         }
@@ -852,12 +923,12 @@ static void lex_pathological_line(String pattern, Arena *arena) {
 
 static void test_repeated_character_lines() {
     Arena arena = arena_create(1 << 20);
-    static const String CHARACTERS[] = {TEST_FRAGMENT("\""), TEST_FRAGMENT("'"), TEST_FRAGMENT("`"), TEST_FRAGMENT("/"),
-                                        TEST_FRAGMENT("*"),  TEST_FRAGMENT("\\"), TEST_FRAGMENT("$"), TEST_FRAGMENT("{"),
-                                        TEST_FRAGMENT("("),  TEST_FRAGMENT("#"), TEST_FRAGMENT("<"), TEST_FRAGMENT("}"),
-                                        TEST_FRAGMENT(")"),  TEST_FRAGMENT("a"), TEST_FRAGMENT("1"), TEST_FRAGMENT(" "),
-                                        TEST_FRAGMENT("."),  TEST_FRAGMENT("="), TEST_FRAGMENT("\0"), TEST_FRAGMENT("\xE2"),
-                                        TEST_FRAGMENT("\r"), TEST_FRAGMENT("\x80"), TEST_FRAGMENT("["), TEST_FRAGMENT("@")};
+    static const String CHARACTERS[] = {
+        TEST_FRAGMENT("\""), TEST_FRAGMENT("'"),    TEST_FRAGMENT("`"), TEST_FRAGMENT("/"),  TEST_FRAGMENT("*"),
+        TEST_FRAGMENT("\\"), TEST_FRAGMENT("$"),    TEST_FRAGMENT("{"), TEST_FRAGMENT("("),  TEST_FRAGMENT("#"),
+        TEST_FRAGMENT("<"),  TEST_FRAGMENT("}"),    TEST_FRAGMENT(")"), TEST_FRAGMENT("a"),  TEST_FRAGMENT("1"),
+        TEST_FRAGMENT(" "),  TEST_FRAGMENT("."),    TEST_FRAGMENT("="), TEST_FRAGMENT("\0"), TEST_FRAGMENT("\xE2"),
+        TEST_FRAGMENT("\r"), TEST_FRAGMENT("\x80"), TEST_FRAGMENT("["), TEST_FRAGMENT("@")};
     for (String character : CHARACTERS) lex_pathological_line(character, &arena);
     arena_destroy(&arena);
 }
@@ -865,15 +936,50 @@ static void test_repeated_character_lines() {
 static void test_repeated_sequence_lines() {
     Arena arena = arena_create(1 << 20);
     static const String SEQUENCES[] = {
-        TEST_FRAGMENT("/*"),   TEST_FRAGMENT("*/"),   TEST_FRAGMENT("\"\\"), TEST_FRAGMENT("${"),    TEST_FRAGMENT("<<"),
-        TEST_FRAGMENT("$("),   TEST_FRAGMENT("`$"),   TEST_FRAGMENT("\\\""), TEST_FRAGMENT("))"),    TEST_FRAGMENT("'\""),
-        TEST_FRAGMENT("{}"),   TEST_FRAGMENT("}{"),   TEST_FRAGMENT("R\""),  TEST_FRAGMENT(")\""),   TEST_FRAGMENT("`${"),
-        TEST_FRAGMENT("$(("),  TEST_FRAGMENT("\"\"\"'"), TEST_FRAGMENT("<<E "), TEST_FRAGMENT("\\u{"), TEST_FRAGMENT("<< "),
-        TEST_FRAGMENT("/ "),   TEST_FRAGMENT("a("),   TEST_FRAGMENT("f\"{"), TEST_FRAGMENT("R\"x(y"), TEST_FRAGMENT(")x"),
-        TEST_FRAGMENT("\"$("), TEST_FRAGMENT("\r\\"), TEST_FRAGMENT("\xE2\x80\xA8'"), TEST_FRAGMENT("1."), TEST_FRAGMENT("\xE2\x80"),
-        TEST_FRAGMENT("case "), TEST_FRAGMENT("# "),  TEST_FRAGMENT("/["),   TEST_FRAGMENT("x=1 "),  TEST_FRAGMENT("\t\t\tE"),
-        TEST_FRAGMENT("f'{f\"{"), TEST_FRAGMENT("{f'{"), TEST_FRAGMENT("{'"), TEST_FRAGMENT("f'{x:}'"), TEST_FRAGMENT("{x:"),
-        TEST_FRAGMENT("f\"\"\"{f'''{f\"{f'{"), TEST_FRAGMENT("{\"\"\""), TEST_FRAGMENT("f'{a}"), TEST_FRAGMENT("{f\"{f'"),
+        TEST_FRAGMENT("/*"),
+        TEST_FRAGMENT("*/"),
+        TEST_FRAGMENT("\"\\"),
+        TEST_FRAGMENT("${"),
+        TEST_FRAGMENT("<<"),
+        TEST_FRAGMENT("$("),
+        TEST_FRAGMENT("`$"),
+        TEST_FRAGMENT("\\\""),
+        TEST_FRAGMENT("))"),
+        TEST_FRAGMENT("'\""),
+        TEST_FRAGMENT("{}"),
+        TEST_FRAGMENT("}{"),
+        TEST_FRAGMENT("R\""),
+        TEST_FRAGMENT(")\""),
+        TEST_FRAGMENT("`${"),
+        TEST_FRAGMENT("$(("),
+        TEST_FRAGMENT("\"\"\"'"),
+        TEST_FRAGMENT("<<E "),
+        TEST_FRAGMENT("\\u{"),
+        TEST_FRAGMENT("<< "),
+        TEST_FRAGMENT("/ "),
+        TEST_FRAGMENT("a("),
+        TEST_FRAGMENT("f\"{"),
+        TEST_FRAGMENT("R\"x(y"),
+        TEST_FRAGMENT(")x"),
+        TEST_FRAGMENT("\"$("),
+        TEST_FRAGMENT("\r\\"),
+        TEST_FRAGMENT("\xE2\x80\xA8'"),
+        TEST_FRAGMENT("1."),
+        TEST_FRAGMENT("\xE2\x80"),
+        TEST_FRAGMENT("case "),
+        TEST_FRAGMENT("# "),
+        TEST_FRAGMENT("/["),
+        TEST_FRAGMENT("x=1 "),
+        TEST_FRAGMENT("\t\t\tE"),
+        TEST_FRAGMENT("f'{f\"{"),
+        TEST_FRAGMENT("{f'{"),
+        TEST_FRAGMENT("{'"),
+        TEST_FRAGMENT("f'{x:}'"),
+        TEST_FRAGMENT("{x:"),
+        TEST_FRAGMENT("f\"\"\"{f'''{f\"{f'{"),
+        TEST_FRAGMENT("{\"\"\""),
+        TEST_FRAGMENT("f'{a}"),
+        TEST_FRAGMENT("{f\"{f'"),
         TEST_FRAGMENT("\\N{a"),
     };
     for (String sequence : SEQUENCES) lex_pathological_line(sequence, &arena);
@@ -881,13 +987,16 @@ static void test_repeated_sequence_lines() {
 }
 
 // `opener` `count` times, then `closer` `count` times, each on its own line when `is_one_per_line`.
-static SyntaxState lex_levels(Language language, String opener, String closer, uint32_t count, bool is_one_per_line, Arena *arena) {
+static SyntaxState lex_levels(Language language, String opener, String closer, uint32_t count, bool is_one_per_line,
+                              Arena *arena) {
     uint64_t used_size_before = arena->used_size;
     uint64_t random_state = count;
     SyntaxState state = {};
     if (is_one_per_line) {
-        for (uint32_t index = 0; index < count; index += 1) state = lex_checked(language, state, opener, 1, &random_state, count, index);
-        for (uint32_t index = 0; index < count; index += 1) state = lex_checked(language, state, closer, 1, &random_state, count, index);
+        for (uint32_t index = 0; index < count; index += 1)
+            state = lex_checked(language, state, opener, 1, &random_state, count, index);
+        for (uint32_t index = 0; index < count; index += 1)
+            state = lex_checked(language, state, closer, 1, &random_state, count, index);
     } else {
         state = lex_checked(language, state, repeat_pattern(opener, opener.size * count, arena), 1, &random_state, count, 0);
         state = lex_checked(language, state, repeat_pattern(closer, closer.size * count, arena), 1, &random_state, count, 1);
@@ -931,30 +1040,41 @@ static void test_unclosed_levels() {
                                                 is_one_per_line, &arena)));
             CHECK(test_state_is_zero(lex_levels(Language::TypeScript, string_literal("`a${{"), string_literal("}}b`"),
                                                 count / 2, is_one_per_line, &arena)));
-            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("\"$("), string_literal(")\""), count / 2, is_one_per_line, &arena)));
-            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("${x:-"), string_literal("}"), count, is_one_per_line, &arena)));
-            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$(( ("), string_literal(") ))"), count / 2, is_one_per_line, &arena)));
-            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("\"`"), string_literal("`\""), count / 2, is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("\"$("), string_literal(")\""), count / 2,
+                                                is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(
+                lex_levels(Language::Bash, string_literal("${x:-"), string_literal("}"), count, is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$(( ("), string_literal(") ))"), count / 2,
+                                                is_one_per_line, &arena)));
+            CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("\"`"), string_literal("`\""), count / 2,
+                                                is_one_per_line, &arena)));
         }
     }
     // Levels that are only counted close exactly as well, as far as the count goes.
     static const uint32_t COUNTED[] = {9, 10, 17, 100, 254, 255};
     for (uint32_t count : COUNTED) {
-        CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$("), string_literal(")"), count, false, &arena)));
-        CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$("), string_literal(")"), count, true, &arena)));
-        CHECK(test_state_is_zero(lex_levels(Language::Bash, string_literal("$( ("), string_literal(") )"), count / 2, true, &arena)));
+        CHECK(
+            test_state_is_zero(lex_levels(Language::Bash, string_literal("$("), string_literal(")"), count, false, &arena)));
+        CHECK(
+            test_state_is_zero(lex_levels(Language::Bash, string_literal("$("), string_literal(")"), count, true, &arena)));
+        CHECK(test_state_is_zero(
+            lex_levels(Language::Bash, string_literal("$( ("), string_literal(") )"), count / 2, true, &arena)));
     }
     // Beyond SYNTAX_CONTEXT_COUNT_LIMIT the count stays where it is, so that many ends close everything.
     String many_openers = repeat_pattern(string_literal("$("), 2 * 300, &arena);
     SyntaxState saturated = lex_text(Language::Bash, SyntaxState{}, many_openers);
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_COUNT_LIMIT);
-    CHECK(!test_state_is_zero(lex_text(Language::Bash, saturated, repeat_pattern(string_literal(")"), SYNTAX_CONTEXT_COUNT_LIMIT - 1, &arena))));
-    CHECK(test_state_is_zero(lex_text(Language::Bash, saturated, repeat_pattern(string_literal(")"), SYNTAX_CONTEXT_COUNT_LIMIT, &arena))));
+    CHECK(!test_state_is_zero(
+        lex_text(Language::Bash, saturated, repeat_pattern(string_literal(")"), SYNTAX_CONTEXT_COUNT_LIMIT - 1, &arena))));
+    CHECK(test_state_is_zero(
+        lex_text(Language::Bash, saturated, repeat_pattern(string_literal(")"), SYNTAX_CONTEXT_COUNT_LIMIT, &arena))));
     saturated = lex_text(Language::JavaScript, SyntaxState{}, string_literal("`${`${`${`${`${`${`${`${"));
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_DEPTH_LIMIT);
     saturated = lex_text(Language::JavaScript, saturated, repeat_pattern(string_literal("{"), 300, &arena));
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_COUNT_LIMIT);
-    saturated = lex_text(Language::JavaScript, saturated, repeat_pattern(string_literal("}"), SYNTAX_CONTEXT_COUNT_LIMIT - SYNTAX_CONTEXT_DEPTH_LIMIT, &arena));
+    saturated =
+        lex_text(Language::JavaScript, saturated,
+                 repeat_pattern(string_literal("}"), SYNTAX_CONTEXT_COUNT_LIMIT - SYNTAX_CONTEXT_DEPTH_LIMIT, &arena));
     CHECK(saturated.context_depth == SYNTAX_CONTEXT_DEPTH_LIMIT);
     CHECK(test_state_is_zero(lex_text(Language::JavaScript, saturated, string_literal("}`}`}`}`}`}`}`}`"))));
 
@@ -965,14 +1085,16 @@ static void test_unclosed_levels() {
                   "s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] n[1] o[+] n[2]\n"
                   "e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] o[/] n[3] o[/] n[4]");
     // A template opened with every tracked level in use is lexed without its expressions.
-    EXPECT_TOKENS(Language::JavaScript, "`${`${`${`${`${`${`${`${ `a ${ b } c` + 2\n}`}`}`}`}`}`}`}` / 3",
-                  "s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`a ${ b } c`] o[+] n[2]\n"
-                  "e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] o[/] n[3]");
-    EXPECT_TOKENS(Language::Bash,
-                  "\"$(\"$(\"$(\"$( $($($($($($( if \"a ${b} $c\" ${d:-e} `f` $((1 + 2)) ((g))\n))))))\n)\")\")\")\" ; if",
-                  "s[\"] e[$(] s[\"] e[$(] s[\"] e[$(] s[\"] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] k[if] s[\"a ${b} $c\"] v[${d:-e}] e[$((] n[2]\n"
-                  "\n"
-                  "e[)] s[\"] e[)] s[\"] e[)] s[\"] e[)] s[\"] o[;] k[if]");
+    EXPECT_TOKENS(
+        Language::JavaScript, "`${`${`${`${`${`${`${`${ `a ${ b } c` + 2\n}`}`}`}`}`}`}`}` / 3",
+        "s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`] e[${] s[`a ${ b } c`] o[+] n[2]\n"
+        "e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] e[}] s[`] o[/] n[3]");
+    EXPECT_TOKENS(
+        Language::Bash,
+        "\"$(\"$(\"$(\"$( $($($($($($( if \"a ${b} $c\" ${d:-e} `f` $((1 + 2)) ((g))\n))))))\n)\")\")\")\" ; if",
+        "s[\"] e[$(] s[\"] e[$(] s[\"] e[$(] s[\"] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] k[if] s[\"a ${b} $c\"] v[${d:-e}] e[$((] n[2]\n"
+        "\n"
+        "e[)] s[\"] e[)] s[\"] e[)] s[\"] e[)] s[\"] o[;] k[if]");
     arena_destroy(&arena);
 }
 
@@ -1018,8 +1140,8 @@ static void test_realistic_source_speed() {
                     uint64_t line_end_offset = string_find_byte(all, '\n', line_start_offset);
                     String line = String{all.data + line_start_offset, line_end_offset - line_start_offset};
                     uint32_t token_count = 0;
-                    state = syntax_lex_line(language, state, line, mode == 0 ? test_lexer.tokens : nullptr, mode == 0 ? TEST_TOKEN_CAPACITY : 0,
-                                            &token_count);
+                    state = syntax_lex_line(language, state, line, mode == 0 ? test_lexer.tokens : nullptr,
+                                            mode == 0 ? TEST_TOKEN_CAPACITY : 0, &token_count);
                     token_total += token_count;
                     line_start_offset = line_end_offset + 1;
                 }
@@ -1032,15 +1154,17 @@ static void test_realistic_source_speed() {
         CHECK(test_states_equal(end_states[0], end_states[1]));
         CHECK(token_totals[0] > source.line_index && token_totals[1] == 0);
         CHECK(test_state_is_zero(end_states[1]));
-        printf("%-10.*s realistic source, %llu lines: %7.1f MB/s with tokens, %7.1f MB/s state only\n", (int)language_name(language).size,
-               (const char *)language_name(language).data, (unsigned long long)source.line_index, megabytes_per_second(all.size, times[0]),
+        printf("%-10.*s realistic source, %llu lines: %7.1f MB/s with tokens, %7.1f MB/s state only\n",
+               (int)language_name(language).size, (const char *)language_name(language).data,
+               (unsigned long long)source.line_index, megabytes_per_second(all.size, times[0]),
                megabytes_per_second(all.size, times[1]));
         arena_rewind(&arena, 0);
     }
     // A here-document among untracked levels: its body is text there too.
-    EXPECT_TOKENS(Language::Bash, "$($($($($($($($($($( cat <<EOF\n) ) $x ) \"\nEOF\n)))))) ))))  ; if",
-                  "e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] o[<<] s[EOF]\ns[) ) ] v[$x] s[ ) \"]\ns[EOF]\n"
-                  "e[)] e[)] e[)] e[)] e[)] e[)] e[)] e[)] o[;] k[if]");
+    EXPECT_TOKENS(
+        Language::Bash, "$($($($($($($($($($( cat <<EOF\n) ) $x ) \"\nEOF\n)))))) ))))  ; if",
+        "e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] e[$(] o[<<] s[EOF]\ns[) ) ] v[$x] s[ ) \"]\ns[EOF]\n"
+        "e[)] e[)] e[)] e[)] e[)] e[)] e[)] e[)] o[;] k[if]");
     arena_destroy(&arena);
 }
 
@@ -1109,7 +1233,8 @@ static void test_empty_line_without_data() {
         SyntaxState state = {};
         for (uint64_t round = 0; round < 2000; round += 1) {
             uint32_t token_count = 7;
-            SyntaxState end_state = syntax_lex_line(language, state, String{nullptr, 0}, test_lexer.tokens, TEST_TOKEN_CAPACITY, &token_count);
+            SyntaxState end_state =
+                syntax_lex_line(language, state, String{nullptr, 0}, test_lexer.tokens, TEST_TOKEN_CAPACITY, &token_count);
             CHECK(token_count == 0);
             // A null token_count and a null token buffer with a capacity are allowed as well.
             SyntaxState same_state = syntax_lex_line(language, state, String{nullptr, 0}, nullptr, 16, nullptr);
@@ -1120,7 +1245,8 @@ static void test_empty_line_without_data() {
             arena_rewind(&arena, 0);
         }
         uint32_t token_count = 7;
-        CHECK(test_state_is_zero(syntax_lex_line(Language::Count, state, string_literal("int x;"), test_lexer.tokens, 8, &token_count)));
+        CHECK(test_state_is_zero(
+            syntax_lex_line(Language::Count, state, string_literal("int x;"), test_lexer.tokens, 8, &token_count)));
         CHECK(token_count == 0);
     }
     arena_destroy(&arena);

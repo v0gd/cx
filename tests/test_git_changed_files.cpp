@@ -2509,7 +2509,7 @@ static void test_work_tree_disappears() {
 
 struct Measurement {
     double milliseconds;
-    double thread_milliseconds;   // processor time of the calling thread: what the bounds judge
+    double thread_milliseconds; // processor time of the calling thread: what the bounds judge
     uint64_t system_call_count;
     uint64_t hashed_size;
     uint32_t count;

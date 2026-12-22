@@ -58,7 +58,8 @@ static void check_frame(Fixture *fixture, const char *name) {
     uint64_t microseconds = fixture_measure(fixture, 9);
     printf("  %-58s %6llu us (first frame %llu us), %llu instances\n", name, microseconds, first_microseconds,
            fixture->list.instances.count);
-    CHECK(fixture->update_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT && first_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT);
+    CHECK(fixture->update_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT &&
+          first_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT);
     // Per cell at most a glyph and a few rectangles, per row a few more, whatever the document.
     uint64_t row_count = fixture->geometry.viewport_row_count + 2;
     uint64_t cell_count = fixture->geometry.viewport_cell_count + 2;

@@ -64,7 +64,8 @@ void settings_set_defaults(Settings *settings) {
 
 static void apply_bool(bool *member, const KeyValueEntry *entry, Arena *arena, KeyValueProblems *problems) {
     if (!key_value_parse_bool(entry->value, member)) {
-        key_value_problems_add(problems, entry->line_number, string_literal("expected true or false, found"), entry->value, arena);
+        key_value_problems_add(problems, entry->line_number, string_literal("expected true or false, found"), entry->value,
+                               arena);
     }
 }
 
@@ -72,11 +73,13 @@ static void apply_number(float *member, float low, float high, const KeyValueEnt
                          KeyValueProblems *problems) {
     double value = 0;
     if (!string_parse_double(entry->value, &value)) {
-        key_value_problems_add(problems, entry->line_number, string_literal("expected a number, found"), entry->value, arena);
+        key_value_problems_add(problems, entry->line_number, string_literal("expected a number, found"), entry->value,
+                               arena);
         return;
     }
     if (value < (double)low || value > (double)high) {
-        key_value_problems_add(problems, entry->line_number, string_literal("out of range, using the nearest allowed value for"), entry->key, arena);
+        key_value_problems_add(problems, entry->line_number,
+                               string_literal("out of range, using the nearest allowed value for"), entry->key, arena);
     }
     *member = (float)clamp(value, (double)low, (double)high);
 }
@@ -85,11 +88,13 @@ static void apply_count(uint32_t *member, uint32_t low, uint32_t high, const Key
                         KeyValueProblems *problems) {
     uint64_t value = 0;
     if (!string_parse_uint64(entry->value, &value)) {
-        key_value_problems_add(problems, entry->line_number, string_literal("expected a whole number, found"), entry->value, arena);
+        key_value_problems_add(problems, entry->line_number, string_literal("expected a whole number, found"), entry->value,
+                               arena);
         return;
     }
     if (value < low || value > high) {
-        key_value_problems_add(problems, entry->line_number, string_literal("out of range, using the nearest allowed value for"), entry->key, arena);
+        key_value_problems_add(problems, entry->line_number,
+                               string_literal("out of range, using the nearest allowed value for"), entry->key, arena);
     }
     *member = (uint32_t)clamp<uint64_t>(value, low, high);
 }
@@ -110,7 +115,8 @@ void settings_parse(Settings *settings, String text, Arena *arena, KeyValueProbl
         KeyValueLineKind line = key_value_reader_next(&reader, &entry);
         if (line == KeyValueLineKind::End) break;
         if (line == KeyValueLineKind::Invalid) {
-            key_value_problems_add(problems, entry.line_number, string_literal("expected key = value, found"), entry.key, arena);
+            key_value_problems_add(problems, entry.line_number, string_literal("expected key = value, found"), entry.key,
+                                   arena);
             continue;
         }
         String key = entry.key;

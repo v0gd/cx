@@ -96,7 +96,8 @@ GitResult git_tree_read(GitRepository *repository, GitObjectId tree_id, Arena *a
     GitObjectReader reader;
     git_object_reader_create(&reader, repository, nullptr);
     String content;
-    GitResult result = git_object_reader_read_kind(&reader, tree_id, GitObjectKind::Tree, GIT_TREE_SIZE_LIMIT, arena, &content);
+    GitResult result =
+        git_object_reader_read_kind(&reader, tree_id, GitObjectKind::Tree, GIT_TREE_SIZE_LIMIT, arena, &content);
     git_object_reader_destroy(&reader);
     if (result != GitResult::Ok) return result;
 
@@ -121,7 +122,8 @@ GitResult git_tree_read(GitRepository *repository, GitObjectId tree_id, Arena *a
     return GitResult::Ok;
 }
 
-GitResult git_tree_find_path(GitRepository *repository, GitObjectId tree_id, String path, Arena *arena, GitTreeEntry *entry) {
+GitResult git_tree_find_path(GitRepository *repository, GitObjectId tree_id, String path, Arena *arena,
+                             GitTreeEntry *entry) {
     Arena *scratch = &repository->scratch;
     ASSERT(arena != scratch);
     *entry = {};

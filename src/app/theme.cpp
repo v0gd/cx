@@ -296,26 +296,30 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
         KeyValueLineKind line = key_value_reader_next(&reader, &entry);
         if (line == KeyValueLineKind::End) break;
         if (line == KeyValueLineKind::Invalid) {
-            key_value_problems_add(problems, entry.line_number, string_literal("expected key = value, found"), entry.key, arena);
+            key_value_problems_add(problems, entry.line_number, string_literal("expected key = value, found"), entry.key,
+                                   arena);
             continue;
         }
         if (string_equals(entry.key, string_literal("inherits"))) continue;
         if (string_equals(entry.key, string_literal("font_size"))) {
             double font_size = 0;
             if (!string_parse_double(entry.value, &font_size)) {
-                key_value_problems_add(problems, entry.line_number, string_literal("expected a number, found"), entry.value, arena);
+                key_value_problems_add(problems, entry.line_number, string_literal("expected a number, found"), entry.value,
+                                       arena);
                 continue;
             }
             if (font_size < (double)FONT_SIZE_MINIMUM || font_size > (double)FONT_SIZE_MAXIMUM) {
                 key_value_problems_add(problems, entry.line_number,
-                                       string_literal("out of range, using the nearest allowed value for"), entry.key, arena);
+                                       string_literal("out of range, using the nearest allowed value for"), entry.key,
+                                       arena);
             }
             theme->font_size = (float)clamp(font_size, (double)FONT_SIZE_MINIMUM, (double)FONT_SIZE_MAXIMUM);
             continue;
         }
         if (string_equals(entry.key, string_literal("is_dark"))) {
             if (!key_value_parse_bool(entry.value, &theme->is_dark)) {
-                key_value_problems_add(problems, entry.line_number, string_literal("expected true or false, found"), entry.value, arena);
+                key_value_problems_add(problems, entry.line_number, string_literal("expected true or false, found"),
+                                       entry.value, arena);
             }
             continue;
         }
@@ -325,7 +329,8 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
             if (!string_equals(entry.key, theme_color_key((ThemeColor)index))) continue;
             is_known_key = true;
             if (!color_parse(entry.value, &theme->colors[index])) {
-                key_value_problems_add(problems, entry.line_number, string_literal("expected a color such as #1E1F22, found"), entry.value, arena);
+                key_value_problems_add(problems, entry.line_number,
+                                       string_literal("expected a color such as #1E1F22, found"), entry.value, arena);
             }
         }
         for (uint32_t index = 0; index < (uint32_t)TokenKind::Count && !is_known_key; index += 1) {
@@ -333,7 +338,9 @@ static void theme_apply_text(Theme *theme, String text, Arena *arena, KeyValuePr
             if (key.size == 0 || !string_equals(entry.key, key)) continue;
             is_known_key = true;
             if (!token_style_parse(entry.value, &theme->token_colors[index], &theme->token_styles[index])) {
-                key_value_problems_add(problems, entry.line_number, string_literal("expected a color and optionally bold, italic; found"), entry.value, arena);
+                key_value_problems_add(problems, entry.line_number,
+                                       string_literal("expected a color and optionally bold, italic; found"), entry.value,
+                                       arena);
             }
         }
         if (!is_known_key) {
@@ -366,7 +373,8 @@ void theme_parse(Theme *theme, String name, String text, Arena *arena, KeyValueP
         if (theme_set_built_in(&probe, entry.value)) {
             inherited_name = probe.name;
         } else {
-            key_value_problems_add(problems, entry.line_number, string_literal("unknown built-in theme"), entry.value, arena);
+            key_value_problems_add(problems, entry.line_number, string_literal("unknown built-in theme"), entry.value,
+                                   arena);
         }
     }
     theme_set_built_in(theme, inherited_name);

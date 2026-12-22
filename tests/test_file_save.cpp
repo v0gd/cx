@@ -46,7 +46,8 @@ static uint32_t process_file_mode_mask() {
 }
 
 static bool outcome_is_empty(const FileSaveOutcome *outcome) {
-    return !outcome->identity.is_present && outcome->identity.inode == 0 && outcome->identity.size == 0 && !outcome->has_changed_owner;
+    return !outcome->identity.is_present && outcome->identity.inode == 0 && outcome->identity.size == 0 &&
+           !outcome->has_changed_owner;
 }
 
 static void test_save_new_file() {
@@ -93,14 +94,16 @@ static void test_save_new_file() {
     CHECK(save_bytes(string_literal("relative.txt"), text, {}, &outcome) == FileResult::Ok);
     CHECK(save_bytes(string_literal("./relative2.txt"), text, {}, &outcome) == FileResult::Ok);
     CHECK(chdir(working_directory) == 0);
-    CHECK(test_file_equals(test_path(&files, "relative.txt"), text) && test_file_equals(test_path(&files, "relative2.txt"), text));
+    CHECK(test_file_equals(test_path(&files, "relative.txt"), text) &&
+          test_file_equals(test_path(&files, "relative2.txt"), text));
 
     uint32_t entry_count = test_directory_entry_count(files.directory);
     outcome.has_changed_owner = true;
     CHECK(save_bytes(test_path(&files, "missing/new.txt"), text, {}, &outcome) == FileResult::NotFound);
     CHECK(outcome_is_empty(&outcome));
     CHECK(save_bytes(files.directory, text, {}, &outcome) == FileResult::IsDirectory);
-    CHECK(save_bytes(path_join(files.directory, string_literal(""), &files.arena), text, {}, &outcome) == FileResult::IsDirectory);
+    CHECK(save_bytes(path_join(files.directory, string_literal(""), &files.arena), text, {}, &outcome) ==
+          FileResult::IsDirectory);
     CHECK(save_bytes(test_path(&files, "."), text, {}, &outcome) == FileResult::IsDirectory);
     CHECK(save_bytes(test_path(&files, ".."), text, {}, &outcome) == FileResult::IsDirectory);
     CHECK(save_bytes({}, text, {}, &outcome) != FileResult::Ok);
@@ -138,8 +141,8 @@ static void test_save_new_file() {
     if (geteuid() != 0) {
         // Where no file may be created, there is nothing an in-place rewrite could rewrite.
         CHECK(chmod(test_c_string(sub_directory), 0555) == 0);
-        FileSaveRequest denied_request = test_save_request(path_join(sub_directory, string_literal("new.txt"), &files.arena),
-                                                           &empty_snapshot, {});
+        FileSaveRequest denied_request =
+            test_save_request(path_join(sub_directory, string_literal("new.txt"), &files.arena), &empty_snapshot, {});
         CHECK(file_save(&denied_request, &outcome, nullptr) == FileResult::AccessDenied);
         denied_request.should_rewrite_in_place = true;
         denied_request.should_replace_read_only_file = true;
@@ -205,10 +208,17 @@ static void test_save_keeps_metadata() {
     CHECK(chflags(test_c_string(path), UF_HIDDEN | UF_NODUMP) == 0);
     test_command_run_with_path(&files, "/bin/chmod +a 'everyone allow read,execute'", path);
     test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny writeextattr'", path);
-    const char *attribute_names[] = {"user.comment",         "com.apple.metadata:kMDItemWhereFroms", "com.apple.quarantine",
-                                     "com.apple.FinderInfo", "com.apple.TextEncoding",               "cx.never#N",
-                                     "cx.content#C",         "cx.large",                             "cx.empty",
-                                     "cx.backup#B",          "com.apple.ResourceFork"};
+    const char *attribute_names[] = {"user.comment",
+                                     "com.apple.metadata:kMDItemWhereFroms",
+                                     "com.apple.quarantine",
+                                     "com.apple.FinderInfo",
+                                     "com.apple.TextEncoding",
+                                     "cx.never#N",
+                                     "cx.content#C",
+                                     "cx.large",
+                                     "cx.empty",
+                                     "cx.backup#B",
+                                     "com.apple.ResourceFork"};
     constexpr uint32_t ATTRIBUTE_COUNT = sizeof(attribute_names) / sizeof(attribute_names[0]);
     uint64_t seed = 0xA77B;
     String attribute_values[ATTRIBUTE_COUNT];
@@ -222,8 +232,8 @@ static void test_save_keeps_metadata() {
         if (strcmp(attribute_names[index], "com.apple.quarantine") == 0) {
             attribute_values[index] = string_literal("0081;5f000000;cx-test;");
         }
-        CHECK(setxattr(test_c_string(path), attribute_names[index], attribute_values[index].data, attribute_values[index].size, 0,
-                       0) == 0);
+        CHECK(setxattr(test_c_string(path), attribute_names[index], attribute_values[index].data,
+                       attribute_values[index].size, 0, 0) == 0);
     }
     // Writing the resource fork took the bit that lends the identity of the owner away once more.
     CHECK(chmod(test_c_string(path), 04751) == 0);
@@ -233,8 +243,10 @@ static void test_save_keeps_metadata() {
     CHECK(creation_time_set(path, creation_time));
 
     CHECK(stat(test_c_string(path), &old_status) == 0);
-    CHECK((old_status.st_mode & 07777) == 04751 && (old_status.st_flags & (UF_HIDDEN | UF_NODUMP)) == (UF_HIDDEN | UF_NODUMP));
-    CHECK(old_status.st_birthtimespec.tv_sec == creation_time.tv_sec && old_status.st_birthtimespec.tv_nsec == creation_time.tv_nsec);
+    CHECK((old_status.st_mode & 07777) == 04751 &&
+          (old_status.st_flags & (UF_HIDDEN | UF_NODUMP)) == (UF_HIDDEN | UF_NODUMP));
+    CHECK(old_status.st_birthtimespec.tv_sec == creation_time.tv_sec &&
+          old_status.st_birthtimespec.tv_nsec == creation_time.tv_nsec);
     CHECK(old_status.st_mtimespec.tv_sec == 1420070400);
     String old_list = access_control_list_text(&files, path);
     CHECK(old_list.size > 0);
@@ -254,14 +266,16 @@ static void test_save_keeps_metadata() {
     CHECK(new_status.st_uid == old_status.st_uid && new_status.st_gid == old_status.st_gid);
     CHECK((new_status.st_mode & 07777) == 04751);
     CHECK(new_status.st_flags == old_status.st_flags);
-    CHECK(new_status.st_birthtimespec.tv_sec == creation_time.tv_sec && new_status.st_birthtimespec.tv_nsec == creation_time.tv_nsec);
+    CHECK(new_status.st_birthtimespec.tv_sec == creation_time.tv_sec &&
+          new_status.st_birthtimespec.tv_nsec == creation_time.tv_nsec);
     // The modification time is that of the save and never the old one.
     CHECK(new_status.st_mtimespec.tv_sec >= now.tv_sec - 2 && new_status.st_mtimespec.tv_sec <= now.tv_sec + 60);
     CHECK(string_equals(access_control_list_text(&files, path), old_list));
     for (uint32_t index = 0; index < ATTRIBUTE_COUNT; index += 1) {
         // What the system hands on to a copy stays as well as what it hands on to a new version:
         // what it ties to the content (the resource fork, the Finder's information) is the user's.
-        bool is_kept = strcmp(attribute_names[index], "cx.never#N") != 0 && strcmp(attribute_names[index], "cx.backup#B") != 0;
+        bool is_kept =
+            strcmp(attribute_names[index], "cx.never#N") != 0 && strcmp(attribute_names[index], "cx.backup#B") != 0;
         String value = attribute_value(&files, path, attribute_names[index]);
         uint64_t failure_count_before = test_failure_count;
         CHECK((value.data != nullptr) == is_kept);
@@ -285,7 +299,8 @@ static void test_save_keeps_metadata() {
     if (has_limit_attributes) {
         CHECK(save_bytes(limit_path, new_text, test_identity(limit_path), &outcome) == FileResult::Ok);
         CHECK(test_file_equals(limit_path, new_text));
-        CHECK(getxattr(test_c_string(limit_path), "cx.at-limit", nullptr, 0, 0, 0) == (ssize_t)FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT);
+        CHECK(getxattr(test_c_string(limit_path), "cx.at-limit", nullptr, 0, 0, 0) ==
+              (ssize_t)FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT);
         CHECK(getxattr(test_c_string(limit_path), "cx.over-limit", nullptr, 0, 0, 0) == -1);
     } else {
         printf("test_save_keeps_metadata: this volume takes no extended attribute of %llu bytes, the limit is not tested\n",
@@ -325,7 +340,8 @@ static FileResult load_and_save(TestFiles *files, String path, String saved_path
     if (result != FileResult::Ok) return result;
     Piece piece;
     DocumentSnapshot snapshot = test_snapshot_of_bytes(content->text.bytes, &piece);
-    if (is_in_pieces) snapshot = test_snapshot_in_pieces(content->text.bytes, 1 + random_next(seed) % 40, 0, seed, &files->arena);
+    if (is_in_pieces)
+        snapshot = test_snapshot_in_pieces(content->text.bytes, 1 + random_next(seed) % 40, 0, seed, &files->arena);
     FileSaveRequest request = test_save_request(saved_path, &snapshot, {});
     request.encoding = content->text.encoding;
     request.has_byte_order_mark = content->text.has_byte_order_mark;
@@ -343,7 +359,8 @@ static void test_save_round_trips() {
     uint64_t seed = 0x2047D;
 
     uint8_t every_byte[768];
-    for (uint32_t index = 0; index < 768; index += 1) every_byte[index] = (uint8_t)(index < 256 ? index : (index * 7) & 0xFF);
+    for (uint32_t index = 0; index < 768; index += 1)
+        every_byte[index] = (uint8_t)(index < 256 ? index : (index * 7) & 0xFF);
     CHECK(test_file_write(path, {every_byte, sizeof(every_byte)}));
     CHECK(load_and_save(&files, path, saved_path, false, &seed, &content) == FileResult::Ok);
     CHECK(!content.text.is_valid_utf8 && content.text.bytes.size == sizeof(every_byte));
@@ -356,8 +373,9 @@ static void test_save_round_trips() {
     file_content_destroy(&content);
 
     // Whatever a file starts with and whatever follows: what is saved is what was loaded.
-    static const uint8_t STARTS[][4] = {{0, 0, 0, 0}, {0xEF, 0xBB, 0xBF, 0}, {0xFF, 0xFE, 0, 0}, {0xFE, 0xFF, 0, 0},
-                                        {0xFF, 0xFE, 0x00, 0x00}, {0x00, 0x00, 0xFE, 0xFF}, {0xEF, 0xBB, 0, 0}};
+    static const uint8_t STARTS[][4] = {{0, 0, 0, 0},       {0xEF, 0xBB, 0xBF, 0},    {0xFF, 0xFE, 0, 0},
+                                        {0xFE, 0xFF, 0, 0}, {0xFF, 0xFE, 0x00, 0x00}, {0x00, 0x00, 0xFE, 0xFF},
+                                        {0xEF, 0xBB, 0, 0}};
     static const uint64_t START_SIZES[] = {0, 3, 2, 2, 4, 4, 2};
     constexpr uint64_t START_COUNT = sizeof(START_SIZES) / sizeof(START_SIZES[0]);
     const uint64_t first_seed = 0x2047E;
@@ -423,7 +441,8 @@ static void test_save_encodings_and_pieces() {
         uint64_t piece_size_limit = is_large ? 1 + random_next(&seed) % 3000 : 1 + random_next(&seed) % 6;
         uint64_t large_piece_size = is_large ? (round % 2 == 0 ? 200000 : 2500000) : 0;
         TestText sample = test_random_text(&files.arena, code_point_count, is_big_endian, &seed);
-        DocumentSnapshot snapshot = test_snapshot_in_pieces(sample.utf8, piece_size_limit, large_piece_size, &seed, &files.arena);
+        DocumentSnapshot snapshot =
+            test_snapshot_in_pieces(sample.utf8, piece_size_limit, large_piece_size, &seed, &files.arena);
 
         FileSaveRequest request = test_save_request(path, &snapshot, identity);
         request.encoding = !is_utf16 ? FileEncoding::Utf8
@@ -708,20 +727,14 @@ static void *save_disturber_run(void *argument) {
             is_done = test_file_write(disturber->other_path, string_literal("REPLACED")) &&
                       rename(test_c_string(disturber->other_path), test_c_string(disturber->path)) == 0;
             break;
-        case DisturbanceKind::Remove:
-            is_done = unlink(test_c_string(disturber->path)) == 0;
-            break;
+        case DisturbanceKind::Remove: is_done = unlink(test_c_string(disturber->path)) == 0; break;
         case DisturbanceKind::Create:
             descriptor = open(test_c_string(disturber->path), O_WRONLY | O_CREAT | O_EXCL, 0644);
             is_done = descriptor >= 0 && write(descriptor, "CREATED", 7) == 7;
             break;
         case DisturbanceKind::Cancel:
-        case DisturbanceKind::CancelOnceReplaced:
-            disturber->control->is_cancel_requested.store(true);
-            break;
-        case DisturbanceKind::Damage:
-            is_done = save_disturber_damage(disturber);
-            break;
+        case DisturbanceKind::CancelOnceReplaced: disturber->control->is_cancel_requested.store(true); break;
+        case DisturbanceKind::Damage: is_done = save_disturber_damage(disturber); break;
         }
         if (descriptor >= 0) close(descriptor);
         if (!is_done) disturber->has_failed.store(true);
@@ -736,8 +749,7 @@ static void *save_disturber_run(void *argument) {
 static void save_disturber_start(SaveDisturber *disturber, pthread_t *thread) {
     int32_t result = pthread_create(thread, nullptr, save_disturber_run, disturber);
     ASSERT(result == 0);
-    while (!disturber->is_running.load()) {
-    }
+    while (!disturber->is_running.load()) {}
 }
 
 static void save_disturber_stop(SaveDisturber *disturber, pthread_t thread) {
@@ -933,7 +945,8 @@ static void test_save_cancelled() {
                 // The save stops in the phase in which the request finds it, unless that is at its very end.
                 uint64_t requested_done_size = disturber.done_size_after_action.load();
                 uint64_t phase_end_done_size = (requested_done_size / size + 1) * size;
-                if (requested_done_size + (4 << 20) < phase_end_done_size) CHECK(control.done_size.load() < phase_end_done_size);
+                if (requested_done_size + (4 << 20) < phase_end_done_size)
+                    CHECK(control.done_size.load() < phase_end_done_size);
                 CHECK(test_identity_is_exactly(&identity_now, &old_identity) && test_file_equals(path, old_text));
             }
             CHECK(temporary_file_count(&files, files.directory) == 0);
@@ -991,7 +1004,8 @@ static void test_save_no_space() {
     reservation.fst_flags = F_ALLOCATEALL;
     reservation.fst_posmode = F_PEOFPOSMODE;
     reservation.fst_length = (off_t)giant_size;
-    bool is_refusing = probe_descriptor >= 0 && fcntl(probe_descriptor, F_PREALLOCATE, &reservation) == -1 && errno == ENOSPC;
+    bool is_refusing =
+        probe_descriptor >= 0 && fcntl(probe_descriptor, F_PREALLOCATE, &reservation) == -1 && errno == ENOSPC;
     close(probe_descriptor);
     unlink(test_c_string(probe_path));
 
@@ -1072,7 +1086,8 @@ static void test_save_in_place() {
     JobControl control = {};
     CHECK(file_save(&request, &outcome, &control) == FileResult::Ok);
     CHECK(test_file_equals(path, shorter_text) && test_file_equals(link_path, shorter_text));
-    CHECK(file_has_inode_and_mode(path, old_identity.inode, 0640, 2) && file_has_inode_and_mode(link_path, old_identity.inode, 0640, 2));
+    CHECK(file_has_inode_and_mode(path, old_identity.inode, 0640, 2) &&
+          file_has_inode_and_mode(link_path, old_identity.inode, 0640, 2));
     identity_now = test_identity(path);
     CHECK(test_identity_is_exactly(&outcome.identity, &identity_now) && !outcome.has_changed_owner);
     CHECK(!file_identity_equals(&outcome.identity, &old_identity));
@@ -1140,7 +1155,8 @@ static void test_save_in_place() {
         CHECK(file_save(&request, &outcome, nullptr) == FileResult::AccessDenied);
         request.should_replace_read_only_file = true;
         CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
-        CHECK(test_file_equals(closed_path, old_text) && file_has_inode_and_mode(closed_path, closed_identity.inode, 0400, 1));
+        CHECK(test_file_equals(closed_path, old_text) &&
+              file_has_inode_and_mode(closed_path, closed_identity.inode, 0400, 1));
         CHECK(chmod(test_c_string(closed_directory), 0755) == 0);
 
         // A file that may be written to but not removed, which is what replacing it comes to.
@@ -1264,7 +1280,8 @@ static void test_save_symbolic_link() {
     const char *link_targets[4] = {"../targets/real.txt", "relative.txt", test_c_string(target_path), "../targets"};
     for (uint32_t index = 0; index < 4; index += 1) {
         const char *made_name = index == 3 ? "directory" : link_names[index];
-        CHECK(symlink(link_targets[index], test_c_string(path_join(links, string_from_c_string(made_name), &files.arena))) == 0);
+        CHECK(symlink(link_targets[index], test_c_string(path_join(links, string_from_c_string(made_name), &files.arena))) ==
+              0);
     }
     uint64_t seed = 0x51A1C;
     for (uint32_t index = 0; index < 4; index += 1) {
@@ -1309,11 +1326,15 @@ static void test_save_symbolic_link() {
     CHECK(symlink("../missing/file.txt", test_c_string(path_join(links, string_literal("to-missing"), &files.arena))) == 0);
     CHECK(symlink("", test_c_string(path_join(links, string_literal("to-nothing"), &files.arena))) != 0 || true);
     outcome.has_changed_owner = true;
-    CHECK(save_bytes(path_join(links, string_literal("loop-a"), &files.arena), old_text, {}, &outcome) == FileResult::SystemError);
+    CHECK(save_bytes(path_join(links, string_literal("loop-a"), &files.arena), old_text, {}, &outcome) ==
+          FileResult::SystemError);
     CHECK(outcome_is_empty(&outcome));
-    CHECK(save_bytes(path_join(links, string_literal("to-directory"), &files.arena), old_text, {}, &outcome) == FileResult::IsDirectory);
-    CHECK(save_bytes(path_join(links, string_literal("directory"), &files.arena), old_text, {}, &outcome) == FileResult::IsDirectory);
-    CHECK(save_bytes(path_join(links, string_literal("to-missing"), &files.arena), old_text, {}, &outcome) == FileResult::NotFound);
+    CHECK(save_bytes(path_join(links, string_literal("to-directory"), &files.arena), old_text, {}, &outcome) ==
+          FileResult::IsDirectory);
+    CHECK(save_bytes(path_join(links, string_literal("directory"), &files.arena), old_text, {}, &outcome) ==
+          FileResult::IsDirectory);
+    CHECK(save_bytes(path_join(links, string_literal("to-missing"), &files.arena), old_text, {}, &outcome) ==
+          FileResult::NotFound);
     CHECK(test_directory_entry_count(targets) == 2 && temporary_file_count(&files, links) == 0);
 
     CHECK(test_directory_entry_count(files.user_directory) == 0);
@@ -1340,15 +1361,15 @@ static void test_save_temporary_names() {
     TestFiles files;
     test_files_begin(&files, TEST_ARENA_SIZE);
     static const NameCase CASES[] = {
-        {"n", 255, ""},                    // as long as a name can be
-        {"\xE6\x97\xA5", 85, ""},          // 255 bytes of three-byte code points: the 200th byte is inside one
-        {"\xF0\x9F\x98\x80", 63, "abc"},   // four-byte code points, one of which ends at byte 200
-        {"\xC3\xA4", 127, "x"},            // two-byte code points
-        {"a\xCC\x88", 85, ""},             // a letter and a combining mark, cut between the two
+        {"n", 255, ""}, // as long as a name can be
+        {"\xE6\x97\xA5", 85, ""}, // 255 bytes of three-byte code points: the 200th byte is inside one
+        {"\xF0\x9F\x98\x80", 63, "abc"}, // four-byte code points, one of which ends at byte 200
+        {"\xC3\xA4", 127, "x"}, // two-byte code points
+        {"a\xCC\x88", 85, ""}, // a letter and a combining mark, cut between the two
         {"short", 1, ".txt"},
-        {"a", 200, ""},                    // exactly the limit is not cut
-        {"a", 199, "."},                   // and keeps the dot it ends with
-        {"a", 199, ".b"},                  // cut behind a dot, which goes too
+        {"a", 200, ""}, // exactly the limit is not cut
+        {"a", 199, "."}, // and keeps the dot it ends with
+        {"a", 199, ".b"}, // cut behind a dot, which goes too
         {"a", 197, " . b"},
     };
     String old_text = string_literal("old\n");
@@ -1516,8 +1537,8 @@ static void test_save_verify_failed() {
          FileResult::VerifyFailed},
         {"in place, first byte of the file", true, true, DamagedFile::Document, 0, 2 * size, 3 * size,
          FileResult::InPlaceRewriteIncomplete},
-        {"in place, a byte in the middle of the file", true, true, DamagedFile::Document, size / 2 + 7, 2 * size + size / 2 + 7,
-         3 * size, FileResult::InPlaceRewriteIncomplete},
+        {"in place, a byte in the middle of the file", true, true, DamagedFile::Document, size / 2 + 7,
+         2 * size + size / 2 + 7, 3 * size, FileResult::InPlaceRewriteIncomplete},
     };
     for (uint32_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index += 1) {
         uint64_t failure_count_before = test_failure_count;
@@ -1539,7 +1560,8 @@ static void test_save_verify_failed() {
             disturber.kind = DisturbanceKind::Damage;
             disturber.trigger_done_size = verify_case->trigger_done_size;
             disturber.damaged_offset = verify_case->damaged_offset;
-            disturber.damaged_directory = verify_case->damaged_file == DamagedFile::RecoveryContent ? recovery_directory : files.directory;
+            disturber.damaged_directory =
+                verify_case->damaged_file == DamagedFile::RecoveryContent ? recovery_directory : files.directory;
             disturber.damaged_name_prefix = "";
             disturber.damaged_name_suffix = "";
             if (verify_case->damaged_file == DamagedFile::Temporary) disturber.damaged_name_prefix = TEMPORARY_NAME_PREFIX;
@@ -1702,12 +1724,14 @@ static void test_recovery_list_and_discard() {
     String first_recovery_path = recoveries[0].recovery_path;
     // The recovery file is "<16 hexadecimal digits>.content" in the recovery directory of the user's state.
     CHECK(path_is_inside(recovery_directory, first_recovery_path));
-    CHECK(first_recovery_path.size == recovery_directory.size + 1 + 16 + 8 && string_ends_with(first_recovery_path, string_literal(".content")));
+    CHECK(first_recovery_path.size == recovery_directory.size + 1 + 16 + 8 &&
+          string_ends_with(first_recovery_path, string_literal(".content")));
     String record_path = recovery_record_path(&files, first_recovery_path);
     CHECK(test_file_equals(record_path, file.path));
     struct stat status;
     CHECK(stat(test_c_string(first_recovery_path), &status) == 0 && (status.st_mode & 07777) == 0600);
-    CHECK(stat(test_c_string(recovery_directory), &status) == 0 && (status.st_mode & 07777) == (0700 & ~process_file_mode_mask()));
+    CHECK(stat(test_c_string(recovery_directory), &status) == 0 &&
+          (status.st_mode & 07777) == (0700 & ~process_file_mode_mask()));
     CHECK(test_directory_entry_count(recovery_directory) == 2);
     // Listing takes nothing away.
     CHECK(recovery_list(&files, &recoveries) == 1 && test_directory_entry_count(recovery_directory) == 2);
@@ -1752,7 +1776,8 @@ static void test_recovery_list_and_discard() {
     // What is not a recovery file is not discarded, wherever it is and whatever it is called.
     String notes_path = recovery_entry_path(&files, "notes.txt");
     String lower_case_path = recovery_entry_path(&files, "0123456789abcdef.content");
-    CHECK(test_file_write(notes_path, string_literal("notes\n")) && test_file_write(lower_case_path, string_literal("content\n")));
+    CHECK(test_file_write(notes_path, string_literal("notes\n")) &&
+          test_file_write(lower_case_path, string_literal("content\n")));
     file_recovery_discard(file.path);
     file_recovery_discard(notes_path);
     file_recovery_discard(lower_case_path);
@@ -1809,7 +1834,8 @@ static void test_recovery_list_and_discard() {
     CHECK(test_file_write(recovery_entry_path(&files, "A8.content"), new_text));
     CHECK(test_file_write(recovery_entry_path(&files, "00000000000000A9.pathology"), record));
     // A link and a directory where a content file would be.
-    CHECK(symlink(test_c_string(other_file.path), test_c_string(recovery_entry_path(&files, "00000000000000AA.content"))) == 0);
+    CHECK(symlink(test_c_string(other_file.path), test_c_string(recovery_entry_path(&files, "00000000000000AA.content"))) ==
+          0);
     CHECK(test_file_write(recovery_entry_path(&files, "00000000000000AA.path"), record));
     CHECK(mkdir(test_c_string(recovery_entry_path(&files, "00000000000000AB.content")), 0700) == 0);
     CHECK(test_file_write(recovery_entry_path(&files, "00000000000000AB.path"), record));
@@ -1827,12 +1853,24 @@ static void test_recovery_list_and_discard() {
 
     CHECK(recovery_list(&files, &recoveries) == 0);
     const char *removed_names[] = {"00000000000000A2.path", "00000000000000A3.path.partial"};
-    const char *kept_names[] = {"00000000000000A1.content",     "00000000000000A4.content", "00000000000000A4.path.partial",
-                                "notes.txt",                    "0123456789abcdef.content", "00000000000000A5.content",
-                                "00000000000000A5.path",        "00000000000000A6.content", "00000000000000A6.path",
-                                "00000000000000A7.content.bak", "A8.content",               "00000000000000A9.pathology",
-                                "00000000000000AA.content",     "00000000000000AA.path",    "00000000000000AB.content",
-                                "00000000000000AB.path",        "00000000000000AC.content", "00000000000000AC.path",
+    const char *kept_names[] = {"00000000000000A1.content",
+                                "00000000000000A4.content",
+                                "00000000000000A4.path.partial",
+                                "notes.txt",
+                                "0123456789abcdef.content",
+                                "00000000000000A5.content",
+                                "00000000000000A5.path",
+                                "00000000000000A6.content",
+                                "00000000000000A6.path",
+                                "00000000000000A7.content.bak",
+                                "A8.content",
+                                "00000000000000A9.pathology",
+                                "00000000000000AA.content",
+                                "00000000000000AA.path",
+                                "00000000000000AB.content",
+                                "00000000000000AB.path",
+                                "00000000000000AC.content",
+                                "00000000000000AC.path",
                                 "00000000000000AD.content"};
     for (uint32_t index = 0; index < sizeof(removed_names) / sizeof(removed_names[0]); index += 1) {
         uint64_t failure_count_before = test_failure_count;
@@ -1916,8 +1954,7 @@ static void test_recovery_of_running_rewrite() {
             pthread_t thread;
             int32_t thread_result = pthread_create(&thread, nullptr, save_thread_run, &save_thread);
             ASSERT(thread_result == 0);
-            while (!save_thread.is_finished.load() && control.done_size.load() <= trigger_done_sizes[phase_index]) {
-            }
+            while (!save_thread.is_finished.load() && control.done_size.load() <= trigger_done_sizes[phase_index]) {}
             FileRecovery *recoveries = nullptr;
             uint32_t recovery_count = recovery_list(&files, &recoveries);
             uint32_t content_count = directory_entry_count_with_suffix(recovery_directory, ".content");
@@ -1964,7 +2001,8 @@ static void test_write_all() {
     FileIdentity identity_now = test_identity(path);
     CHECK(identity_now.inode != old_identity.inode && (identity_now.mode & 07777) == 0750);
     CHECK(getxattr(test_c_string(path), "user.comment", nullptr, 0, 0, 0) == -1);
-    CHECK(file_read_all(path, NO_SIZE_LIMIT, &files.arena, &read_content) == FileResult::Ok && string_equals(read_content, large_content));
+    CHECK(file_read_all(path, NO_SIZE_LIMIT, &files.arena, &read_content) == FileResult::Ok &&
+          string_equals(read_content, large_content));
     CHECK(file_write_all(path, {}) == FileResult::Ok);
     CHECK(test_file_equals(path, {}) && (test_identity(path).mode & 07777) == 0750);
     CHECK(test_directory_entry_count(files.directory) == 1);
@@ -2000,7 +2038,8 @@ static void test_write_all() {
     String dangling_path = test_path(&files, "dangling.json");
     CHECK(symlink("made/later.json", test_c_string(dangling_path)) == 0);
     CHECK(file_write_all(dangling_path, small_content) == FileResult::Ok);
-    CHECK(link_leads_to(dangling_path, "made/later.json") && test_file_equals(test_path(&files, "made/later.json"), small_content));
+    CHECK(link_leads_to(dangling_path, "made/later.json") &&
+          test_file_equals(test_path(&files, "made/later.json"), small_content));
 
     // What cannot be written, and what is there afterwards.
     uint32_t entry_count = test_directory_entry_count(files.directory);
@@ -2048,7 +2087,8 @@ static uint32_t volume_interfaces(String path) {
     attributes.volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES;
     VolumeCapabilities volume = {};
     if (getattrlist(test_c_string(path), &attributes, &volume, sizeof(volume), 0) != 0) return 0;
-    return volume.capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] & volume.capabilities.valid[VOL_CAPABILITIES_INTERFACES];
+    return volume.capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] &
+           volume.capabilities.valid[VOL_CAPABILITIES_INTERFACES];
 }
 
 enum struct SaveKind : uint8_t {
@@ -2083,18 +2123,18 @@ static const char SENTINEL_TEXT[] = "a file that no save has any business with\n
 struct ConsistencyScene {
     TestFiles *files;
     const ConsistencyCase *consistency_case;
-    String directory;            // holds the sentinel
-    String document_directory;   // holds the document and, while a save runs, its temporary file
-    String made_directory;       // WriteAllNewDirectories: the first of the directories the save has to make
+    String directory; // holds the sentinel
+    String document_directory; // holds the document and, while a save runs, its temporary file
+    String made_directory; // WriteAllNewDirectories: the first of the directories the save has to make
     String path;
     String link_path;
     String sentinel_path;
     String state_directory;
     String recovery_directory;
     bool has_old_file;
-    bool has_metadata;           // the volume keeps permission bits and extended attributes
+    bool has_metadata; // the volume keeps permission bits and extended attributes
     String old_bytes;
-    String new_bytes;            // what the file holds after the save
+    String new_bytes; // what the file holds after the save
     DocumentSnapshot snapshot;
     Piece piece;
     FileIdentity old_identity;
@@ -2129,7 +2169,8 @@ static void consistency_scene_create(ConsistencyScene *scene, TestFiles *files, 
     TestText new_text = test_random_text(&files->arena, consistency_case->new_code_point_count, is_big_endian, seed);
     scene->new_bytes = consistency_case->encoding == FileEncoding::Utf8 ? new_text.utf8 : new_text.utf16;
     scene->snapshot = test_snapshot_of_bytes(new_text.utf8, &scene->piece);
-    if (consistency_case->is_in_pieces) scene->snapshot = test_snapshot_in_pieces(new_text.utf8, 3000, 0, seed, &files->arena);
+    if (consistency_case->is_in_pieces)
+        scene->snapshot = test_snapshot_in_pieces(new_text.utf8, 3000, 0, seed, &files->arena);
 }
 
 static void consistency_scene_reset(ConsistencyScene *scene) {
@@ -2202,7 +2243,8 @@ static SceneFindings consistency_scene_look(const ConsistencyScene *scene) {
     }
     String temporary_name;
     findings.temporary_count = test_directory_find(files, scene->document_directory, TEMPORARY_NAME_PREFIX, &temporary_name);
-    if (findings.temporary_count > 0) findings.temporary_path = path_join(scene->document_directory, temporary_name, &files->arena);
+    if (findings.temporary_count > 0)
+        findings.temporary_path = path_join(scene->document_directory, temporary_name, &files->arena);
 
     FileIdentity sentinel_identity = test_identity(scene->sentinel_path);
     CHECK(test_identity_is_exactly(&sentinel_identity, &scene->sentinel_identity));
@@ -2236,7 +2278,8 @@ static SceneFindings consistency_scene_look(const ConsistencyScene *scene) {
     } else {
         uint32_t state_entry_count = test_directory_entry_count(scene->state_directory);
         CHECK(user_entry_count == (state_entry_count == UINT32_MAX ? 0u : 1u));
-        CHECK(state_entry_count == UINT32_MAX || state_entry_count == (test_path_exists(scene->recovery_directory) ? 1u : 0u));
+        CHECK(state_entry_count == UINT32_MAX ||
+              state_entry_count == (test_path_exists(scene->recovery_directory) ? 1u : 0u));
     }
     return findings;
 }
@@ -2275,7 +2318,8 @@ static bool file_has_kept_attribute(String path) {
 // one of them in turn fails as a disk error would, and in a child process is the one before which
 // the process dies. After each of these the path holds exactly the old or exactly the new bytes;
 // only an in-place rewrite may leave anything else, and then a recovery file holds the new bytes.
-static void check_consistency(TestFiles *files, const ConsistencyCase *consistency_case, String directory, bool has_metadata) {
+static void check_consistency(TestFiles *files, const ConsistencyCase *consistency_case, String directory,
+                              bool has_metadata) {
     uint64_t failure_count_at_start = test_failure_count;
     uint64_t seed = 0xC0151573;
     SaveKind kind = consistency_case->kind;
@@ -2419,10 +2463,11 @@ static void check_consistency(TestFiles *files, const ConsistencyCase *consisten
 static const ConsistencyCase CONSISTENCY_CASES[] = {
     {"new file", SaveKind::NewFile, 0, 800000, FileEncoding::Utf8, false, false},
     {"replacement", SaveKind::Replacement, 1000000, 800000, FileEncoding::Utf8, false, false},
-    {"replacement of a changed file, UTF-16 from pieces", SaveKind::Replacement, 700000, 700000, FileEncoding::Utf16LittleEndian,
-     true, true},
+    {"replacement of a changed file, UTF-16 from pieces", SaveKind::Replacement, 700000, 700000,
+     FileEncoding::Utf16LittleEndian, true, true},
     {"in-place rewrite to a shorter file", SaveKind::InPlaceRewrite, 1000000, 800000, FileEncoding::Utf8, false, false},
-    {"in-place rewrite to a longer file, from pieces", SaveKind::InPlaceRewrite, 700000, 900000, FileEncoding::Utf8, true, false},
+    {"in-place rewrite to a longer file, from pieces", SaveKind::InPlaceRewrite, 700000, 900000, FileEncoding::Utf8, true,
+     false},
     {"file_write_all over a file", SaveKind::WriteAll, 1000000, 800000, FileEncoding::Utf8, false, false},
     {"file_write_all with new directories", SaveKind::WriteAllNewDirectories, 0, 800000, FileEncoding::Utf8, false, false},
 };
@@ -2437,8 +2482,8 @@ static void test_consistency() {
 }
 
 struct VolumeCase {
-    const char *file_system;   // as "hdiutil create -fs" names it
-    bool has_metadata;         // permission bits and extended attributes are kept with the file itself
+    const char *file_system; // as "hdiutil create -fs" names it
+    bool has_metadata; // permission bits and extended attributes are kept with the file itself
     bool has_hard_links;
 };
 
@@ -2535,9 +2580,10 @@ static void check_save_on_volume(const VolumeCase *volume_case) {
     double seconds = test_seconds_since(start);
     bool is_detached = test_volume_detach(&files, &volume);
     CHECK(is_detached);
-    printf("disk image: saved on a %s volume (RENAME_SWAP %s, RENAME_EXCL %s, hard links %s) for %.1f s, then detached it%s\n",
-           volume_case->file_system, has_rename_swap ? "yes" : "no", has_rename_excl ? "yes" : "no",
-           volume_case->has_hard_links ? "yes" : "no", seconds, is_detached ? "" : " by force");
+    printf(
+        "disk image: saved on a %s volume (RENAME_SWAP %s, RENAME_EXCL %s, hard links %s) for %.1f s, then detached it%s\n",
+        volume_case->file_system, has_rename_swap ? "yes" : "no", has_rename_excl ? "yes" : "no",
+        volume_case->has_hard_links ? "yes" : "no", seconds, is_detached ? "" : " by force");
     test_files_end(&files);
 }
 
@@ -2573,8 +2619,10 @@ static void *save_sampler_run(void *argument) {
         uint64_t done_size = sampler->control->done_size.load();
         uint64_t now = time_now_nanoseconds();
         if (sampler->written_nanoseconds == 0 && done_size >= sampler->text_size) sampler->written_nanoseconds = now;
-        if (sampler->read_back_start_nanoseconds == 0 && done_size > sampler->text_size) sampler->read_back_start_nanoseconds = now;
-        if (sampler->read_back_end_nanoseconds == 0 && done_size >= 2 * sampler->text_size) sampler->read_back_end_nanoseconds = now;
+        if (sampler->read_back_start_nanoseconds == 0 && done_size > sampler->text_size)
+            sampler->read_back_start_nanoseconds = now;
+        if (sampler->read_back_end_nanoseconds == 0 && done_size >= 2 * sampler->text_size)
+            sampler->read_back_end_nanoseconds = now;
     }
     return nullptr;
 }
@@ -2626,8 +2674,7 @@ static void measure_save() {
         pthread_t thread;
         int32_t thread_result = pthread_create(&thread, nullptr, save_sampler_run, &sampler);
         ASSERT(thread_result == 0);
-        while (!sampler.is_running.load()) {
-        }
+        while (!sampler.is_running.load()) {}
         memory[0] = 'A';
         request.expected_identity = outcome.identity;
         start = time_now_nanoseconds();
@@ -2644,7 +2691,8 @@ static void measure_save() {
         // late, or not before the save has returned, and what it did not see in time counts as
         // seen at the end.
         CHECK(done_size >= 2 * large_size);
-        if (sampler.read_back_end_nanoseconds == 0 || sampler.read_back_end_nanoseconds > end) sampler.read_back_end_nanoseconds = end;
+        if (sampler.read_back_end_nanoseconds == 0 || sampler.read_back_end_nanoseconds > end)
+            sampler.read_back_end_nanoseconds = end;
         if (sampler.read_back_start_nanoseconds == 0 || sampler.read_back_start_nanoseconds > end) {
             sampler.read_back_start_nanoseconds = sampler.read_back_end_nanoseconds;
         }
@@ -2652,19 +2700,21 @@ static void measure_save() {
             sampler.written_nanoseconds = sampler.read_back_start_nanoseconds;
         }
         CHECK(sampler.written_nanoseconds >= start && sampler.read_back_start_nanoseconds >= sampler.written_nanoseconds);
-        CHECK(sampler.read_back_end_nanoseconds >= sampler.read_back_start_nanoseconds && end >= sampler.read_back_end_nanoseconds);
+        CHECK(sampler.read_back_end_nanoseconds >= sampler.read_back_start_nanoseconds &&
+              end >= sampler.read_back_end_nanoseconds);
         double seconds = (double)(end - start) / 1e9;
         double write_seconds = (double)(sampler.written_nanoseconds - start) / 1e9;
         double sync_seconds = (double)(sampler.read_back_start_nanoseconds - sampler.written_nanoseconds) / 1e9;
         double verify_seconds = (double)(sampler.read_back_end_nanoseconds - sampler.read_back_start_nanoseconds) / 1e9;
         double rest_seconds = (double)(end - sampler.read_back_end_nanoseconds) / 1e9;
-        printf("measure: file_save of %.0f MB: as a new file %.3f s (%.0f MB/s); over the old file %.3f s (%.0f MB/s), of which "
-               "writing %.3f s (%.0f%%), F_FULLFSYNC %.3f s (%.0f%%), verification %.3f s (%.0f%%), "
-               "metadata, swap and directory %.3f s (%.0f%%)\n",
-               test_megabytes(large_size), new_file_seconds, test_megabytes(large_size) / new_file_seconds, seconds,
-               test_megabytes(large_size) / seconds, write_seconds, 100 * write_seconds / seconds, sync_seconds,
-               100 * sync_seconds / seconds, verify_seconds, 100 * verify_seconds / seconds, rest_seconds,
-               100 * rest_seconds / seconds);
+        printf(
+            "measure: file_save of %.0f MB: as a new file %.3f s (%.0f MB/s); over the old file %.3f s (%.0f MB/s), of which "
+            "writing %.3f s (%.0f%%), F_FULLFSYNC %.3f s (%.0f%%), verification %.3f s (%.0f%%), "
+            "metadata, swap and directory %.3f s (%.0f%%)\n",
+            test_megabytes(large_size), new_file_seconds, test_megabytes(large_size) / new_file_seconds, seconds,
+            test_megabytes(large_size) / seconds, write_seconds, 100 * write_seconds / seconds, sync_seconds,
+            100 * sync_seconds / seconds, verify_seconds, 100 * verify_seconds / seconds, rest_seconds,
+            100 * rest_seconds / seconds);
         printf("measure: of these the calling thread ran %.3f s and %.3f s\n", new_file_thread_seconds, thread_seconds);
         // Fifty times what these took when they were written (0.2 s of the calling thread): a
         // bound for a mistake in the algorithm, not for a slow day, so it is the time the thread
@@ -2702,10 +2752,11 @@ static void measure_save() {
     }
     double replace_thread_seconds = (double)test_times_since(small_start).thread_nanoseconds / 1e9;
     CHECK(test_file_equals(path, small_text));
-    printf("measure: file_save of %llu bytes: as a new file %.2f ms; over the old file %.2f ms on average and %.2f ms at best "
-           "(%u saves)\n",
-           (unsigned long long)SMALL_SIZE, new_file_seconds * 1e3, replace_seconds / SMALL_SAVE_COUNT * 1e3, fastest_seconds * 1e3,
-           SMALL_SAVE_COUNT);
+    printf(
+        "measure: file_save of %llu bytes: as a new file %.2f ms; over the old file %.2f ms on average and %.2f ms at best "
+        "(%u saves)\n",
+        (unsigned long long)SMALL_SIZE, new_file_seconds * 1e3, replace_seconds / SMALL_SAVE_COUNT * 1e3,
+        fastest_seconds * 1e3, SMALL_SAVE_COUNT);
     printf("measure: of these the calling thread ran %.2f ms and %.2f ms on average\n", new_file_thread_seconds * 1e3,
            replace_thread_seconds / SMALL_SAVE_COUNT * 1e3);
     if (is_measuring) CHECK(new_file_thread_seconds < 0.05 && replace_thread_seconds / SMALL_SAVE_COUNT < 0.05);

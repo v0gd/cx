@@ -77,7 +77,8 @@ constexpr uint64_t DIFF_LINES_SHORT_SCRIPT_LINE_COUNT = 128;
 // work limit. A cancelled call may report regions it had resolved as one hunk too, so that it
 // returns at once. `hunks` has room for at least one hunk; `control` may be null.
 bool diff_lines(const uint64_t *base_hashes, uint64_t base_line_count, const uint64_t *document_hashes,
-                uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks, JobControl *control);
+                uint64_t document_line_count, uint64_t work_limit, Arena *scratch, Array<DiffHunk> *hunks,
+                JobControl *control);
 
 // Carries hunks across one document change (the three line values of a DocumentChange; call once
 // per change, in order), so that they stay a correct, possibly coarser description of the

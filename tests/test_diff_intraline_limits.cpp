@@ -70,7 +70,8 @@ static bool diffs_are_equal(const IntralineDiff *first, const IntralineDiff *sec
 
 static void pair_print(const char *what, String base_line, String document_line) {
     fprintf(stderr, "  %s\n    base:", what);
-    for (uint64_t offset = 0; offset < base_line.size && offset < 80; offset += 1) fprintf(stderr, " %02X", base_line.data[offset]);
+    for (uint64_t offset = 0; offset < base_line.size && offset < 80; offset += 1)
+        fprintf(stderr, " %02X", base_line.data[offset]);
     fprintf(stderr, "\n    document:");
     for (uint64_t offset = 0; offset < document_line.size && offset < 80; offset += 1) {
         fprintf(stderr, " %02X", document_line.data[offset]);
@@ -92,7 +93,8 @@ static bool pair_check(String base_line, String document_line, Arena *arena, Are
                    arena->used_size - arena_mark < ranges_size + alignof(ByteRange);
         is_valid = is_valid && (diff.base_range_count == 0) == (diff.base_ranges == nullptr) &&
                    (diff.document_range_count == 0) == (diff.document_ranges == nullptr);
-        if (is_valid && string_equals(first, second)) is_valid = diff.base_range_count == 0 && diff.document_range_count == 0;
+        if (is_valid && string_equals(first, second))
+            is_valid = diff.base_range_count == 0 && diff.document_range_count == 0;
         if (is_valid && !string_equals(first, second)) is_valid = diff.base_range_count + diff.document_range_count > 0;
         arena_rewind(arena, arena_mark);
     }
@@ -114,7 +116,7 @@ static void test_every_short_pair() {
 #endif
     const uint8_t *kinds = KIND_BYTES + sizeof(KIND_BYTES) - kind_count;
     uint32_t line_count = 1 + kind_count + kind_count * kind_count + kind_count * kind_count * kind_count;
-    uint8_t (*lines)[3] = (uint8_t (*)[3])arena_allocate(&scratch, 3ull * line_count, 1);
+    uint8_t(*lines)[3] = (uint8_t(*)[3])arena_allocate(&scratch, 3ull * line_count, 1);
     uint8_t *sizes = arena_allocate(&scratch, line_count, 1);
     uint32_t made_count = 0;
     for (uint32_t size = 0; size <= 3; size += 1) {
@@ -155,7 +157,8 @@ static uint8_t random_byte(uint64_t *random_state) {
 }
 
 // `line` with `edit_count` bytes removed, inserted or replaced anywhere, also inside sequences.
-static String line_create_mutated(String line, uint64_t edit_count, uint64_t size_limit, uint64_t *random_state, Arena *arena) {
+static String line_create_mutated(String line, uint64_t edit_count, uint64_t size_limit, uint64_t *random_state,
+                                  Arena *arena) {
     uint8_t *bytes = arena_allocate(arena, line.size + edit_count, 1);
     ASSERT(bytes != nullptr);
     if (line.size > 0) memcpy(bytes, line.data, line.size);
@@ -193,9 +196,9 @@ static void test_random_bytes() {
     for (uint32_t round = 0; round < round_count && failure_count < 5; round += 1) {
         uint64_t scratch_mark = scratch.used_size;
         String base_line = line_create_random(random_next(&random_state) % 48, &random_state, &scratch);
-        String document_line = round % 4 == 0 ? line_create_random(random_next(&random_state) % 48, &random_state, &scratch)
-                                              : line_create_mutated(base_line, 1 + random_next(&random_state) % 4, 64,
-                                                                    &random_state, &scratch);
+        String document_line =
+            round % 4 == 0 ? line_create_random(random_next(&random_state) % 48, &random_state, &scratch)
+                           : line_create_mutated(base_line, 1 + random_next(&random_state) % 4, 64, &random_state, &scratch);
         if (!pair_check(base_line, document_line, &arena, &scratch)) failure_count += 1;
         arena_rewind(&scratch, scratch_mark);
     }
@@ -207,7 +210,8 @@ static void test_random_bytes() {
 static bool diff_is_whole_lines(String base_line, String document_line, const IntralineDiff *diff) {
     if (diff->base_range_count != (base_line.size > 0 ? 1u : 0u)) return false;
     if (diff->document_range_count != (document_line.size > 0 ? 1u : 0u)) return false;
-    if (base_line.size > 0 && (diff->base_ranges[0].start_offset != 0 || diff->base_ranges[0].end_offset != base_line.size)) {
+    if (base_line.size > 0 &&
+        (diff->base_ranges[0].start_offset != 0 || diff->base_ranges[0].end_offset != base_line.size)) {
         return false;
     }
     return document_line.size == 0 ||
@@ -271,7 +275,8 @@ static void test_size_limit() {
 
 // The smallest number of free bytes with which the call succeeds, found by trying every number
 // up to `need_limit`: below it the call fails and changes nothing, from it on the result is the same.
-static uint64_t arena_need_check(String base_line, String document_line, uint64_t need_limit, uint64_t step, Arena *scratch) {
+static uint64_t arena_need_check(String base_line, String document_line, uint64_t need_limit, uint64_t step,
+                                 Arena *scratch) {
     Arena reference_arena = arena_create(TEST_ARENA_SIZE);
     IntralineDiff expected = {};
     CHECK(diff_intraline(base_line, document_line, &reference_arena, &expected));
@@ -286,7 +291,8 @@ static uint64_t arena_need_check(String base_line, String document_line, uint64_
         diff.document_range_count = 9;
         if (diff_intraline(base_line, document_line, &arena, &diff)) {
             if (need == UINT64_MAX) need = free_size;
-            if (!diffs_are_equal(&diff, &expected) || !diff_is_valid(base_line, document_line, &diff, scratch)) failure_count += 1;
+            if (!diffs_are_equal(&diff, &expected) || !diff_is_valid(base_line, document_line, &diff, scratch))
+                failure_count += 1;
         } else {
             if (need != UINT64_MAX || arena.used_size != filled_size) failure_count += 1;
             if (diff.base_ranges != nullptr || diff.base_range_count != 0) failure_count += 1;
@@ -309,7 +315,8 @@ static void test_arena_of_every_size() {
         {string_literal("int count = 0;"), string_literal("int item_count = 10; // more")},
         {string_literal("a.b.c.d.e.f.g.h.i.j"), string_literal("a,b.c,d.e,f.g,h.i,j")},
         {string_literal("one two three four"), string_literal("eins zwei drei vier")},
-        {string_literal("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E text"), string_literal("\xE6\x97\xA5\xE6\x9C\xAC text\xC3\xA9")},
+        {string_literal("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E text"),
+         string_literal("\xE6\x97\xA5\xE6\x9C\xAC text\xC3\xA9")},
     };
     for (const String *pair : pairs) {
         uint64_t need = arena_need_check(pair[0], pair[1], memory_is_guarded() ? 2048 : 8192, 1, &scratch);

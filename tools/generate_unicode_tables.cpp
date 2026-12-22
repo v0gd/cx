@@ -95,8 +95,8 @@ static bool break_class_compute(uint32_t code_point, BreakClass *break_class) {
 
 static uint32_t invisible_flags_compute(uint32_t code_point, BreakClass break_class) {
     int8_t category = u_charType((UChar32)code_point);
-    bool is_invisible = code_point_has(code_point, UCHAR_DEFAULT_IGNORABLE_CODE_POINT) ||
-                        category == U_LINE_SEPARATOR || category == U_PARAGRAPH_SEPARATOR ||
+    bool is_invisible = code_point_has(code_point, UCHAR_DEFAULT_IGNORABLE_CODE_POINT) || category == U_LINE_SEPARATOR ||
+                        category == U_PARAGRAPH_SEPARATOR ||
                         (category == U_FORMAT_CHAR && break_class != BreakClass::Prepend) ||
                         code_point_has(code_point, UCHAR_NONCHARACTER_CODE_POINT) ||
                         (category == U_SPACE_SEPARATOR && code_point != 0x0020 && code_point != 0x3000);
@@ -149,8 +149,8 @@ static bool record_compute(uint32_t code_point, uint16_t *record, const char **p
     if (code_point_has(code_point, UCHAR_EMOJI)) flags |= RECORD_IS_EMOJI;
     int32_t script = code_point_script(code_point);
     bool is_letter = (U_GET_GC_MASK((UChar32)code_point) & U_GC_L_MASK) != 0;
-    bool is_other_script = script != SCRIPT_LATIN && script != SCRIPT_GREEK && script != SCRIPT_CYRILLIC &&
-                           script != SCRIPT_COMMON;
+    bool is_other_script =
+        script != SCRIPT_LATIN && script != SCRIPT_GREEK && script != SCRIPT_CYRILLIC && script != SCRIPT_COMMON;
     if (is_letter && is_other_script) flags |= RECORD_IS_OTHER_SCRIPT_LETTER;
 
     // cluster_next answers for ASCII without the tables, and never looks behind a printable ASCII
@@ -245,8 +245,8 @@ int32_t main(int32_t argument_count, char **arguments) {
         *array_append(&block_indices) = (uint16_t)(first_run / UNICODE_BLOCK_RUN_COUNT);
     }
 
-    uint64_t table_size = block_indices.count * sizeof(uint8_t) + run_indices.count * sizeof(uint16_t) +
-                          records.count * sizeof(uint16_t);
+    uint64_t table_size =
+        block_indices.count * sizeof(uint8_t) + run_indices.count * sizeof(uint16_t) + records.count * sizeof(uint16_t);
     if (table_size > TABLE_SIZE_LIMIT) {
         fprintf(stderr, "generate_unicode_tables: the tables would take %llu bytes, more than the %llu allowed\n",
                 (unsigned long long)table_size, (unsigned long long)TABLE_SIZE_LIMIT);

@@ -44,7 +44,8 @@ static bool character_class_contains(String class_name, uint8_t byte, bool is_ca
     if (string_equals(class_name, string_literal("lower"))) return is_ascii_lower(byte);
     if (string_equals(class_name, string_literal("print"))) return is_graphic || byte == ' ';
     if (string_equals(class_name, string_literal("punct"))) return is_graphic && !is_letter && !is_ascii_digit(byte);
-    if (string_equals(class_name, string_literal("space"))) return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+    if (string_equals(class_name, string_literal("space")))
+        return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
     // The byte was folded to lowercase before it got here.
     if (string_equals(class_name, string_literal("upper"))) {
         return is_ascii_upper(byte) || (is_case_insensitive && is_ascii_lower(byte));
@@ -65,8 +66,8 @@ enum struct GitIgnoreBracketResult : uint8_t {
 // Evaluates the bracket expression that starts with the '[' at `offset` for `byte`, which the caller
 // has folded to lowercase when matching ignores case. `end_offset` is the offset behind the closing
 // ']'. Whether the expression is Malformed does not depend on `byte`.
-static GitIgnoreBracketResult bracket_expression_match(String pattern, uint64_t offset, uint8_t byte, bool is_case_insensitive,
-                                              uint64_t *end_offset) {
+static GitIgnoreBracketResult bracket_expression_match(String pattern, uint64_t offset, uint8_t byte,
+                                                       bool is_case_insensitive, uint64_t *end_offset) {
     uint64_t member_offset = offset + 1;
     bool is_negated = false;
     if (member_offset < pattern.size && (pattern.data[member_offset] == '!' || pattern.data[member_offset] == '^')) {
@@ -267,7 +268,8 @@ static GitIgnoreMatch wildcard_pattern_matches(String pattern, uint64_t pattern_
         } else if (text_offset < text->size) {
             uint8_t byte = match_text_byte(text, text_offset, is_case_insensitive);
             uint64_t element_end_offset = 0;
-            bool is_matched = pattern_element_matches(pattern, pattern_offset, byte, is_case_insensitive, &element_end_offset);
+            bool is_matched =
+                pattern_element_matches(pattern, pattern_offset, byte, is_case_insensitive, &element_end_offset);
             spent += element_end_offset - pattern_offset;
             if (is_matched) {
                 pattern_offset = element_end_offset;
@@ -323,7 +325,8 @@ static bool last_bytes_exclude_match(String pattern_text, String name, bool is_c
 // wildcard_pattern_matches is or when the call has passed GIT_IGNORE_CALL_WORK_LIMIT. A pattern
 // without wildcards that is as long as the text it is compared with takes its size in steps; one
 // that is ruled out by its size, or by its first or last byte, takes none.
-static GitIgnoreMatch pattern_matches_name(const GitIgnorePattern *pattern, String name, bool is_case_insensitive, uint64_t work) {
+static GitIgnoreMatch pattern_matches_name(const GitIgnorePattern *pattern, String name, bool is_case_insensitive,
+                                           uint64_t work) {
     String text = pattern->text;
     if (!pattern->has_wildcard) {
         if (text.size != name.size) return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
@@ -340,7 +343,8 @@ static GitIgnoreMatch pattern_matches_name(const GitIgnorePattern *pattern, Stri
         name_first = ascii_to_lower(name_first);
     }
     if (!is_wildcard_byte(first) && first != name_first) return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
-    if (last_bytes_exclude_match(text, name, is_case_insensitive)) return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
+    if (last_bytes_exclude_match(text, name, is_case_insensitive))
+        return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
 
     GitIgnoreMatchText match_text = {};
     match_text.name = name;
@@ -349,7 +353,8 @@ static GitIgnoreMatch pattern_matches_name(const GitIgnorePattern *pattern, Stri
 }
 
 // Whether an anchored pattern matches the entry `name` of the directory entered last.
-static GitIgnoreMatch pattern_matches_path(const GitIgnore *ignore, const GitIgnorePattern *pattern, String name, uint64_t work) {
+static GitIgnoreMatch pattern_matches_path(const GitIgnore *ignore, const GitIgnorePattern *pattern, String name,
+                                           uint64_t work) {
     bool is_case_insensitive = ignore->is_case_insensitive;
     GitIgnoreMatchText match_text = {};
     uint64_t pattern_directory_size = pattern->directory_path_size == 0 ? 0 : (uint64_t)pattern->directory_path_size + 1;
@@ -370,14 +375,16 @@ static GitIgnoreMatch pattern_matches_path(const GitIgnore *ignore, const GitIgn
         return GitIgnoreMatch{is_equal ? GitIgnoreMatchResult::Matched : GitIgnoreMatchResult::NotMatched, work};
     }
 
-    if (last_bytes_exclude_match(text, name, is_case_insensitive)) return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
+    if (last_bytes_exclude_match(text, name, is_case_insensitive))
+        return GitIgnoreMatch{GitIgnoreMatchResult::NotMatched, work};
 
     uint64_t literal_size = 0;
     bool is_literal_part_equal = true;
     while (is_literal_part_equal && literal_size < text.size && !is_wildcard_byte(text.data[literal_size])) {
         uint8_t byte = text.data[literal_size];
         if (is_case_insensitive) byte = ascii_to_lower(byte);
-        is_literal_part_equal = literal_size < match_text.size && byte == match_text_byte(&match_text, literal_size, is_case_insensitive);
+        is_literal_part_equal =
+            literal_size < match_text.size && byte == match_text_byte(&match_text, literal_size, is_case_insensitive);
         literal_size += 1;
     }
     if (!is_literal_part_equal) {
@@ -411,7 +418,8 @@ static GitIgnorePatternKind pattern_text_classify(uint8_t *data, uint64_t *size,
             offset += 2;
         } else if (byte == '[') {
             uint64_t end_offset = 0;
-            if (bracket_expression_match(text, offset, 0, is_case_insensitive, &end_offset) == GitIgnoreBracketResult::Malformed) {
+            if (bracket_expression_match(text, offset, 0, is_case_insensitive, &end_offset) ==
+                GitIgnoreBracketResult::Malformed) {
                 return GitIgnorePatternKind::Unmatchable;
             }
             has_wildcard = true;
@@ -580,7 +588,8 @@ void git_ignore_create(GitIgnore *ignore, String work_tree_path, String info_exc
         ignore->is_truncated = work_tree_path.size != 0;
     }
     ignore->directory_path = arena_allocate(&ignore->arena, GIT_IGNORE_PATH_SIZE_LIMIT, 1);
-    ASSERT(ignore->directory_path != nullptr && (ignore->work_tree_path.data != nullptr || ignore->work_tree_path.size == 0));
+    ASSERT(ignore->directory_path != nullptr &&
+           (ignore->work_tree_path.data != nullptr || ignore->work_tree_path.size == 0));
 
     if (path_copy_to_buffer(global_excludes_path, path, sizeof(path))) {
         ignore_load_descriptor(ignore, pattern_file_open(AT_FDCWD, path, PATTERN_FILE_OPEN_FLAGS), 0);
@@ -656,8 +665,8 @@ void git_ignore_enter_directory(GitIgnore *ignore, String name) {
     if (level > 0) {
         uint64_t separator_size = ignore->directory_path_size > 0 ? 1 : 0;
         uint64_t room = GIT_IGNORE_PATH_SIZE_LIMIT - ignore->directory_path_size;
-        bool is_held = ignore->arena_used_size_at_depth[level - 1] != DIRECTORY_PATH_NOT_HELD && directory_name_is_valid(name) &&
-                       separator_size <= room && name.size <= room - separator_size;
+        bool is_held = ignore->arena_used_size_at_depth[level - 1] != DIRECTORY_PATH_NOT_HELD &&
+                       directory_name_is_valid(name) && separator_size <= room && name.size <= room - separator_size;
         if (!is_held) {
             ignore->arena_used_size_at_depth[level] = DIRECTORY_PATH_NOT_HELD;
             ignore->is_truncated = true;
@@ -687,9 +696,9 @@ void git_ignore_leave_directory(GitIgnore *ignore) {
 
 bool git_ignore_is_ignored(GitIgnore *ignore, String name, bool is_directory) {
     if (name.size == 0) return false;
-    bool is_directory_path_held = ignore->depth == 0 ||
-                                  (ignore->depth <= GIT_IGNORE_DEPTH_LIMIT &&
-                                   ignore->arena_used_size_at_depth[ignore->depth - 1] != DIRECTORY_PATH_NOT_HELD);
+    bool is_directory_path_held =
+        ignore->depth == 0 || (ignore->depth <= GIT_IGNORE_DEPTH_LIMIT &&
+                               ignore->arena_used_size_at_depth[ignore->depth - 1] != DIRECTORY_PATH_NOT_HELD);
     uint64_t work = 0;
     for (uint64_t pattern_index = ignore->patterns.count; pattern_index > 0; pattern_index -= 1) {
         const GitIgnorePattern *pattern = &ignore->patterns.items[pattern_index - 1];

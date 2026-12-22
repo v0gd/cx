@@ -819,16 +819,11 @@ static void test_borders() {
         {{4.0f, 4.0f, 10.0f, 8.0f}, 2.0f, 56},     // 80 - 6 * 4
         {{4.0f, 4.0f, 10.0f, 8.0f}, 3.0f, 72},     // 80 - 4 * 2
         {{4.0f, 4.0f, 10.0f, 8.0f}, 4.0f, 80},     // the sides meet: the whole rectangle
-        {{4.0f, 4.0f, 10.0f, 8.0f}, 100.0f, 80},
-        {{4.0f, 4.0f, 10.0f, 8.0f}, INFINITY, 80},
-        {{4.0f, 4.0f, 10.0f, 8.0f}, 0.0f, 0},
-        {{4.0f, 4.0f, 10.0f, 8.0f}, -1.0f, 0},
-        {{4.0f, 4.0f, 10.0f, 8.0f}, NAN, 0},
-        {{4.0f, 4.0f, 1.0f, 8.0f}, 1.0f, 8},
-        {{4.0f, 4.0f, 2.0f, 2.0f}, 1.0f, 4},
-        {{4.0f, 4.0f, 3.0f, 3.0f}, 1.0f, 8},
-        {{4.0f, 4.0f, 0.0f, 8.0f}, 1.0f, 0},
-        {{4.0f, 4.0f, -5.0f, 8.0f}, 1.0f, 0},
+        {{4.0f, 4.0f, 10.0f, 8.0f}, 100.0f, 80},  {{4.0f, 4.0f, 10.0f, 8.0f}, INFINITY, 80},
+        {{4.0f, 4.0f, 10.0f, 8.0f}, 0.0f, 0},     {{4.0f, 4.0f, 10.0f, 8.0f}, -1.0f, 0},
+        {{4.0f, 4.0f, 10.0f, 8.0f}, NAN, 0},      {{4.0f, 4.0f, 1.0f, 8.0f}, 1.0f, 8},
+        {{4.0f, 4.0f, 2.0f, 2.0f}, 1.0f, 4},      {{4.0f, 4.0f, 3.0f, 3.0f}, 1.0f, 8},
+        {{4.0f, 4.0f, 0.0f, 8.0f}, 1.0f, 0},      {{4.0f, 4.0f, -5.0f, 8.0f}, 1.0f, 0},
         {{-3.0f, -3.0f, 30.0f, 26.0f}, 3.0f, 0},   // the frame of 24 x 20 lies in the hole
         {{-1.0f, -1.0f, 26.0f, 22.0f}, 2.0f, 84},  // one pixel of each side is inside the frame
     };
@@ -1520,9 +1515,8 @@ struct SampleRun {
 };
 
 static const SampleRun SAMPLE_RUNS[] = {
-    {SampleToken::Comment,
-     "// na\xC3\xAFve caf\xC3\xA9, fa\xC3\xA7"
-     "ade \xE2\x80\x94 \xC2\xBD \xC3\x97 \xC2\xBE \xE2\x89\xA0 \xCF\x80: the quick brown fox"},
+    {SampleToken::Comment, "// na\xC3\xAFve caf\xC3\xA9, fa\xC3\xA7"
+                           "ade \xE2\x80\x94 \xC2\xBD \xC3\x97 \xC2\xBE \xE2\x89\xA0 \xCF\x80: the quick brown fox"},
     {SampleToken::Text, nullptr},
     {SampleToken::Preprocessor, "#include"},
     {SampleToken::String, " <cstdint>"},
@@ -1572,9 +1566,8 @@ static const SampleRun SAMPLE_RUNS[] = {
     {SampleToken::Keyword, "const"},
     {SampleToken::Type, " char"},
     {SampleToken::Text, " *greeting = "},
-    {SampleToken::String,
-     "\"h\xC3\xA9llo w\xC3\xB6rld n\xCC\x83 a\xCC\xA3\xCC\x8A e\xCC\x81 Z\xCC\xA4\xCD\xA4 "
-     "\xCF\x89 \xE2\x86\x92 \xE2\x88\x91 \xE2\x89\xA4\""},
+    {SampleToken::String, "\"h\xC3\xA9llo w\xC3\xB6rld n\xCC\x83 a\xCC\xA3\xCC\x8A e\xCC\x81 Z\xCC\xA4\xCD\xA4 "
+                          "\xCF\x89 \xE2\x86\x92 \xE2\x88\x91 \xE2\x89\xA4\""},
     {SampleToken::Text, ";"},
     {SampleToken::Text, nullptr},
     {SampleToken::Comment,
@@ -1628,8 +1621,9 @@ static void sample_screen_build(DrawList *list, GlyphAtlas *atlas, const SampleT
                             theme->search_match_background);
     draw_list_add_rectangle(list, {text_x + 11.0f * cell_width, text_y + 7.0f * cell_height, 5.0f * cell_width, cell_height},
                             theme->search_match_background);
-    draw_list_add_rectangle(list, {text_x + 12.0f * cell_width, text_y + (float)SAMPLE_CARET_ROW * cell_height,
-                                   (float)(SAMPLE_CARET_CELL - 12) * cell_width, cell_height},
+    draw_list_add_rectangle(list,
+                            {text_x + 12.0f * cell_width, text_y + (float)SAMPLE_CARET_ROW * cell_height,
+                             (float)(SAMPLE_CARET_CELL - 12) * cell_width, cell_height},
                             theme->selection_background);
     draw_list_add_rectangle(list, {text_x + 23.0f * cell_width, text_y + 7.0f * cell_height, 8.0f * cell_width, cell_height},
                             theme->selection_background);
@@ -1655,9 +1649,10 @@ static void sample_screen_build(DrawList *list, GlyphAtlas *atlas, const SampleT
                             theme->caret);
     draw_list_add_rectangle(list, {text_x + 31.0f * cell_width, text_y + 7.0f * cell_height, stroke, cell_height},
                             theme->caret);
-    draw_list_add_rectangle(list, {text_x + 12.0f * cell_width, text_y + 9.0f * cell_height + atlas->underline_offset,
-                                   8.0f * cell_width, stroke},
-                            theme->error_text);
+    draw_list_add_rectangle(
+        list,
+        {text_x + 12.0f * cell_width, text_y + 9.0f * cell_height + atlas->underline_offset, 8.0f * cell_width, stroke},
+        theme->error_text);
     draw_list_add_rectangle(list, {0.0f, text_y + 1.0f * cell_height, width, cell_height}, theme->ghost_row_tint);
     draw_list_pop_clip(list);
 

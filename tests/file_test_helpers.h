@@ -331,7 +331,8 @@ static inline DocumentSnapshot test_snapshot_in_pieces(String bytes, uint64_t pi
     return snapshot;
 }
 
-static inline FileSaveRequest test_save_request(String path, const DocumentSnapshot *snapshot, FileIdentity expected_identity) {
+static inline FileSaveRequest test_save_request(String path, const DocumentSnapshot *snapshot,
+                                                FileIdentity expected_identity) {
     FileSaveRequest request = {};
     request.path = path;
     request.snapshot = snapshot;
@@ -342,7 +343,7 @@ static inline FileSaveRequest test_save_request(String path, const DocumentSnaps
 
 // Saves `text` to `path` as UTF-8 with file_save and returns what file_save returned.
 static inline FileResult test_save_text(String path, String text, FileIdentity expected_identity,
-                                   bool should_replace_read_only_file, FileSaveOutcome *outcome) {
+                                        bool should_replace_read_only_file, FileSaveOutcome *outcome) {
     Piece piece;
     DocumentSnapshot snapshot = test_snapshot_of_bytes(text, &piece);
     FileSaveRequest request = test_save_request(path, &snapshot, expected_identity);
@@ -465,7 +466,8 @@ static inline bool test_utf8_is_valid(String text) {
 // Says which round of a randomized test broke an expectation, so that it can be run again.
 static inline void test_report_round(const char *test_name, uint64_t seed, uint64_t round, uint64_t failure_count_before) {
     if (test_failure_count == failure_count_before) return;
-    fprintf(stderr, "%s: failed with seed %llu in round %llu\n", test_name, (unsigned long long)seed, (unsigned long long)round);
+    fprintf(stderr, "%s: failed with seed %llu in round %llu\n", test_name, (unsigned long long)seed,
+            (unsigned long long)round);
 }
 
 constexpr int32_t TEST_WRITE_REFUSED_EXIT_CODE = 42;
@@ -514,7 +516,8 @@ static inline void test_command_append_quoted(StringBuilder *command, String tex
 
 // Makes an image of `megabyte_count` MB with the file system that "hdiutil create -fs" knows as
 // `file_system` and attaches it at "<directory of the test>/volume". False when hdiutil fails.
-static inline bool test_volume_attach(TestFiles *files, const char *file_system, uint64_t megabyte_count, TestVolume *volume) {
+static inline bool test_volume_attach(TestFiles *files, const char *file_system, uint64_t megabyte_count,
+                                      TestVolume *volume) {
     *volume = {};
     volume->image_path = test_path(files, "disk-image.sparseimage");
     volume->path = test_path(files, "volume");

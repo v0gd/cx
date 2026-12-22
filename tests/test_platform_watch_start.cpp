@@ -1880,9 +1880,10 @@ int main(int argument_count, char **arguments) {
     printf("measure: the rounds of every path took %.1f s\n", seconds_since(start));
     test_descriptor_limit();
     test_model();
-    printf("measure: the system caught up with the changes before a watch %u times, in %.2f s altogether and %.2f s at most, "
-           "with %u changes\n",
-           settle_wait_count, settle_seconds, longest_settle_seconds, settle_change_count);
+    printf(
+        "measure: the system caught up with the changes before a watch %u times, in %.2f s altogether and %.2f s at most, "
+        "with %u changes\n",
+        settle_wait_count, settle_seconds, longest_settle_seconds, settle_change_count);
     test_directory_remove(settle_root);
     arena_destroy(&arena);
     return test_finish("platform_watch_start");

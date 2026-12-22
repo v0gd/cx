@@ -62,113 +62,130 @@ static void test_hand_written_hunks() {
         {"one line edited",
          {"    uint32_t count = array_count(items);"},
          {"    uint32_t item_count = array_count(items);"},
-         1, {{0, 0}}},
+         1,
+         {{0, 0}}},
         {"one line edited among unrelated lines",
          {"flush(output);", "    total = compute_total(items, count);", "}"},
          {"    total = compute_total(items, item_count);", "while (is_running) {"},
-         1, {{1, 0}}},
+         1,
+         {{1, 0}}},
         {"every line edited a little",
          {"int width = 10;", "int height = 20;", "return width * height;"},
          {"int width = 100;", "int height = 200;", "return width * height * depth;"},
-         3, {{0, 0}, {1, 1}, {2, 2}}},
+         3,
+         {{0, 0}, {1, 1}, {2, 2}}},
         {"a line added between edited lines",
          {"int width = 10;", "return width * height;"},
          {"int width = 100;", "int depth = 3;", "return width * height * depth;"},
-         2, {{0, 0}, {1, 2}}},
+         2,
+         {{0, 0}, {1, 2}}},
         {"a line removed between edited lines",
          {"open_file(path, &file);", "check(file.is_open);", "read_file(&file, buffer, size);"},
          {"open_file(full_path, &file);", "read_file(&file, buffer, buffer_size);"},
-         2, {{0, 0}, {2, 1}}},
+         2,
+         {{0, 0}, {2, 1}}},
         {"lines reordered: only the longer one can stay paired",
          {"count += 1;", "draw_text(list, position, text, color);"},
          {"draw_text(list, position, text, color);", "count += 1;"},
-         1, {{1, 0}}},
+         1,
+         {{1, 0}}},
         {"lines reordered that resemble each other: the longer one still stays paired with itself",
          {"first_function(argument);", "second_function(argument, other_argument);"},
          {"second_function(argument, other_argument);", "first_function(argument);"},
-         1, {{1, 0}}},
+         1,
+         {{1, 0}}},
         {"one line split into two",
          {"    result = compute(first_argument, second_argument);"},
          {"    result = compute(first_argument,", "                     second_argument);"},
-         1, {{0, 0}}},
+         1,
+         {{0, 0}}},
         {"two lines joined into one",
          {"    result = compute(first_argument,", "                     second_argument);"},
          {"    result = compute(first_argument, second_argument);"},
-         1, {{0, 0}}},
+         1,
+         {{0, 0}}},
         {"lines only added", {}, {"int width = 10;", "int height = 20;"}, 0, {}},
         {"lines only removed", {"int width = 10;", "int height = 20;"}, {}, 0, {}},
         {"unrelated lines",
          {"int width = 10;", "return compute(first);"},
          {"while (is_running) {", "    flush(output);", "}"},
-         0, {}},
+         0,
+         {}},
         {"blank lines among edited lines",
          {"int width = 10;", "", "return width * height;"},
          {"int width = 100;", "", "\t  ", "return width * height * depth;"},
-         3, {{0, 0}, {1, 1}, {2, 3}}},
+         3,
+         {{0, 0}, {1, 1}, {2, 3}}},
         {"blank lines pair with each other", {"", "  ", "\t"}, {"", "    "}, 2, {{0, 0}, {1, 1}}},
         {"blank lines do not pair with other lines", {"", "}", ""}, {"{", "  ", "x"}, 1, {{0, 1}}},
         {"a pair of blank lines gives way to a pair of lines that resemble each other",
          {"", "", "", "count = 1;"},
          {"count = 2;", "", "", ""},
-         1, {{3, 0}}},
+         1,
+         {{3, 0}}},
         {"blank lines before the edited line on one side only",
          {"", "", "draw_text(list, position, text, color);"},
          {"draw_text(list, position, text, theme_color);", "", ""},
-         1, {{2, 0}}},
+         1,
+         {{2, 0}}},
         {"three lines modified",
          {"    uint32_t count = 0;", "    for (uint32_t i = 0; i < n; i++) {", "        count += items[i].size;"},
          {"    uint64_t count = 0;", "    for (uint64_t i = 0; i < item_count; i++) {", "        total += items[i].size;"},
-         3, {{0, 0}, {1, 1}, {2, 2}}},
+         3,
+         {{0, 0}, {1, 1}, {2, 2}}},
         {"one modified, one replaced by an unrelated line, one unchanged",
          {"    x = compute(a, b);", "    log(x);", "    return x;"},
          {"    x = compute(a, b, c);", "    assert(x > 0);", "    return x;"},
-         2, {{0, 0}, {2, 2}}},
+         2,
+         {{0, 0}, {2, 2}}},
         {"lines moved to the start",
          {"    open_file(path);", "    read_header(file);", "    check_version(header);"},
          {"    check_version(header);", "    open_file(path);", "    read_header(file);"},
-         2, {{0, 1}, {1, 2}}},
+         2,
+         {{0, 1}, {1, 2}}},
         {"a line finds its old line and not a similar one in front of it",
          {"    case 1: return \"one\";", "    case 2: return \"two\";", "    case 3: return \"three\";"},
          {"    case 1: return \"uno\";", "    case 3: return \"tres\";", "    case 4: return \"cuatro\";"},
-         2, {{0, 0}, {2, 1}}},
+         2,
+         {{0, 0}, {2, 1}}},
         {"lines sorted, one added",
          {"import os", "import sys", "import json"},
          {"import json", "import os", "import re", "import sys"},
-         2, {{0, 1}, {1, 3}}},
+         2,
+         {{0, 1}, {1, 3}}},
         {"lines wrapped in a block",
          {"    foo();", "    bar();"},
          {"    if (is_enabled) {", "        foo();", "        bar();", "    }"},
-         2, {{0, 1}, {1, 2}}},
+         2,
+         {{0, 1}, {1, 2}}},
         {"a block replaced by an unrelated block",
          {"    for (auto &item : items) {", "        total += item.weight;", "    return total / items.size();"},
          {"    if (!document->is_loaded) {", "        status_line_show(view, message);", "        view->is_stale = true;"},
-         0, {}},
+         0,
+         {}},
         {"fields of a struct",
          {"    uint32_t first_line;", "    uint32_t line_count;", "    bool is_visible;"},
          {"    uint64_t first_line;", "    uint64_t line_count;", "    uint32_t flags;", "    bool is_visible;"},
-         3, {{0, 0}, {1, 1}, {2, 3}}},
+         3,
+         {{0, 0}, {1, 1}, {2, 3}}},
         {"blank lines replaced by blank lines with other whitespace", {"", "", ""}, {"    ", "\t"}, 2, {{0, 0}, {1, 1}}},
         {"short lines with one byte changed", {"x = 1;", "i++;"}, {"x = 2;", "j++;"}, 2, {{0, 0}, {1, 1}}},
         {"short lines that share only their end", {"x = 1;", "i++;"}, {"y = 2;", "--j;"}, 0, {}},
         {"a blank line that got whitespace between modified lines",
          {"    int a = 1;", "", "    int b = 2;"},
          {"    int a = 10;", "    ", "    int b = 20;"},
-         3, {{0, 0}, {1, 1}, {2, 2}}},
-        {"changed indentation",
-         {"return width * height;"},
-         {"\t\t    return width * height;"},
-         1, {{0, 0}}},
-        {"appended comment",
-         {"count += 1;"},
-         {"count += 1; // the terminator of the last line"},
-         1, {{0, 0}}},
+         3,
+         {{0, 0}, {1, 1}, {2, 2}}},
+        {"changed indentation", {"return width * height;"}, {"\t\t    return width * height;"}, 1, {{0, 0}}},
+        {"appended comment", {"count += 1;"}, {"count += 1; // the terminator of the last line"}, 1, {{0, 0}}},
         {"same closing brace", {"}"}, {"    }"}, 1, {{0, 0}}},
         {"different short lines", {"}"}, {"{"}, 0, {}},
         {"only punctuation in common", {"foo(a);"}, {"bar(b);"}, 0, {}},
         {"lines of multi-byte text",
          {"\xE5\x90\x8D\xE5\x89\x8D = \xE5\x80\xA4\xE3\x82\x92\xE8\xA8\x88\xE7\xAE\x97;"},
          {"\xE5\x90\x8D\xE5\x89\x8D = \xE6\x95\xB0\xE5\x80\xA4\xE3\x82\x92\xE8\xA8\x88\xE7\xAE\x97;"},
-         1, {{0, 0}}},
+         1,
+         {{0, 0}}},
     };
     Arena scratch = arena_create(TEST_ARENA_SIZE);
     for (const HunkCase &hunk_case : cases) {
@@ -306,8 +323,8 @@ static void line_builder_append_word(LineBuilder *builder, uint64_t word_index) 
 
 // A line of `word_count` random words with punctuation between them, allocated in `arena`.
 static String random_line_create(uint64_t word_count, uint64_t capacity, uint64_t *random_state, Arena *arena) {
-    const String separators[] = {string_literal(" "),   string_literal("("),  string_literal(", "), string_literal(" = "),
-                                 string_literal(");"),  string_literal("."),  string_literal(" + "), string_literal("->")};
+    const String separators[] = {string_literal(" "),  string_literal("("), string_literal(", "),  string_literal(" = "),
+                                 string_literal(");"), string_literal("."), string_literal(" + "), string_literal("->")};
     LineBuilder builder = {arena_allocate(arena, capacity, 1), 0, capacity};
     ASSERT(builder.bytes != nullptr);
     if (random_next(random_state) % 2 == 0) line_builder_append(&builder, string_literal("    "));
@@ -357,8 +374,9 @@ static bool random_hunk_check(uint64_t seed, uint64_t word_limit, Arena *scratch
     uint64_t line_capacity = 16 * word_limit + 16;
     for (uint32_t index = 0; index < base_line_count; index += 1) {
         uint64_t kind = random_next(&random_state) % 16;
-        base_lines[index] = kind == 0 ? String{} : random_line_create(1 + random_next(&random_state) % word_limit, line_capacity,
-                                                                         &random_state, scratch);
+        base_lines[index] = kind == 0 ? String{}
+                                      : random_line_create(1 + random_next(&random_state) % word_limit, line_capacity,
+                                                           &random_state, scratch);
         uint64_t fate = random_next(&random_state) % 8;
         if (fate == 0) continue;
         if (fate == 1 && document_line_count < RANDOM_HUNK_LINE_CAPACITY - 1) {
@@ -585,8 +603,8 @@ static void test_line_limit() {
     TestHunk hunk = test_hunk_create_random(DIFF_PAIRING_LINE_LIMIT + 1, 6, 6, 0x11317, &arena);
     test_hunk_set_commented(&hunk, &arena);
     uint32_t limit = DIFF_PAIRING_LINE_LIMIT;
-    CHECK(pairs_are_diagonal(hunk.pairs, pairing_run(hunk.base_lines, limit, hunk.document_lines, limit, &scratch, hunk.pairs, limit),
-                             limit));
+    CHECK(pairs_are_diagonal(
+        hunk.pairs, pairing_run(hunk.base_lines, limit, hunk.document_lines, limit, &scratch, hunk.pairs, limit), limit));
     CHECK(pairing_run(hunk.base_lines, limit + 1, hunk.document_lines, limit, &scratch, hunk.pairs, limit) == 0);
     CHECK(pairing_run(hunk.base_lines, limit, hunk.document_lines, limit + 1, &scratch, hunk.pairs, limit) == 0);
     CHECK(pairing_run(hunk.base_lines, UINT32_MAX, hunk.document_lines, 1, &scratch, hunk.pairs, limit) == 0);
@@ -645,7 +663,8 @@ static void test_pathological_identical_bytes() {
     pairing_report_time("256 by 256 lines of 512 identical bytes", &hunk, &scratch);
 
     // Fewer document lines: each still finds a base line, in order.
-    pair_count = pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, 10, &scratch, hunk.pairs, hunk.line_count);
+    pair_count =
+        pairing_run(hunk.base_lines, hunk.line_count, hunk.document_lines, 10, &scratch, hunk.pairs, hunk.line_count);
     CHECK(pair_count == 10);
     arena_destroy(&scratch);
     arena_destroy(&arena);
@@ -686,7 +705,8 @@ static void test_pathological_different_lines() {
     uint64_t random_state = 0xd1ff;
     for (uint32_t index = 0; index < 2 * hunk.line_count; index += 1) {
         uint8_t *bytes = arena_allocate(&arena, DIFF_PAIRING_LINE_SIZE_LIMIT, 1);
-        for (uint32_t offset = 0; offset < DIFF_PAIRING_LINE_SIZE_LIMIT; offset += 1) bytes[offset] = (uint8_t)random_next(&random_state);
+        for (uint32_t offset = 0; offset < DIFF_PAIRING_LINE_SIZE_LIMIT; offset += 1)
+            bytes[offset] = (uint8_t)random_next(&random_state);
         String *lines = index % 2 == 0 ? hunk.base_lines : hunk.document_lines;
         lines[index / 2] = {bytes, DIFF_PAIRING_LINE_SIZE_LIMIT};
     }
@@ -697,8 +717,8 @@ static void test_pathological_different_lines() {
     // Lines of words that all differ from each other, except that each document line is a base
     // line with a few words replaced: every line finds its own.
     TestHunk edited = test_hunk_create_random(DIFF_PAIRING_LINE_LIMIT, 100, 6, 0xed17, &arena);
-    uint32_t pair_count = pairing_run(edited.base_lines, edited.line_count, edited.document_lines, edited.line_count, &scratch,
-                                      edited.pairs, edited.line_count);
+    uint32_t pair_count = pairing_run(edited.base_lines, edited.line_count, edited.document_lines, edited.line_count,
+                                      &scratch, edited.pairs, edited.line_count);
     CHECK(pairs_are_diagonal(edited.pairs, pair_count, edited.line_count));
     pairing_report_time("256 by 256 lines of 512 bytes, each edited", &edited, &scratch);
 

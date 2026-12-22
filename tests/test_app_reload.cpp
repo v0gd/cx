@@ -57,7 +57,8 @@ static bool reload_begin_reading(String path) {
         while (entry->load_job_index == INVALID_INDEX && app.jobs.started_count > 0) app_run_frame(&app, nullptr, 0);
         if (entry->load_job_index != INVALID_INDEX) return true;
         // No reload at all would be a failure of its own: the document must have followed the file.
-        if (!run("wait") || entry->generation != generation + 1 || !document_is(string_builder_string(&content))) return false;
+        if (!run("wait") || entry->generation != generation + 1 || !document_is(string_builder_string(&content)))
+            return false;
     }
     return false;
 }

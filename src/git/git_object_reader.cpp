@@ -176,9 +176,9 @@ static GitResult git_inflater_read(GitInflater *inflater, uint8_t *target, uint6
                 if (inflater->piece == nullptr) return GitResult::TooLarge;
             }
             uint64_t piece_size = 0;
-            GitResult result = git_file_read_at(inflater->descriptor, inflater->offset, inflater->piece,
-                                                minimum(inflater->piece_capacity, inflater->end_offset - inflater->offset),
-                                                &piece_size);
+            GitResult result =
+                git_file_read_at(inflater->descriptor, inflater->offset, inflater->piece,
+                                 minimum(inflater->piece_capacity, inflater->end_offset - inflater->offset), &piece_size);
             if (result != GitResult::Ok) return result;
             if (piece_size == 0) break;
             inflater->offset += piece_size;
@@ -689,7 +689,8 @@ static GitResult git_object_reader_read_packed(GitObjectReader *reader, uint32_t
         }
         if (!git_delta_apply(delta, header.header_size, source, target, header.result_size)) return GitResult::Corrupt;
         // Only now: an insert may empty the cache, and the content of a cached root lives there.
-        if (is_source_cacheable) git_delta_cache_insert(repository, source_pack_index, source_pack_offset, chain_kind, source);
+        if (is_source_cacheable)
+            git_delta_cache_insert(repository, source_pack_index, source_pack_offset, chain_kind, source);
         source = String{target, header.result_size};
         is_source_cacheable = true;
         source_pack_index = link->pack_index;
@@ -924,7 +925,8 @@ bool git_commit_text_parse(String content, uint32_t object_id_size, GitCommitTex
     String parent_keyword = string_literal("parent ");
     if (!string_starts_with(content, tree_keyword) || content.size < tree_keyword.size + digit_count + 1) return false;
     uint64_t offset = tree_keyword.size;
-    if (!git_object_id_parse(string_slice(content, offset, offset + digit_count), object_id_size, &text->tree_id)) return false;
+    if (!git_object_id_parse(string_slice(content, offset, offset + digit_count), object_id_size, &text->tree_id))
+        return false;
     offset += digit_count;
     if (content.data[offset] != '\n') return false;
     offset += 1;
@@ -959,13 +961,15 @@ bool git_commit_text_parse(String content, uint32_t object_id_size, GitCommitTex
     return true;
 }
 
-GitObjectId git_commit_text_parent_id(String content, uint32_t object_id_size, const GitCommitText *text, uint32_t parent_index) {
+GitObjectId git_commit_text_parent_id(String content, uint32_t object_id_size, const GitCommitText *text,
+                                      uint32_t parent_index) {
     ASSERT(parent_index < text->parent_count);
     uint64_t digit_count = 2 * (uint64_t)object_id_size;
     uint64_t parent_line_size = 7 + digit_count + 1;
     uint64_t digits_offset = text->first_parent_offset + parent_index * parent_line_size + 7;
     GitObjectId parent_id = {};
-    bool is_parsed = git_object_id_parse(string_slice(content, digits_offset, digits_offset + digit_count), object_id_size, &parent_id);
+    bool is_parsed =
+        git_object_id_parse(string_slice(content, digits_offset, digits_offset + digit_count), object_id_size, &parent_id);
     ASSERT(is_parsed);
     return parent_id;
 }

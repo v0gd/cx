@@ -68,7 +68,7 @@ static ProjectFileBuildResult build(ProjectFileIndex *index, String root, const 
 }
 
 static BuildTimes build_best_of(ProjectFileIndex *index, String root, const ProjectFileIndex *previous,
-                            const ProjectFileChange *changes, uint32_t change_count, ProjectFileBuildResult expected) {
+                                const ProjectFileChange *changes, uint32_t change_count, ProjectFileBuildResult expected) {
     BuildTimes best = {1e30, 1e30};
     for (uint32_t run = 0; run < 5; run += 1) {
         BuildTimes times = {};

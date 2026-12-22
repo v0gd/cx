@@ -1629,10 +1629,21 @@ static void test_bad_input() {
     // Sequences that are not UTF-8, or not text: cut off, overlong, surrogates, beyond Unicode,
     // noncharacters, lone marks and joiners, unpaired regional indicator, controls of all kinds.
     static const char *const MALFORMED_TEXTS[] = {
-        "\xE4\xB8", "\xE4", "\xF0\x9F\x98", "\xF0\x9F", "\xC0\x80", "\xE0\x80\x80", "\xED\xA0\x80", "\xED\xBF\xBF",
-        "\xF4\x90\x80\x80", "\xF8\x88\x80\x80\x80", "\xFE\xFF", "\x80\x80\x80\x80", "x\xFFz", "\xEF\xBF\xBE", "\xEF\xBF\xBF",
-        "\xF4\x8F\xBF\xBF", "\xCC\x81", "\xE2\x80\x8D", "\xEF\xB8\x8F", "\xEF\xBB\xBF", "\xF0\x9F\x87\xA9", "\xE2\x80\xAE",
-        "\xE2\x80\xA8", "\xC2\x85", "\x1B[31m", "\r\n", "\xE2\x83\xA3", "\xF3\xA0\x81\xA7", "\xEF\xBF\xBC", "\xCD\x8F",
+        "\xE4\xB8",         "\xE4",
+        "\xF0\x9F\x98",     "\xF0\x9F",
+        "\xC0\x80",         "\xE0\x80\x80",
+        "\xED\xA0\x80",     "\xED\xBF\xBF",
+        "\xF4\x90\x80\x80", "\xF8\x88\x80\x80\x80",
+        "\xFE\xFF",         "\x80\x80\x80\x80",
+        "x\xFFz",           "\xEF\xBF\xBE",
+        "\xEF\xBF\xBF",     "\xF4\x8F\xBF\xBF",
+        "\xCC\x81",         "\xE2\x80\x8D",
+        "\xEF\xB8\x8F",     "\xEF\xBB\xBF",
+        "\xF0\x9F\x87\xA9", "\xE2\x80\xAE",
+        "\xE2\x80\xA8",     "\xC2\x85",
+        "\x1B[31m",         "\r\n",
+        "\xE2\x83\xA3",     "\xF3\xA0\x81\xA7",
+        "\xEF\xBF\xBC",     "\xCD\x8F",
     };
     for (uint32_t index = 0; index < sizeof(MALFORMED_TEXTS) / sizeof(MALFORMED_TEXTS[0]); index += 1) {
         for (uint32_t cell_count = 1; cell_count <= 2; cell_count += 1) {
@@ -2057,7 +2068,8 @@ static void test_measurements() {
     glyph_atlas_destroy(&second);
     printf("measure: glyph_atlas_create: %.2f ms for the first atlas of the process, %.2f ms for another\n",
            (double)create_nanoseconds / 1.0e6, (double)second_create_nanoseconds / 1.0e6);
-    CHECK(!is_bounded || (create_times.thread_nanoseconds < 1000000000 && second_create_times.thread_nanoseconds < 50000000));
+    CHECK(!is_bounded ||
+          (create_times.thread_nanoseconds < 1000000000 && second_create_times.thread_nanoseconds < 50000000));
 
     // New glyphs, none of which this process has drawn before. The first of each kind pays for a
     // font: the four styles, a CJK font, the emoji font.
@@ -2068,7 +2080,8 @@ static void test_measurements() {
         ascii.total_nanoseconds += style_timing.total_nanoseconds;
         ascii.largest_nanoseconds = maximum(ascii.largest_nanoseconds, style_timing.largest_nanoseconds);
         ascii.total_thread_nanoseconds += style_timing.total_thread_nanoseconds;
-        ascii.largest_thread_nanoseconds = maximum(ascii.largest_thread_nanoseconds, style_timing.largest_thread_nanoseconds);
+        ascii.largest_thread_nanoseconds =
+            maximum(ascii.largest_thread_nanoseconds, style_timing.largest_thread_nanoseconds);
         ascii.count += style_timing.count;
     }
     Timing hangul = atlas_time_new_glyphs(&atlas, 0xAC00, 2000 / reduction, 2, FontStyle::Regular);
@@ -2079,11 +2092,10 @@ static void test_measurements() {
     timing_print("first request of an emoji", emoji);
     CHECK(ascii.count == 376 && emoji.count > 0x100 / reduction && !atlas.is_full);
     // Gross bounds only: 50 times what the header says a glyph costs.
-    CHECK(!is_bounded ||
-          (ascii.total_thread_nanoseconds / ascii.count < 5000000 &&
-           ideographs.total_thread_nanoseconds / ideographs.count < 5000000 &&
-           hangul.total_thread_nanoseconds / maximum(hangul.count, 1u) < 5000000 &&
-           emoji.total_thread_nanoseconds / emoji.count < 25000000));
+    CHECK(!is_bounded || (ascii.total_thread_nanoseconds / ascii.count < 5000000 &&
+                          ideographs.total_thread_nanoseconds / ideographs.count < 5000000 &&
+                          hangul.total_thread_nanoseconds / maximum(hangul.count, 1u) < 5000000 &&
+                          emoji.total_thread_nanoseconds / emoji.count < 25000000));
     CHECK(!is_bounded || maximum(maximum(ascii.largest_thread_nanoseconds, ideographs.largest_thread_nanoseconds),
                                  maximum(hangul.largest_thread_nanoseconds, emoji.largest_thread_nanoseconds)) < 750000000);
 

@@ -170,8 +170,9 @@ static FSEventStreamRef watch_stream_start(uint64_t key, String root, bool shoul
     if (root_string == nullptr) return nullptr;
     CFArrayRef roots = CFArrayCreate(nullptr, (const void **)&root_string, 1, &kCFTypeArrayCallBacks);
     FSEventStreamContext context = {0, (void *)(uintptr_t)key, nullptr, nullptr, nullptr};
-    FSEventStreamRef stream = FSEventStreamCreate(nullptr, watch_stream_receive, &context, roots, kFSEventStreamEventIdSinceNow,
-                                                  WATCH_GROUPING_SECONDS, kFSEventStreamCreateFlagWatchRoot);
+    FSEventStreamRef stream =
+        FSEventStreamCreate(nullptr, watch_stream_receive, &context, roots, kFSEventStreamEventIdSinceNow,
+                            WATCH_GROUPING_SECONDS, kFSEventStreamCreateFlagWatchRoot);
     CFRelease(roots);
     CFRelease(root_string);
     if (stream == nullptr) return nullptr;
@@ -217,7 +218,8 @@ static void watch_start_run(void *context) {
     bool should_ask_system = false;
 
     pthread_mutex_lock(&shared->mutex);
-    bool is_wanted = watch_stream->key == key && (watch_stream->state == WatchState::Queued || watch_stream->state == WatchState::Refused);
+    bool is_wanted = watch_stream->key == key &&
+                     (watch_stream->state == WatchState::Queued || watch_stream->state == WatchState::Refused);
     if (is_wanted) {
         watch_stream->state = WatchState::Starting;
         is_watch_start_in_progress = true;
@@ -274,7 +276,8 @@ static void watch_start_run(void *context) {
     // The watch was removed while the system was asked.
     if (stream != nullptr) dispatch_async_f(watch_queue, stream, watch_stream_end_started);
     if (should_repeat) {
-        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)retry_nanoseconds), watch_start_queue, context, watch_start_repeat);
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)retry_nanoseconds), watch_start_queue, context,
+                         watch_start_repeat);
     }
 }
 
@@ -310,7 +313,8 @@ static FSEventStreamRef watch_remove(uint32_t watch_id) {
 uint32_t platform_watch_directory(String path) {
     PlatformShared *shared = &platform_shared;
     path = path_without_trailing_separators(path);
-    if (!shared->is_created || path.size == 0 || path.size >= PLATFORM_PATH_SIZE_LIMIT || path.data[0] != '/') return INVALID_INDEX;
+    if (!shared->is_created || path.size == 0 || path.size >= PLATFORM_PATH_SIZE_LIMIT || path.data[0] != '/')
+        return INVALID_INDEX;
     if (string_find_byte(path, 0, 0) != INVALID_OFFSET) return INVALID_INDEX;
     uint8_t root[PLATFORM_PATH_SIZE_LIMIT];
     memcpy(root, path.data, path.size);
@@ -322,7 +326,8 @@ uint32_t platform_watch_directory(String path) {
     if (root_string == nullptr) return INVALID_INDEX;
     CFRelease(root_string);
     if (watch_queue == nullptr) {
-        dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        dispatch_queue_attr_t attributes =
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
         watch_queue = dispatch_queue_create("cx.watch", attributes);
         watch_start_queue = dispatch_queue_create("cx.watch.start", attributes);
     }

@@ -68,7 +68,8 @@ static FileResult load_into_memory(int32_t descriptor, uint64_t size, LoadedByte
     while (loaded->size < size) {
         if (job_control_is_cancel_requested(control)) return FileResult::Cancelled;
         uint64_t transfer_size = minimum(size - loaded->size, FILE_TRANSFER_SIZE);
-        int64_t read_size = file_operation_read(nullptr, descriptor, loaded->memory + loaded->size, transfer_size, loaded->size);
+        int64_t read_size =
+            file_operation_read(nullptr, descriptor, loaded->memory + loaded->size, transfer_size, loaded->size);
         if (read_size < 0) return file_result_from_errno(errno);
         loaded->size += (uint64_t)read_size;
         job_control_add_done_size(control, (uint64_t)read_size);
@@ -193,7 +194,8 @@ static FileResult private_copy_read_ahead(int32_t copy_descriptor, uint64_t size
             result = FileResult::Cancelled;
             break;
         }
-        int64_t read_size = file_operation_read(nullptr, copy_descriptor, buffer, minimum(size - offset, FILE_TRANSFER_SIZE), offset);
+        int64_t read_size =
+            file_operation_read(nullptr, copy_descriptor, buffer, minimum(size - offset, FILE_TRANSFER_SIZE), offset);
         if (read_size < 0) {
             result = file_result_from_errno(errno);
             break;
@@ -308,8 +310,9 @@ FileResult file_load(String path, uint64_t size_limit, FileContent *content, Job
             break;
         }
         job_control_set_total_size(control, identity.size);
-        result = identity.size <= FILE_MEMORY_LOAD_SIZE_LIMIT ? load_into_memory(descriptor, identity.size, &loaded, control)
-                                                              : load_private_copy(descriptor, identity.size, &loaded, control);
+        result = identity.size <= FILE_MEMORY_LOAD_SIZE_LIMIT
+                     ? load_into_memory(descriptor, identity.size, &loaded, control)
+                     : load_private_copy(descriptor, identity.size, &loaded, control);
         if (result != FileResult::Ok) break;
 
         if (fstat(descriptor, &status) != 0) {
@@ -332,8 +335,8 @@ FileResult file_load(String path, uint64_t size_limit, FileContent *content, Job
     content->memory_size = loaded.memory_size;
     content->is_mapped = loaded.is_mapped;
     content->identity = identity;
-    content->is_read_only = faccessat(AT_FDCWD, c_string, W_OK, AT_EACCESS) != 0 &&
-                            file_result_from_errno(errno) == FileResult::AccessDenied;
+    content->is_read_only =
+        faccessat(AT_FDCWD, c_string, W_OK, AT_EACCESS) != 0 && file_result_from_errno(errno) == FileResult::AccessDenied;
     return FileResult::Ok;
 }
 

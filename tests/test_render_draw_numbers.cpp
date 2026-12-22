@@ -42,8 +42,7 @@ static int64_t model_first_pixel(double edge) {
 // The pixels whose centers lie between the edges; none when an edge is not a number.
 static PixelArea model_pixels_between(double left, double top, double right, double bottom) {
     if (isnan(left) || isnan(top) || isnan(right) || isnan(bottom)) return {};
-    PixelArea area = {model_first_pixel(left), model_first_pixel(top), model_first_pixel(right),
-                      model_first_pixel(bottom)};
+    PixelArea area = {model_first_pixel(left), model_first_pixel(top), model_first_pixel(right), model_first_pixel(bottom)};
     return pixel_area_is_empty(area) ? PixelArea{} : area;
 }
 
@@ -139,12 +138,11 @@ static bool list_is_valid(const DrawList *list, const Model *model, Coverage *co
         for (uint32_t index = 0; index < batch->instance_count; index += 1) {
             const DrawInstance *instance = &list->instances.items[batch->first_instance + index];
             is_valid = is_valid && number_is_whole(instance->x) && number_is_whole(instance->y) &&
-                       number_is_whole(instance->width) && number_is_whole(instance->height) &&
-                       instance->width >= 1.0f && instance->height >= 1.0f;
+                       number_is_whole(instance->width) && number_is_whole(instance->height) && instance->width >= 1.0f &&
+                       instance->height >= 1.0f;
             if (!is_valid) return false;
             if (instance->kind != DrawKind::Rectangle) continue;
-            PixelArea area = {(int64_t)instance->x, (int64_t)instance->y,
-                              (int64_t)instance->x + (int64_t)instance->width,
+            PixelArea area = {(int64_t)instance->x, (int64_t)instance->y, (int64_t)instance->x + (int64_t)instance->width,
                               (int64_t)instance->y + (int64_t)instance->height};
             is_valid = is_valid && area.left >= (int64_t)clip.x && area.top >= (int64_t)clip.y &&
                        area.right <= (int64_t)clip.x + (int64_t)clip.width &&
@@ -155,10 +153,9 @@ static bool list_is_valid(const DrawList *list, const Model *model, Coverage *co
     return is_valid && instance_count == list->instances.count;
 }
 
-static const float SPECIAL_NUMBERS[] = {NAN,        INFINITY,    -INFINITY,     3.0e38f,       -3.0e38f,
-                                        1.0e30f,    -1.0e30f,    16777216.0f,   33554432.0f,   -16777216.0f,
-                                        8388607.5f, 4194304.25f, 1.0e-40f,      -0.0f,         0.5f,
-                                        -0.5f,      16777215.0f, 2147483648.0f, 4294967296.0f, 1.0e19f};
+static const float SPECIAL_NUMBERS[] = {
+    NAN,        INFINITY,    -INFINITY, 3.0e38f, -3.0e38f, 1.0e30f, -1.0e30f,    16777216.0f,   33554432.0f,   -16777216.0f,
+    8388607.5f, 4194304.25f, 1.0e-40f,  -0.0f,   0.5f,     -0.5f,   16777215.0f, 2147483648.0f, 4294967296.0f, 1.0e19f};
 
 static float random_number(uint64_t *state, float base, uint32_t low_eighths, uint32_t eighth_count) {
     uint64_t pick = random_next(state);
@@ -237,9 +234,8 @@ static void test_random_frames() {
                         DrawInstance instance = list.instances.items[instance_count];
                         if (instance.x != (float)area.left || instance.y != (float)area.top ||
                             instance.width != (float)(area.right - area.left) ||
-                            instance.height != (float)(area.bottom - area.top) ||
-                            instance.kind != DrawKind::Rectangle || instance.color.red != color.red ||
-                            instance.color.alpha != 255) {
+                            instance.height != (float)(area.bottom - area.top) || instance.kind != DrawKind::Rectangle ||
+                            instance.color.red != color.red || instance.color.alpha != 255) {
                             mismatch_count += 1;
                         }
                     }
@@ -268,8 +264,8 @@ static void test_random_frames() {
                         mismatch_count += 1;
                         printf("test_random_frames: border of %.9g, %.9g, %.9g, %.9g with thickness %.9g in a frame of "
                                "%.9g by %.9g\n",
-                               (double)rectangle.x, (double)rectangle.y, (double)rectangle.width,
-                               (double)rectangle.height, (double)thickness, (double)list.width, (double)list.height);
+                               (double)rectangle.x, (double)rectangle.y, (double)rectangle.width, (double)rectangle.height,
+                               (double)thickness, (double)list.width, (double)list.height);
                     }
                 } else if (kind < 9) {
                     Rectangle clip = random_rectangle(&state, base);
@@ -324,8 +320,7 @@ static void test_random_frames() {
                         cell_x = model_first_pixel(x);
                         cell_y = model_first_pixel(y);
                         reach = pixel_area_intersect(
-                            {cell_x - cell_width, cell_y, cell_x + (cells + 1) * cell_width, cell_y + cell_height},
-                            clip);
+                            {cell_x - cell_width, cell_y, cell_x + (cells + 1) * cell_width, cell_y + cell_height}, clip);
                     }
                     if (pixel_area_is_empty(reach)) {
                         // Not drawn and the atlas not asked.
@@ -336,8 +331,7 @@ static void test_random_frames() {
                     if (is_fresh && atlas.glyph_count != held_count + 1) mismatch_count += 1;
                     AtlasGlyph glyph = glyph_atlas_get(&atlas, text, cell_count, style);
                     PixelArea glyph_area = {cell_x + glyph.offset_x, cell_y + glyph.offset_y,
-                                            cell_x + glyph.offset_x + glyph.width,
-                                            cell_y + glyph.offset_y + glyph.height};
+                                            cell_x + glyph.offset_x + glyph.width, cell_y + glyph.offset_y + glyph.height};
                     bool is_expected = glyph.width > 0 && !pixel_area_is_empty(pixel_area_intersect(glyph_area, clip));
                     if (is_added != is_expected) mismatch_count += 1;
                     if (is_added && is_expected) {
@@ -379,11 +373,10 @@ static void test_random_frames() {
     // The frames did draw: instances, covered pixels of both windows, glyphs, and clips beyond the limit.
     CHECK(instance_total > round_count * 6 && covered_total > round_count * 200 && glyph_total > round_count);
     CHECK(truncated_round_count > round_count / 100);
-    printf(
-        "test_random_frames: %llu instances, %llu of them glyphs, %llu pixels covered in the windows, %llu rounds with "
-        "more clips than fit\n",
-        (unsigned long long)instance_total, (unsigned long long)glyph_total, (unsigned long long)covered_total,
-        (unsigned long long)truncated_round_count);
+    printf("test_random_frames: %llu instances, %llu of them glyphs, %llu pixels covered in the windows, %llu rounds with "
+           "more clips than fit\n",
+           (unsigned long long)instance_total, (unsigned long long)glyph_total, (unsigned long long)covered_total,
+           (unsigned long long)truncated_round_count);
 
     memory_release((uint8_t *)border_coverage, sizeof(Coverage));
     memory_release((uint8_t *)coverage, sizeof(Coverage));

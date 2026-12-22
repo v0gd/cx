@@ -154,10 +154,11 @@ static void test_selected_match() {
         CHECK(fixture_count_rectangles(&fixture, {left, top, 3.0f * cell_width, border}, border_color) == 1);
         CHECK(fixture_count_rectangles(&fixture, {left, top + cell_height - border, 3.0f * cell_width, border},
                                        border_color) == 1);
-        CHECK(fixture_count_rectangles(&fixture, {left, top + border, border, cell_height - 2.0f * border}, border_color) == 1);
-        CHECK(fixture_count_rectangles(&fixture,
-                                       {left + 3.0f * cell_width - border, top + border, border, cell_height - 2.0f * border},
-                                       border_color) == 1);
+        CHECK(fixture_count_rectangles(&fixture, {left, top + border, border, cell_height - 2.0f * border}, border_color) ==
+              1);
+        CHECK(fixture_count_rectangles(
+                  &fixture, {left + 3.0f * cell_width - border, top + border, border, cell_height - 2.0f * border},
+                  border_color) == 1);
         fixture.area.is_main_selection_match = false;
         fixture_frame(&fixture);
         CHECK(fixture_count_color(&fixture, current_color) == 0 && fixture_count_color(&fixture, selection_color) == 2);

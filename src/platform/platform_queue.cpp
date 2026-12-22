@@ -74,7 +74,8 @@ static uint32_t queue_find_last(const PlatformEvent *event) {
     for (uint32_t index = shared->event_count; index > 0; index -= 1) {
         const PlatformEvent *queued = &shared->events[index - 1].event;
         if (queued->kind != event->kind) continue;
-        bool is_same_scroll = queued->scroll_phase == event->scroll_phase && queued->is_delta_in_rows == event->is_delta_in_rows;
+        bool is_same_scroll =
+            queued->scroll_phase == event->scroll_phase && queued->is_delta_in_rows == event->is_delta_in_rows;
         if (event->kind != PlatformEventKind::Scroll || is_same_scroll) return index - 1;
     }
     return INVALID_INDEX;
@@ -84,7 +85,8 @@ static bool queue_push_locked(const PlatformEvent *event, String text) {
     PlatformShared *shared = &platform_shared;
     if (!shared->is_created || event->kind == PlatformEventKind::None) return false;
     QueuedEvent *last = shared->event_count > 0 ? &shared->events[shared->event_count - 1] : nullptr;
-    if (event->kind == PlatformEventKind::PointerMove && last != nullptr && last->event.kind == PlatformEventKind::PointerMove) {
+    if (event->kind == PlatformEventKind::PointerMove && last != nullptr &&
+        last->event.kind == PlatformEventKind::PointerMove) {
         last->event = *event;
         last->event.text = {};
         return true;
@@ -190,7 +192,8 @@ void platform_watch_add_change(uint32_t watch_id, String relative_path, bool is_
     Watch *watch = &shared->watches[watch_id];
     if (!watch->is_active) return;
     if (relative_path.size > PLATFORM_WATCH_PATH_SIZE_LIMIT) {
-        uint64_t separator_offset = string_find_last_byte(string_slice(relative_path, 0, PLATFORM_WATCH_PATH_SIZE_LIMIT + 1), '/');
+        uint64_t separator_offset =
+            string_find_last_byte(string_slice(relative_path, 0, PLATFORM_WATCH_PATH_SIZE_LIMIT + 1), '/');
         relative_path.size = separator_offset == INVALID_OFFSET ? 0 : separator_offset;
         is_subtree_changed = true;
     }
@@ -206,7 +209,8 @@ void platform_watch_add_change(uint32_t watch_id, String relative_path, bool is_
         }
     }
 
-    bool is_full = watch->change_count == PLATFORM_WATCH_CHANGE_LIMIT || relative_path.size > PLATFORM_WATCH_TEXT_SIZE - watch->text_size;
+    bool is_full = watch->change_count == PLATFORM_WATCH_CHANGE_LIMIT ||
+                   relative_path.size > PLATFORM_WATCH_TEXT_SIZE - watch->text_size;
     if (is_full && watch->delivered_change_count > 0) {
         watch_compact(watch, text);
         is_full = false;
@@ -236,7 +240,8 @@ void platform_watch_add_change(uint32_t watch_id, String relative_path, bool is_
 void platform_test_add_watch_change(uint32_t watch_id, String directory, bool is_subtree_changed) {
     PlatformShared *shared = &platform_shared;
     pthread_mutex_lock(&shared->mutex);
-    if (shared->is_created && watch_id < PLATFORM_WATCH_LIMIT) platform_watch_add_change(watch_id, directory, is_subtree_changed);
+    if (shared->is_created && watch_id < PLATFORM_WATCH_LIMIT)
+        platform_watch_add_change(watch_id, directory, is_subtree_changed);
     pthread_cond_signal(&shared->condition);
     pthread_mutex_unlock(&shared->mutex);
 }
@@ -280,7 +285,8 @@ static uint32_t queue_deliver(PlatformEvent *events, uint32_t event_capacity) {
             for (uint32_t index = 0; index < remaining_count; index += 1) {
                 QueuedEvent *queued = &shared->events[index];
                 if (queued->event.text.size == 0) continue;
-                memcpy(shared->spare_queue_text + text_end, shared->queue_text + queued->text_offset, queued->event.text.size);
+                memcpy(shared->spare_queue_text + text_end, shared->queue_text + queued->text_offset,
+                       queued->event.text.size);
                 queued->text_offset = text_end;
                 text_end += queued->event.text.size;
             }
@@ -307,7 +313,8 @@ static uint32_t watches_deliver(PlatformEvent *events, uint32_t event_capacity, 
         while (watch->delivered_change_count < watch->change_count) {
             const WatchChange *change = &watch->changes[watch->delivered_change_count];
             if (delivered_count == event_capacity) return delivered_count;
-            if (change->text_size > PLATFORM_WATCH_DELIVERED_TEXT_SIZE - shared->watch_delivered_text_size) return delivered_count;
+            if (change->text_size > PLATFORM_WATCH_DELIVERED_TEXT_SIZE - shared->watch_delivered_text_size)
+                return delivered_count;
             uint8_t *text = shared->watch_delivered_text + shared->watch_delivered_text_size;
             memcpy(text, watch_text(watch_id) + change->text_offset, change->text_size);
             shared->watch_delivered_text_size += change->text_size;

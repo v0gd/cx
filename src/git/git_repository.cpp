@@ -153,7 +153,8 @@ static GitResult git_common_directory_find(String git_directory_path, GitPathBuf
         return result == GitResult::SystemError ? result : GitResult::NotARepository;
     }
     String common = git_path_buffer_string(common_directory_path);
-    bool is_complete = git_path_is_directory(common, string_literal("objects")) && git_path_is_directory(common, string_literal("refs"));
+    bool is_complete =
+        git_path_is_directory(common, string_literal("objects")) && git_path_is_directory(common, string_literal("refs"));
     return is_complete ? GitResult::Ok : GitResult::NotARepository;
 }
 
@@ -241,8 +242,8 @@ GitResult git_work_tree_find(String path, Arena *arena, String *work_tree_path) 
         result = git_file_read_status(&git_path, &status);
         if (result == GitResult::SystemError) return result;
         bool is_git_file = result == GitResult::Ok && status.is_regular_file;
-        bool is_git_directory = result == GitResult::Ok && status.is_directory &&
-                                git_path_is_git_directory(git_path_buffer_string(&git_path));
+        bool is_git_directory =
+            result == GitResult::Ok && status.is_directory && git_path_is_git_directory(git_path_buffer_string(&git_path));
         if (is_git_file || is_git_directory) {
             String copy = string_copy(directory_path, arena);
             if (copy.data == nullptr) return GitResult::ArenaFull;
@@ -356,7 +357,8 @@ static GitResult git_config_values_apply_format(GitConfigValues *values, const G
         }
     } else if (string_equals_ignoring_ascii_case(name, string_literal("refstorage"))) {
         values->unsupported_ref_storage.is_set = false;
-        if (!string_equals(entry->value, string_literal("files"))) git_config_text_set(&values->unsupported_ref_storage, entry->value);
+        if (!string_equals(entry->value, string_literal("files")))
+            git_config_text_set(&values->unsupported_ref_storage, entry->value);
     } else if (string_equals_ignoring_ascii_case(name, string_literal("worktreeconfig"))) {
         if (!git_config_parse_bool(entry, &values->has_work_tree_configuration)) return GitResult::Corrupt;
     } else if (string_equals_ignoring_ascii_case(name, string_literal("partialclone"))) {
@@ -472,7 +474,8 @@ static GitResult git_config_load_file(GitConfigLoad *load, const GitPathBuffer *
         } else if (kind == GitConfigLineKind::End) {
             arena_rewind(load->scratch, frame->scratch_mark);
             load->frame_count -= 1;
-        } else if (entry.subsection.size == 0 && git_config_entry_is(&entry, string_literal("include"), string_literal("path"))) {
+        } else if (entry.subsection.size == 0 &&
+                   git_config_entry_is(&entry, string_literal("include"), string_literal("path"))) {
             if (entry.value.size == 0) continue;
             GitPathBuffer include_path;
             git_config_path_expand(entry.value, frame->directory, &include_path);
@@ -547,7 +550,8 @@ static GitResult git_repository_read_configuration(GitRepository *repository) {
         repository->has_links_as_files = values->has_links_as_files;
         GitPathBuffer excludes_path = default_excludes_path;
         if (values->has_excludes_file) {
-            git_config_path_expand(git_path_buffer_string(&values->excludes_file), repository->work_tree_path, &excludes_path);
+            git_config_path_expand(git_path_buffer_string(&values->excludes_file), repository->work_tree_path,
+                                   &excludes_path);
             if (values->excludes_file.is_invalid) excludes_path.is_invalid = true;
         }
         // A path that cannot be used names no file, which is what an empty path says.
@@ -663,7 +667,8 @@ static GitResult git_repository_find_object_directories(GitRepository *repositor
             offset = line_end_offset + 1;
             if (line.size == 0 || line.data[0] == '#') continue;
             GitPathBuffer named_path;
-            if (line.data[0] != '"' || !git_path_buffer_set_unquoted(&named_path, line)) git_path_buffer_set(&named_path, line);
+            if (line.data[0] != '"' || !git_path_buffer_set_unquoted(&named_path, line))
+                git_path_buffer_set(&named_path, line);
             if (named_path.is_invalid || named_path.size == 0) continue;
             if (line_count == GIT_ALTERNATES_LINE_LIMIT) {
                 result = GitResult::LimitExceeded;
@@ -677,7 +682,8 @@ static GitResult git_repository_find_object_directories(GitRepository *repositor
             if (git_file_read_status(&resolved_path, &status) != GitResult::Ok || !status.is_directory) continue;
             bool is_known = false;
             for (uint32_t known_index = 0; known_index < repository->object_directory_count && !is_known; known_index += 1) {
-                is_known = string_equals(repository->object_directory_paths[known_index], git_path_buffer_string(&resolved_path));
+                is_known =
+                    string_equals(repository->object_directory_paths[known_index], git_path_buffer_string(&resolved_path));
             }
             if (is_known) continue;
             if (repository->object_directory_count == GIT_OBJECT_DIRECTORY_LIMIT) {
@@ -708,7 +714,8 @@ GitResult git_repository_open(GitRepository *repository, String path) {
     repository->packs = array_create<GitPack>(GIT_PACK_LIMIT);
     repository->object_id_size = GIT_SHA1_SIZE;
 
-    GitDiscovery *discovery = (GitDiscovery *)arena_allocate(&repository->scratch, sizeof(GitDiscovery), alignof(GitDiscovery));
+    GitDiscovery *discovery =
+        (GitDiscovery *)arena_allocate(&repository->scratch, sizeof(GitDiscovery), alignof(GitDiscovery));
     if (discovery == nullptr) return GitResult::LimitExceeded;
     GitResult result = git_discovery_run(path, discovery);
     if (result == GitResult::Ok) {

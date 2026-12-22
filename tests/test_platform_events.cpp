@@ -191,7 +191,8 @@ static void test_timeouts() {
     // ten times what a call may take that returns at once.
     CHECK(push(key_press(Key::A)));
     start = time_now_nanoseconds();
-    CHECK(platform_wait_events(events, EVENT_CAPACITY, 10.0 * PROMPT_SECONDS_LIMIT) == 1 && events[0].kind == PlatformEventKind::KeyPress);
+    CHECK(platform_wait_events(events, EVENT_CAPACITY, 10.0 * PROMPT_SECONDS_LIMIT) == 1 &&
+          events[0].kind == PlatformEventKind::KeyPress);
     CHECK(seconds_since(start) < PROMPT_SECONDS_LIMIT);
 
     // A wait that ended by its timeout would bring no event, so the Wake itself shows that the
@@ -279,13 +280,15 @@ static void test_wake() {
     bool is_always_one_wake = true;
     for (uint32_t round = 0; round < 200; round += 1) {
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.001);
-        is_always_one_wake = is_always_one_wake && (event_count == 0 || (event_count == 1 && events[0].kind == PlatformEventKind::Wake));
+        is_always_one_wake =
+            is_always_one_wake && (event_count == 0 || (event_count == 1 && events[0].kind == PlatformEventKind::Wake));
     }
     for (pthread_t &storm_thread : threads) pthread_join(storm_thread, nullptr);
     CHECK(is_always_one_wake);
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) <= 1);
     platform_wake();
-    CHECK(platform_wait_events(events, EVENT_CAPACITY, TEST_PATIENCE_SECONDS) == 1 && events[0].kind == PlatformEventKind::Wake);
+    CHECK(platform_wait_events(events, EVENT_CAPACITY, TEST_PATIENCE_SECONDS) == 1 &&
+          events[0].kind == PlatformEventKind::Wake);
 
     // The time from the call on one thread to the return of the wait on another.
     constexpr uint32_t SAMPLE_COUNT = 200;
@@ -311,9 +314,16 @@ static void test_wake() {
 
 static void test_event_capacity() {
     platform_begin();
-    String texts[] = {string_literal("first"), string_literal(""), string_literal("third \xE2\x82\xAC"), string_literal("4"),
-                      string_literal("the fifth text"), string_literal("six"), string_literal("7777777"), string_literal("eight"),
-                      string_literal("nine"), string_literal("ten")};
+    String texts[] = {string_literal("first"),
+                      string_literal(""),
+                      string_literal("third \xE2\x82\xAC"),
+                      string_literal("4"),
+                      string_literal("the fifth text"),
+                      string_literal("six"),
+                      string_literal("7777777"),
+                      string_literal("eight"),
+                      string_literal("nine"),
+                      string_literal("ten")};
     for (uint32_t index = 0; index < 10; index += 1) {
         PlatformEvent event = text_input(texts[index]);
         event.watch_id = index;
@@ -396,8 +406,10 @@ static void test_queue_rules() {
     CHECK(events[0].scroll_phase == ScrollPhase::Continue && events[0].delta_x == 1 && events[0].delta_y == 2);
     CHECK(events[1].scroll_phase == ScrollPhase::Begin && events[1].delta_x == 11 && events[1].delta_y == 21);
     CHECK(events[2].scroll_phase == ScrollPhase::Continue && events[2].delta_x == 1099.5f && events[2].delta_y == 2200.25f);
-    CHECK(events[3].scroll_phase == ScrollPhase::Single && events[3].delta_x == 3 && events[3].delta_y == 4 && events[3].is_delta_in_rows);
-    CHECK(events[4].kind == PlatformEventKind::KeyPress && events[PLATFORM_EVENT_LIMIT - 1].kind == PlatformEventKind::KeyPress);
+    CHECK(events[3].scroll_phase == ScrollPhase::Single && events[3].delta_x == 3 && events[3].delta_y == 4 &&
+          events[3].is_delta_in_rows);
+    CHECK(events[4].kind == PlatformEventKind::KeyPress &&
+          events[PLATFORM_EVENT_LIMIT - 1].kind == PlatformEventKind::KeyPress);
 
     // In a full queue WindowResize and WindowFocus replace the queued one of their kind, where it
     // stands.
@@ -425,8 +437,10 @@ static void test_queue_rules() {
     CHECK(events[99].kind == PlatformEventKind::KeyPress && events[99].watch_id == 99);
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == PLATFORM_EVENT_LIMIT - 100 + 3);
     CHECK(events[PLATFORM_EVENT_LIMIT - 101].kind == PlatformEventKind::KeyPress);
-    CHECK(events[PLATFORM_EVENT_LIMIT - 100].kind == PlatformEventKind::WindowResize && events[PLATFORM_EVENT_LIMIT - 100].width == 500);
-    CHECK(events[PLATFORM_EVENT_LIMIT - 99].kind == PlatformEventKind::WindowFocus && events[PLATFORM_EVENT_LIMIT - 99].is_focused);
+    CHECK(events[PLATFORM_EVENT_LIMIT - 100].kind == PlatformEventKind::WindowResize &&
+          events[PLATFORM_EVENT_LIMIT - 100].width == 500);
+    CHECK(events[PLATFORM_EVENT_LIMIT - 99].kind == PlatformEventKind::WindowFocus &&
+          events[PLATFORM_EVENT_LIMIT - 99].is_focused);
     CHECK(events[PLATFORM_EVENT_LIMIT - 98].kind == PlatformEventKind::QuitRequest);
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == 0);
     queue_fill(PLATFORM_EVENT_LIMIT);
@@ -440,7 +454,8 @@ static void test_queue_rules() {
     uint64_t text_size = PLATFORM_EVENT_TEXT_SIZE_LIMIT / 4;
     uint8_t *text = arena_allocate(&arena, PLATFORM_EVENT_TEXT_SIZE_LIMIT + 1, 1);
     uint64_t random_state = 7;
-    for (uint64_t offset = 0; offset < PLATFORM_EVENT_TEXT_SIZE_LIMIT; offset += 1) text[offset] = (uint8_t)random_next(&random_state);
+    for (uint64_t offset = 0; offset < PLATFORM_EVENT_TEXT_SIZE_LIMIT; offset += 1)
+        text[offset] = (uint8_t)random_next(&random_state);
     for (uint32_t index = 0; index < 4; index += 1) CHECK(push(text_input({text + index * 1000, text_size})));
     CHECK(!push(text_input(string_literal("x"))));
     CHECK(push(key_press(Key::A)));
@@ -494,7 +509,8 @@ static void test_queue_random() {
                 pushed.sequence = sequence;
                 sequence += 1;
                 uint64_t choice = random_next(&random_state) % 10;
-                pushed.kind = choice < 4 ? PlatformEventKind::KeyPress : (choice < 7 ? PlatformEventKind::PointerMove : PlatformEventKind::TextInput);
+                pushed.kind = choice < 4 ? PlatformEventKind::KeyPress
+                                         : (choice < 7 ? PlatformEventKind::PointerMove : PlatformEventKind::TextInput);
                 if (pushed.kind == PlatformEventKind::TextInput) {
                     uint32_t size_limit = random_next(&random_state) % 50 == 0 ? 600000 : 3000;
                     pushed.text_size = (uint32_t)(random_next(&random_state) % size_limit);
@@ -507,9 +523,11 @@ static void test_queue_random() {
                 bool is_queued = platform_test_push_event(&event);
 
                 bool is_expected_queued = true;
-                if (pushed.kind == PlatformEventKind::PointerMove && model_count > 0 && model[model_count - 1].kind == PlatformEventKind::PointerMove) {
+                if (pushed.kind == PlatformEventKind::PointerMove && model_count > 0 &&
+                    model[model_count - 1].kind == PlatformEventKind::PointerMove) {
                     model[model_count - 1] = pushed;
-                } else if (model_count == PLATFORM_EVENT_LIMIT || pushed.text_size > PLATFORM_EVENT_TEXT_SIZE_LIMIT - model_text_size) {
+                } else if (model_count == PLATFORM_EVENT_LIMIT ||
+                           pushed.text_size > PLATFORM_EVENT_TEXT_SIZE_LIMIT - model_text_size) {
                     is_expected_queued = false;
                 } else {
                     model[model_count] = pushed;
@@ -580,7 +598,8 @@ static void test_queue_partial_deliveries() {
                 event.watch_id = pushed.sequence;
                 event.text = {source + pushed.text_offset, pushed.text_size};
                 bool is_queued = platform_test_push_event(&event);
-                bool is_expected_queued = model_count < PLATFORM_EVENT_LIMIT && pushed.text_size <= PLATFORM_EVENT_TEXT_SIZE_LIMIT - model_text_size;
+                bool is_expected_queued = model_count < PLATFORM_EVENT_LIMIT &&
+                                          pushed.text_size <= PLATFORM_EVENT_TEXT_SIZE_LIMIT - model_text_size;
                 if (is_queued != is_expected_queued) failed_round = round;
                 if (!is_expected_queued) continue;
                 model[model_count] = pushed;
@@ -635,7 +654,8 @@ static void test_clipboard() {
     String samples[] = {
         string_literal("plain text"),
         string_literal("line one\r\nline two\rline three\n\ttab"),
-        string_literal("gr\xC3\xBC\xC3\x9F" "e \xF0\x9F\x99\x82 e\xCC\x81"),
+        string_literal("gr\xC3\xBC\xC3\x9F"
+                       "e \xF0\x9F\x99\x82 e\xCC\x81"),
         // Bytes that are not UTF-8 come back as they were written.
         string_literal("invalid \xFF\xFE \xC3 \xE2\x82 \xF0\x9F\x99 \xED\xA0\x80 \xC0\xAF end"),
         string_literal("zero \0 inside"),
@@ -652,7 +672,8 @@ static void test_clipboard() {
     // A text that is too large is refused and leaves the clipboard as it was.
     CHECK(platform_write_clipboard_text(string_literal("kept")) == ClipboardResult::Ok);
     uint8_t *large = arena_allocate(&text_arena, PLATFORM_CLIPBOARD_SIZE_LIMIT + 1, 1);
-    for (uint64_t offset = 0; offset < PLATFORM_CLIPBOARD_SIZE_LIMIT + 1; offset += 4096) memset(large + offset, (int32_t)(offset >> 12), 1);
+    for (uint64_t offset = 0; offset < PLATFORM_CLIPBOARD_SIZE_LIMIT + 1; offset += 4096)
+        memset(large + offset, (int32_t)(offset >> 12), 1);
     CHECK(platform_write_clipboard_text({large, PLATFORM_CLIPBOARD_SIZE_LIMIT + 1}) == ClipboardResult::TooLarge);
     CHECK(platform_read_clipboard_text(&text_arena, &text) == ClipboardResult::Ok);
     CHECK(string_equals(text, string_literal("kept")));
@@ -691,13 +712,13 @@ struct WatchExpectation {
 };
 
 static bool watch_event_matches(const PlatformEvent *event, uint32_t watch_id, String directory, bool is_subtree_changed) {
-    return event->kind == PlatformEventKind::DirectoryChange && event->watch_id == watch_id && string_equals(event->text, directory) &&
-           event->is_subtree_changed == is_subtree_changed;
+    return event->kind == PlatformEventKind::DirectoryChange && event->watch_id == watch_id &&
+           string_equals(event->text, directory) && event->is_subtree_changed == is_subtree_changed;
 }
 
 static void watch_event_print(const PlatformEvent *event) {
-    printf("    watch %u \"%.*s\"%s\n", event->watch_id, (int32_t)minimum<uint64_t>(event->text.size, 200), (const char *)event->text.data,
-           event->is_subtree_changed ? " with is_subtree_changed" : "");
+    printf("    watch %u \"%.*s\"%s\n", event->watch_id, (int32_t)minimum<uint64_t>(event->text.size, 200),
+           (const char *)event->text.data, event->is_subtree_changed ? " with is_subtree_changed" : "");
 }
 
 // Waits until every expected event has arrived: the directory under exactly that name, with that
@@ -708,7 +729,8 @@ static bool watch_wait(WatchExpectation *expectations, uint32_t expectation_coun
     for (uint32_t index = 0; index < expectation_count; index += 1) expectations[index].is_found = false;
     for (;;) {
         bool is_complete = true;
-        for (uint32_t index = 0; index < expectation_count; index += 1) is_complete = is_complete && expectations[index].is_found;
+        for (uint32_t index = 0; index < expectation_count; index += 1)
+            is_complete = is_complete && expectations[index].is_found;
         if (is_complete) return true;
         bool is_late = seconds_since(start) > TEST_PATIENCE_SECONDS;
         if (seconds_since(start) > TEST_PATIENCE_SECONDS + 1.0) return false;
@@ -726,14 +748,16 @@ static bool watch_wait(WatchExpectation *expectations, uint32_t expectation_coun
             for (uint32_t expectation_index = 0; expectation_index < expectation_count; expectation_index += 1) {
                 WatchExpectation *expectation = &expectations[expectation_index];
                 String directory = string_from_c_string(expectation->directory);
-                if (watch_event_matches(event, expectation->watch_id, directory, expectation->is_subtree_changed)) expectation->is_found = true;
+                if (watch_event_matches(event, expectation->watch_id, directory, expectation->is_subtree_changed))
+                    expectation->is_found = true;
             }
         }
         if (!is_late) continue;
         for (uint32_t index = 0; index < expectation_count; index += 1) {
             if (expectations[index].is_found) continue;
-            printf("  no DirectoryChange of watch %u for \"%s\"%s; what arrives now is listed\n", expectations[index].watch_id,
-                   expectations[index].directory, expectations[index].is_subtree_changed ? " with is_subtree_changed" : "");
+            printf("  no DirectoryChange of watch %u for \"%s\"%s; what arrives now is listed\n",
+                   expectations[index].watch_id, expectations[index].directory,
+                   expectations[index].is_subtree_changed ? " with is_subtree_changed" : "");
         }
     }
 }
@@ -835,7 +859,8 @@ static void watch_settle() {
                     is_first_of_path = is_first_of_path && !string_equals(watch_paths[earlier_id], changed_path);
                 }
                 if (!is_first_of_path) continue;
-                String entry_path = path_join(path_join(changed_path, string_from_c_string(name), &arena), string_literal("entry"), &arena);
+                String entry_path =
+                    path_join(path_join(changed_path, string_from_c_string(name), &arena), string_literal("entry"), &arena);
                 bool is_changed =
                     rmdir(path_c_string(entry_path, "")) == 0 || mkdir(path_c_string(entry_path, ""), 0755) == 0;
                 if (is_changed) last_changed_round[changed_id] = round_count;
@@ -852,7 +877,8 @@ static void watch_settle() {
         }
         awaited_count = 0;
         for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
-            for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) awaited_count += is_awaited[watch_id][changed_id] ? 1 : 0;
+            for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1)
+                awaited_count += is_awaited[watch_id][changed_id] ? 1 : 0;
         }
         if (awaited_count == 0 || seconds_since(start) >= TEST_PATIENCE_SECONDS) break;
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.1);
@@ -884,13 +910,12 @@ static void watch_settle() {
     for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT && awaited_count > 0; watch_id += 1) {
         for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
             if (!is_awaited[watch_id][changed_id]) continue;
-            printf("  watch %u on \"%.*s\" did not report the change in \"%.*s/%s\"\n", watch_id, (int32_t)watch_paths[watch_id].size,
-                   (const char *)watch_paths[watch_id].data, (int32_t)watch_paths[changed_id].size, (const char *)watch_paths[changed_id].data,
-                   name);
+            printf("  watch %u on \"%.*s\" did not report the change in \"%.*s/%s\"\n", watch_id,
+                   (int32_t)watch_paths[watch_id].size, (const char *)watch_paths[watch_id].data,
+                   (int32_t)watch_paths[changed_id].size, (const char *)watch_paths[changed_id].data, name);
         }
     }
-    while (platform_wait_events(events, EVENT_CAPACITY, 0.0) > 0) {
-    }
+    while (platform_wait_events(events, EVENT_CAPACITY, 0.0) > 0) {}
     arena_rewind(&arena, arena_mark);
 }
 
@@ -948,8 +973,10 @@ static void test_watch_changes() {
     CHECK(unlink(path_c_string(root, "b.txt")) == 0);
     CHECK(watch_wait_one(watch_id, ""));
     change_times[3] = time_now_nanoseconds() - start;
-    printf("measure: from a file change to its DirectoryChange: create %.0f ms, modify %.0f ms, rename %.0f ms, remove %.0f ms\n",
-           (double)change_times[0] / 1.0e6, (double)change_times[1] / 1.0e6, (double)change_times[2] / 1.0e6, (double)change_times[3] / 1.0e6);
+    printf(
+        "measure: from a file change to its DirectoryChange: create %.0f ms, modify %.0f ms, rename %.0f ms, remove %.0f ms\n",
+        (double)change_times[0] / 1.0e6, (double)change_times[1] / 1.0e6, (double)change_times[2] / 1.0e6,
+        (double)change_times[3] / 1.0e6);
 
     // Nested directories are reported by their path below the watched one.
     CHECK(mkdir(path_c_string(root, "src/text"), 0755) == 0);
@@ -987,7 +1014,8 @@ static void test_watch_changes() {
     watch_end(removed_watch_id);
     file_write(root, "other/after.txt", "x");
     file_write(root, "src/deep/file.txt", "x");
-    WatchExpectation nested[3] = {{watch_id, "src/deep", false, false}, {nested_watch_id, "deep", false, false}, {watch_id, "other", false, false}};
+    WatchExpectation nested[3] = {
+        {watch_id, "src/deep", false, false}, {nested_watch_id, "deep", false, false}, {watch_id, "other", false, false}};
     CHECK(watch_wait(nested, 3));
     // The change in "other" has reached the watch above it by now. A busy machine can only make an
     // event later, which this check then misses: it never fails for an event that is not there.
@@ -1021,8 +1049,10 @@ static void test_watch_changes() {
             if (event->kind != PlatformEventKind::DirectoryChange || event->watch_id != watch_id) continue;
             change_count += 1;
             for (uint32_t burst_index = 0; burst_index < BURST_COUNT; burst_index += 1) {
-                bool is_covered = event->is_subtree_changed && (event->text.size == 0 || path_is_inside(event->text, burst_names[burst_index]));
-                if (is_reported[burst_index] || (!is_covered && !string_equals(event->text, burst_names[burst_index]))) continue;
+                bool is_covered = event->is_subtree_changed &&
+                                  (event->text.size == 0 || path_is_inside(event->text, burst_names[burst_index]));
+                if (is_reported[burst_index] || (!is_covered && !string_equals(event->text, burst_names[burst_index])))
+                    continue;
                 is_reported[burst_index] = true;
                 reported_count += 1;
             }
@@ -1040,7 +1070,8 @@ static void test_watch_changes() {
     uint32_t found_counts[3] = {};
     uint32_t other_count = 0;
     start = time_now_nanoseconds();
-    while ((found_counts[0] == 0 || found_counts[1] == 0 || found_counts[2] == 0) && seconds_since(start) < TEST_PATIENCE_SECONDS) {
+    while ((found_counts[0] == 0 || found_counts[1] == 0 || found_counts[2] == 0) &&
+           seconds_since(start) < TEST_PATIENCE_SECONDS) {
         if (platform_wait_events(events, 1, 0.1) == 0) continue;
         bool is_expected = false;
         for (uint32_t index = 0; index < 3; index += 1) {
@@ -1188,11 +1219,13 @@ static void test_watch_change_rules() {
     platform_test_add_watch_change(0, string_literal("c"), false);
     platform_test_add_watch_change(1, string_literal("d"), false);
     CHECK(watch_drain(2) == 2);
-    CHECK(watch_event_matches(&events[0], 0, string_literal("a"), false) && watch_event_matches(&events[1], 0, string_literal("b"), false));
+    CHECK(watch_event_matches(&events[0], 0, string_literal("a"), false) &&
+          watch_event_matches(&events[1], 0, string_literal("b"), false));
     platform_test_add_watch_change(0, string_literal("a"), false);
     platform_test_add_watch_change(0, string_literal("c"), false);
     CHECK(watch_drain(EVENT_CAPACITY) == 3);
-    CHECK(watch_event_matches(&events[0], 0, string_literal("c"), false) && watch_event_matches(&events[1], 0, string_literal("a"), false));
+    CHECK(watch_event_matches(&events[0], 0, string_literal("c"), false) &&
+          watch_event_matches(&events[1], 0, string_literal("a"), false));
     CHECK(watch_event_matches(&events[2], 1, string_literal("d"), false));
 
     // As many directories as a watch holds arrive each; one more collapses them.
@@ -1236,13 +1269,15 @@ static void test_watch_change_rules() {
     uint8_t *long_path = arena_allocate(&arena, long_size, 1);
     memset(long_path, 'x', long_size);
     platform_test_add_watch_change(0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT}, false);
-    CHECK(watch_drain(EVENT_CAPACITY) == 1 && watch_event_matches(&events[0], 0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT}, false));
+    CHECK(watch_drain(EVENT_CAPACITY) == 1 &&
+          watch_event_matches(&events[0], 0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT}, false));
     memcpy(long_path, "top/next/", 9);
     platform_test_add_watch_change(0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT + 1}, false);
     CHECK(watch_drain(EVENT_CAPACITY) == 1 && watch_event_matches(&events[0], 0, string_literal("top/next"), true));
     long_path[PLATFORM_WATCH_PATH_SIZE_LIMIT] = '/';
     platform_test_add_watch_change(0, {long_path, long_size}, false);
-    CHECK(watch_drain(EVENT_CAPACITY) == 1 && watch_event_matches(&events[0], 0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT}, true));
+    CHECK(watch_drain(EVENT_CAPACITY) == 1 &&
+          watch_event_matches(&events[0], 0, {long_path, PLATFORM_WATCH_PATH_SIZE_LIMIT}, true));
     memset(long_path, 'x', long_size);
     platform_test_add_watch_change(0, string_literal("kept"), false);
     platform_test_add_watch_change(0, {long_path, long_size}, false);
@@ -1313,17 +1348,20 @@ static void test_watch_change_rules() {
                 uint32_t delivered_count = minimum(watch->change_count, capacity - expected_count);
                 for (uint32_t index = 0; index < delivered_count && expected_count + index < event_count; index += 1) {
                     const ModelChange *change = &watch->changes[index];
-                    is_matching = is_matching && watch_event_matches(&events[expected_count + index], watch_id, change->directory, change->is_subtree_changed);
+                    is_matching = is_matching && watch_event_matches(&events[expected_count + index], watch_id,
+                                                                     change->directory, change->is_subtree_changed);
                 }
                 if (delivered_count > 0 && delivered_count < watch->change_count) partial_call_count += 1;
-                memmove(watch->changes, watch->changes + delivered_count, (watch->change_count - delivered_count) * sizeof(ModelChange));
+                memmove(watch->changes, watch->changes + delivered_count,
+                        (watch->change_count - delivered_count) * sizeof(ModelChange));
                 watch->change_count -= delivered_count;
                 expected_count += delivered_count;
             }
             if (!is_matching || event_count != expected_count) failed_round = round;
         }
         CHECK(failed_round == INVALID_INDEX);
-        if (failed_round != INVALID_INDEX) printf("test_watch_change_rules: seed %llu fails in round %u\n", (unsigned long long)seed, failed_round);
+        if (failed_round != INVALID_INDEX)
+            printf("test_watch_change_rules: seed %llu fails in round %u\n", (unsigned long long)seed, failed_round);
         // The run is only worth something when it filled the watches and made calls without room.
         CHECK(model[0].full_count > 0 && model[1].full_count > 0 && model[2].full_count > 0 && partial_call_count > 100);
         watch_drain(EVENT_CAPACITY);
@@ -1394,11 +1432,13 @@ static void test_watch_limit() {
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.0);
         uint32_t first_index = 0;
         if (call_index == 0) {
-            CHECK(event_count > 1 && events[0].kind == PlatformEventKind::TextInput && string_equals(events[0].text, string_literal("typed meanwhile")));
+            CHECK(event_count > 1 && events[0].kind == PlatformEventKind::TextInput &&
+                  string_equals(events[0].text, string_literal("typed meanwhile")));
             first_index = 1;
         }
         for (uint32_t index = first_index; index < event_count; index += 1) {
-            snprintf((char *)directory, 16, "%02u/%03u/dddddddd", next_index / PLATFORM_WATCH_CHANGE_LIMIT, next_index % PLATFORM_WATCH_CHANGE_LIMIT);
+            snprintf((char *)directory, 16, "%02u/%03u/dddddddd", next_index / PLATFORM_WATCH_CHANGE_LIMIT,
+                     next_index % PLATFORM_WATCH_CHANGE_LIMIT);
             directory[15] = 'd';
             is_in_order = is_in_order && watch_event_matches(&events[index], next_index / PLATFORM_WATCH_CHANGE_LIMIT,
                                                              {directory, PLATFORM_WATCH_PATH_SIZE_LIMIT}, false);
@@ -1657,8 +1697,10 @@ static void test_key_names() {
     for (const KeyNameCase &name_case : cases) {
         Key key = Key::None;
         uint8_t named_modifiers = 0xFF;
-        if (!platform_test_name_key(string_from_c_string(name_case.layout), name_case.key_code, name_case.modifiers, &key, &named_modifiers)) {
-            if (missing_layout != name_case.layout) printf("test_key_names: the system has no layout %s, its cases are skipped\n", name_case.layout);
+        if (!platform_test_name_key(string_from_c_string(name_case.layout), name_case.key_code, name_case.modifiers, &key,
+                                    &named_modifiers)) {
+            if (missing_layout != name_case.layout)
+                printf("test_key_names: the system has no layout %s, its cases are skipped\n", name_case.layout);
             missing_layout = name_case.layout;
             CHECK(name_case.layout != US);
             continue;
@@ -1666,21 +1708,24 @@ static void test_key_names() {
         bool is_named = key == name_case.key && named_modifiers == name_case.named_modifiers;
         CHECK(is_named);
         if (!is_named) {
-            printf("test_key_names: %s key code 0x%02X modifiers %u is key %u modifiers %u, expected key %u modifiers %u\n", name_case.layout,
-                   name_case.key_code, name_case.modifiers, (uint32_t)key, named_modifiers, (uint32_t)name_case.key, name_case.named_modifiers);
+            printf("test_key_names: %s key code 0x%02X modifiers %u is key %u modifiers %u, expected key %u modifiers %u\n",
+                   name_case.layout, name_case.key_code, name_case.modifiers, (uint32_t)key, named_modifiers,
+                   (uint32_t)name_case.key, name_case.named_modifiers);
         }
     }
     Key key = Key::None;
     uint8_t named_modifiers = 0;
-    CHECK(!platform_test_name_key(string_literal("com.apple.keylayout.NoSuchLayout"), KEY_CODE_A, 0, &key, &named_modifiers));
+    CHECK(
+        !platform_test_name_key(string_literal("com.apple.keylayout.NoSuchLayout"), KEY_CODE_A, 0, &key, &named_modifiers));
     CHECK(!platform_test_name_key(string_literal("\xFF\xFE"), KEY_CODE_A, 0, &key, &named_modifiers));
 }
 
 // The rules of KeyPress written anew, on what the layout itself says: every key of several layouts,
 // with and without Shift.
 static const char *const KEY_CHARACTERS = "-=+[]\\;',./`";
-static const Key CHARACTER_KEYS[] = {Key::Minus,     Key::Equal, Key::Plus,  Key::LeftBracket, Key::RightBracket, Key::Backslash,
-                                     Key::Semicolon, Key::Quote, Key::Comma, Key::Period,      Key::Slash,        Key::Grave};
+static const Key CHARACTER_KEYS[] = {Key::Minus,        Key::Equal,     Key::Plus,      Key::LeftBracket,
+                                     Key::RightBracket, Key::Backslash, Key::Semicolon, Key::Quote,
+                                     Key::Comma,        Key::Period,    Key::Slash,     Key::Grave};
 
 static Key key_of_character(uint16_t character, bool *is_letter) {
     *is_letter = false;
@@ -1702,10 +1747,11 @@ static uint16_t layout_key_character(const UCKeyboardLayout *layout, uint16_t ke
     UInt32 dead_key_state = 0;
     UniChar characters[8] = {};
     UniCharCount character_count = 0;
-    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, (system_modifiers >> 8) & 0xFF, LMGetKbdType(), 0, &dead_key_state, 8,
-                                     &character_count, characters);
+    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, (system_modifiers >> 8) & 0xFF, LMGetKbdType(), 0,
+                                     &dead_key_state, 8, &character_count, characters);
     if (status == noErr && dead_key_state != 0) {
-        status = UCKeyTranslate(layout, kVK_Space, kUCKeyActionDown, 0, LMGetKbdType(), 0, &dead_key_state, 8, &character_count, characters);
+        status = UCKeyTranslate(layout, kVK_Space, kUCKeyActionDown, 0, LMGetKbdType(), 0, &dead_key_state, 8,
+                                &character_count, characters);
     }
     return status == noErr && character_count == 1 ? characters[0] : 0;
 }
@@ -1716,28 +1762,80 @@ struct KeyPlace {
 };
 
 static Key key_name_by_rules(const UCKeyboardLayout *layout, uint16_t key_code, uint8_t *modifiers) {
-    static const KeyPlace KEYS_WITHOUT_CHARACTER[] = {
-        {kVK_Return, Key::Return}, {kVK_ANSI_KeypadEnter, Key::Return}, {kVK_Tab, Key::Tab},       {kVK_Space, Key::Space},
-        {kVK_Delete, Key::Backspace}, {kVK_ForwardDelete, Key::Delete}, {kVK_Escape, Key::Escape}, {kVK_LeftArrow, Key::Left},
-        {kVK_RightArrow, Key::Right}, {kVK_UpArrow, Key::Up},           {kVK_DownArrow, Key::Down}, {kVK_Home, Key::Home},
-        {kVK_End, Key::End},       {kVK_PageUp, Key::PageUp},           {kVK_PageDown, Key::PageDown}, {kVK_F1, Key::F1},
-        {kVK_F2, Key::F2},         {kVK_F3, Key::F3},                   {kVK_F4, Key::F4},         {kVK_F5, Key::F5},
-        {kVK_F6, Key::F6},         {kVK_F7, Key::F7},                   {kVK_F8, Key::F8},         {kVK_F9, Key::F9},
-        {kVK_F10, Key::F10},       {kVK_F11, Key::F11},                 {kVK_F12, Key::F12}};
-    static const KeyPlace ANSI_PLACES[] = {
-        {kVK_ANSI_A, Key::A},           {kVK_ANSI_B, Key::B},      {kVK_ANSI_C, Key::C},      {kVK_ANSI_D, Key::D},
-        {kVK_ANSI_E, Key::E},           {kVK_ANSI_F, Key::F},      {kVK_ANSI_G, Key::G},      {kVK_ANSI_H, Key::H},
-        {kVK_ANSI_I, Key::I},           {kVK_ANSI_J, Key::J},      {kVK_ANSI_K, Key::K},      {kVK_ANSI_L, Key::L},
-        {kVK_ANSI_M, Key::M},           {kVK_ANSI_N, Key::N},      {kVK_ANSI_O, Key::O},      {kVK_ANSI_P, Key::P},
-        {kVK_ANSI_Q, Key::Q},           {kVK_ANSI_R, Key::R},      {kVK_ANSI_S, Key::S},      {kVK_ANSI_T, Key::T},
-        {kVK_ANSI_U, Key::U},           {kVK_ANSI_V, Key::V},      {kVK_ANSI_W, Key::W},      {kVK_ANSI_X, Key::X},
-        {kVK_ANSI_Y, Key::Y},           {kVK_ANSI_Z, Key::Z},      {kVK_ANSI_0, Key::Digit0}, {kVK_ANSI_1, Key::Digit1},
-        {kVK_ANSI_2, Key::Digit2},      {kVK_ANSI_3, Key::Digit3}, {kVK_ANSI_4, Key::Digit4}, {kVK_ANSI_5, Key::Digit5},
-        {kVK_ANSI_6, Key::Digit6},      {kVK_ANSI_7, Key::Digit7}, {kVK_ANSI_8, Key::Digit8}, {kVK_ANSI_9, Key::Digit9},
-        {kVK_ANSI_Minus, Key::Minus},   {kVK_ANSI_Equal, Key::Equal},         {kVK_ANSI_LeftBracket, Key::LeftBracket},
-        {kVK_ANSI_RightBracket, Key::RightBracket}, {kVK_ANSI_Backslash, Key::Backslash}, {kVK_ANSI_Semicolon, Key::Semicolon},
-        {kVK_ANSI_Quote, Key::Quote},   {kVK_ANSI_Comma, Key::Comma},         {kVK_ANSI_Period, Key::Period},
-        {kVK_ANSI_Slash, Key::Slash},   {kVK_ANSI_Grave, Key::Grave}};
+    static const KeyPlace KEYS_WITHOUT_CHARACTER[] = {{kVK_Return, Key::Return},
+                                                      {kVK_ANSI_KeypadEnter, Key::Return},
+                                                      {kVK_Tab, Key::Tab},
+                                                      {kVK_Space, Key::Space},
+                                                      {kVK_Delete, Key::Backspace},
+                                                      {kVK_ForwardDelete, Key::Delete},
+                                                      {kVK_Escape, Key::Escape},
+                                                      {kVK_LeftArrow, Key::Left},
+                                                      {kVK_RightArrow, Key::Right},
+                                                      {kVK_UpArrow, Key::Up},
+                                                      {kVK_DownArrow, Key::Down},
+                                                      {kVK_Home, Key::Home},
+                                                      {kVK_End, Key::End},
+                                                      {kVK_PageUp, Key::PageUp},
+                                                      {kVK_PageDown, Key::PageDown},
+                                                      {kVK_F1, Key::F1},
+                                                      {kVK_F2, Key::F2},
+                                                      {kVK_F3, Key::F3},
+                                                      {kVK_F4, Key::F4},
+                                                      {kVK_F5, Key::F5},
+                                                      {kVK_F6, Key::F6},
+                                                      {kVK_F7, Key::F7},
+                                                      {kVK_F8, Key::F8},
+                                                      {kVK_F9, Key::F9},
+                                                      {kVK_F10, Key::F10},
+                                                      {kVK_F11, Key::F11},
+                                                      {kVK_F12, Key::F12}};
+    static const KeyPlace ANSI_PLACES[] = {{kVK_ANSI_A, Key::A},
+                                           {kVK_ANSI_B, Key::B},
+                                           {kVK_ANSI_C, Key::C},
+                                           {kVK_ANSI_D, Key::D},
+                                           {kVK_ANSI_E, Key::E},
+                                           {kVK_ANSI_F, Key::F},
+                                           {kVK_ANSI_G, Key::G},
+                                           {kVK_ANSI_H, Key::H},
+                                           {kVK_ANSI_I, Key::I},
+                                           {kVK_ANSI_J, Key::J},
+                                           {kVK_ANSI_K, Key::K},
+                                           {kVK_ANSI_L, Key::L},
+                                           {kVK_ANSI_M, Key::M},
+                                           {kVK_ANSI_N, Key::N},
+                                           {kVK_ANSI_O, Key::O},
+                                           {kVK_ANSI_P, Key::P},
+                                           {kVK_ANSI_Q, Key::Q},
+                                           {kVK_ANSI_R, Key::R},
+                                           {kVK_ANSI_S, Key::S},
+                                           {kVK_ANSI_T, Key::T},
+                                           {kVK_ANSI_U, Key::U},
+                                           {kVK_ANSI_V, Key::V},
+                                           {kVK_ANSI_W, Key::W},
+                                           {kVK_ANSI_X, Key::X},
+                                           {kVK_ANSI_Y, Key::Y},
+                                           {kVK_ANSI_Z, Key::Z},
+                                           {kVK_ANSI_0, Key::Digit0},
+                                           {kVK_ANSI_1, Key::Digit1},
+                                           {kVK_ANSI_2, Key::Digit2},
+                                           {kVK_ANSI_3, Key::Digit3},
+                                           {kVK_ANSI_4, Key::Digit4},
+                                           {kVK_ANSI_5, Key::Digit5},
+                                           {kVK_ANSI_6, Key::Digit6},
+                                           {kVK_ANSI_7, Key::Digit7},
+                                           {kVK_ANSI_8, Key::Digit8},
+                                           {kVK_ANSI_9, Key::Digit9},
+                                           {kVK_ANSI_Minus, Key::Minus},
+                                           {kVK_ANSI_Equal, Key::Equal},
+                                           {kVK_ANSI_LeftBracket, Key::LeftBracket},
+                                           {kVK_ANSI_RightBracket, Key::RightBracket},
+                                           {kVK_ANSI_Backslash, Key::Backslash},
+                                           {kVK_ANSI_Semicolon, Key::Semicolon},
+                                           {kVK_ANSI_Quote, Key::Quote},
+                                           {kVK_ANSI_Comma, Key::Comma},
+                                           {kVK_ANSI_Period, Key::Period},
+                                           {kVK_ANSI_Slash, Key::Slash},
+                                           {kVK_ANSI_Grave, Key::Grave}};
     for (const KeyPlace &place : KEYS_WITHOUT_CHARACTER) {
         if (place.key_code == key_code) return place.key;
     }
@@ -1759,20 +1857,22 @@ static Key key_name_by_rules(const UCKeyboardLayout *layout, uint16_t key_code, 
 }
 
 static void test_key_names_by_rules() {
-    const char *layouts[] = {"com.apple.keylayout.US",    "com.apple.keylayout.German", "com.apple.keylayout.French", "com.apple.keylayout.Russian",
-                             "com.apple.keylayout.Greek", "com.apple.keylayout.Dvorak", "com.apple.keylayout.Turkish", "com.apple.keylayout.Hebrew"};
+    const char *layouts[] = {"com.apple.keylayout.US",      "com.apple.keylayout.German", "com.apple.keylayout.French",
+                             "com.apple.keylayout.Russian", "com.apple.keylayout.Greek",  "com.apple.keylayout.Dvorak",
+                             "com.apple.keylayout.Turkish", "com.apple.keylayout.Hebrew"};
     uint8_t modifier_sets[] = {0, MODIFIER_SHIFT, MODIFIER_SHIFT | MODIFIER_COMMAND};
     uint32_t layout_count = 0;
     uint32_t wrong_count = 0;
     for (const char *layout_name : layouts) {
         CFStringRef identifier = CFStringCreateWithCString(nullptr, layout_name, kCFStringEncodingUTF8);
         CFStringRef property = kTISPropertyInputSourceID;
-        CFDictionaryRef filter = CFDictionaryCreate(nullptr, (const void **)&property, (const void **)&identifier, 1, &kCFTypeDictionaryKeyCallBacks,
-                                                    &kCFTypeDictionaryValueCallBacks);
+        CFDictionaryRef filter = CFDictionaryCreate(nullptr, (const void **)&property, (const void **)&identifier, 1,
+                                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFArrayRef sources = TISCreateInputSourceList(filter, true);
         CFDataRef layout_data = nullptr;
         if (sources != nullptr && CFArrayGetCount(sources) > 0) {
-            layout_data = (CFDataRef)TISGetInputSourceProperty((TISInputSourceRef)CFArrayGetValueAtIndex(sources, 0), kTISPropertyUnicodeKeyLayoutData);
+            layout_data = (CFDataRef)TISGetInputSourceProperty((TISInputSourceRef)CFArrayGetValueAtIndex(sources, 0),
+                                                               kTISPropertyUnicodeKeyLayoutData);
         }
         if (layout_data != nullptr) {
             layout_count += 1;
@@ -1783,12 +1883,15 @@ static void test_key_names_by_rules() {
                     uint8_t named_modifiers = 0xFF;
                     uint8_t expected_modifiers = modifiers;
                     Key expected_key = key_name_by_rules(layout, key_code, &expected_modifiers);
-                    bool is_named = platform_test_name_key(string_from_c_string(layout_name), key_code, modifiers, &key, &named_modifiers);
+                    bool is_named = platform_test_name_key(string_from_c_string(layout_name), key_code, modifiers, &key,
+                                                           &named_modifiers);
                     if (is_named && key == expected_key && named_modifiers == expected_modifiers) continue;
                     wrong_count += 1;
                     if (wrong_count > 8) continue;
-                    printf("test_key_names_by_rules: %s key code 0x%02X modifiers %u is key %u modifiers %u, by the rules key %u modifiers %u\n", layout_name,
-                           key_code, modifiers, (uint32_t)key, named_modifiers, (uint32_t)expected_key, expected_modifiers);
+                    printf(
+                        "test_key_names_by_rules: %s key code 0x%02X modifiers %u is key %u modifiers %u, by the rules key %u modifiers %u\n",
+                        layout_name, key_code, modifiers, (uint32_t)key, named_modifiers, (uint32_t)expected_key,
+                        expected_modifiers);
                 }
             }
         }
@@ -1799,32 +1902,39 @@ static void test_key_names_by_rules() {
     CHECK(layout_count >= 1 && wrong_count == 0);
 }
 
-static const char *const EVENT_KIND_NAMES[] = {"None",        "KeyPress",     "TextInput", "TextComposition", "PointerPress",
-                                               "PointerRelease", "PointerMove",  "PointerLeave", "Scroll",       "WindowResize",
-                                               "WindowFocus", "QuitRequest",  "PathOpen",  "DirectoryChange", "Wake"};
+static const char *const EVENT_KIND_NAMES[] = {"None",         "KeyPress",        "TextInput",   "TextComposition",
+                                               "PointerPress", "PointerRelease",  "PointerMove", "PointerLeave",
+                                               "Scroll",       "WindowResize",    "WindowFocus", "QuitRequest",
+                                               "PathOpen",     "DirectoryChange", "Wake"};
 
 static void event_print(const PlatformEvent *event, double seconds) {
     printf("  %7.3f s  %-15s", seconds, EVENT_KIND_NAMES[(uint32_t)event->kind]);
     switch (event->kind) {
-    case PlatformEventKind::KeyPress: printf(" key %u modifiers %u repeat %d", (uint32_t)event->key, event->modifiers, event->is_repeat); break;
+    case PlatformEventKind::KeyPress:
+        printf(" key %u modifiers %u repeat %d", (uint32_t)event->key, event->modifiers, event->is_repeat);
+        break;
     case PlatformEventKind::TextInput: printf(" \"%.*s\"", (int32_t)event->text.size, (const char *)event->text.data); break;
     case PlatformEventKind::TextComposition:
-        printf(" \"%.*s\" selection %u+%u", (int32_t)event->text.size, (const char *)event->text.data, event->composition_selection_offset,
-               event->composition_selection_size);
+        printf(" \"%.*s\" selection %u+%u", (int32_t)event->text.size, (const char *)event->text.data,
+               event->composition_selection_offset, event->composition_selection_size);
         break;
     case PlatformEventKind::PointerPress:
-        printf(" button %u at %.1f,%.1f modifiers %u count %u", (uint32_t)event->button, (double)event->x, (double)event->y, event->modifiers,
-               event->press_count);
+        printf(" button %u at %.1f,%.1f modifiers %u count %u", (uint32_t)event->button, (double)event->x, (double)event->y,
+               event->modifiers, event->press_count);
         break;
     case PlatformEventKind::PointerRelease:
     case PlatformEventKind::PointerMove:
-        printf(" button %u at %.1f,%.1f modifiers %u", (uint32_t)event->button, (double)event->x, (double)event->y, event->modifiers);
+        printf(" button %u at %.1f,%.1f modifiers %u", (uint32_t)event->button, (double)event->x, (double)event->y,
+               event->modifiers);
         break;
     case PlatformEventKind::Scroll:
-        printf(" delta %.2f,%.2f %s phase %u at %.1f,%.1f", (double)event->delta_x, (double)event->delta_y, event->is_delta_in_rows ? "rows" : "pixels",
-               (uint32_t)event->scroll_phase, (double)event->x, (double)event->y);
+        printf(" delta %.2f,%.2f %s phase %u at %.1f,%.1f", (double)event->delta_x, (double)event->delta_y,
+               event->is_delta_in_rows ? "rows" : "pixels", (uint32_t)event->scroll_phase, (double)event->x,
+               (double)event->y);
         break;
-    case PlatformEventKind::WindowResize: printf(" %u x %u scale %.2f", event->width, event->height, (double)event->scale_factor); break;
+    case PlatformEventKind::WindowResize:
+        printf(" %u x %u scale %.2f", event->width, event->height, (double)event->scale_factor);
+        break;
     case PlatformEventKind::WindowFocus: printf(" focused %d", event->is_focused); break;
     case PlatformEventKind::PathOpen: printf(" %.*s", (int32_t)event->text.size, (const char *)event->text.data); break;
     default: break;
@@ -1908,7 +2018,8 @@ static PlatformTestInput key_input(uint16_t key_code, uint8_t modifiers, const c
     return input;
 }
 
-static PlatformTestInput pointer_input(PlatformTestInputKind kind, PointerButton button, float x, float y, uint8_t press_count) {
+static PlatformTestInput pointer_input(PlatformTestInputKind kind, PointerButton button, float x, float y,
+                                       uint8_t press_count) {
     PlatformTestInput input = {};
     input.kind = kind;
     input.button = button;
@@ -1930,7 +2041,8 @@ static PlatformTestInput scroll_input(ScrollPhase phase, float delta_x, float de
     return input;
 }
 
-static PlatformTestInput text_test_input(PlatformTestInputKind kind, const char *text, uint32_t selection_offset, uint32_t selection_size) {
+static PlatformTestInput text_test_input(PlatformTestInputKind kind, const char *text, uint32_t selection_offset,
+                                         uint32_t selection_size) {
     PlatformTestInput input = {};
     input.kind = kind;
     input.text = string_from_c_string(text);
@@ -1962,7 +2074,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     // The names of the next keys depend on the keyboard layout in use; the log shows them.
     event = window_find_event(PlatformEventKind::KeyPress, "Command+S, named with the current layout");
     CHECK(event != nullptr && event->key != Key::None && event->modifiers == MODIFIER_COMMAND);
-    event = window_find_event(PlatformEventKind::KeyPress, "Shift+Command+=, named with the current layout (Plus without Shift on a US layout)");
+    event = window_find_event(PlatformEventKind::KeyPress,
+                              "Shift+Command+=, named with the current layout (Plus without Shift on a US layout)");
     CHECK(event != nullptr && event->key != Key::None && (event->modifiers & MODIFIER_COMMAND) != 0);
     event = window_find_event(PlatformEventKind::KeyPress, "Control+A");
     CHECK(event != nullptr && event->key != Key::None && event->modifiers == MODIFIER_CONTROL);
@@ -1970,7 +2083,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     // that could not get the focus, because the user works in another application, is sent nothing.
     bool is_focused = platform_window_state().is_focused;
     uint32_t search_start = seen_event_search_start;
-    event = window_find_event(PlatformEventKind::KeyPress, "Command+Z through the Edit menu (only a window with the focus is sent it)");
+    event = window_find_event(PlatformEventKind::KeyPress,
+                              "Command+Z through the Edit menu (only a window with the focus is sent it)");
     if (event != nullptr && event->modifiers != MODIFIER_COMMAND) {
         // That is the key A below, which the input context of a window without the focus leaves a KeyPress.
         printf("  no: that KeyPress has no Command and belongs to the next key\n");
@@ -1983,7 +2097,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     event = window_find_event(PlatformEventKind::TextInput, "the key A becomes the text \"a\" through the input context");
     if (event == nullptr) {
         seen_event_search_start = search_start;
-        event = window_find_event(PlatformEventKind::KeyPress, "the key A arrives as KeyPress: the input context did not take it");
+        event = window_find_event(PlatformEventKind::KeyPress,
+                                  "the key A arrives as KeyPress: the input context did not take it");
         CHECK(event != nullptr && event->key != Key::None);
     } else {
         CHECK(string_equals(event->text, string_literal("a")));
@@ -2002,7 +2117,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     window_collect_events(start_nanoseconds, 0.0);
     for (uint32_t index = 0; index < 6; index += 1) {
         event = window_find_event(PlatformEventKind::KeyPress, "an Edit menu item as the KeyPress of its key equivalent");
-        CHECK(event != nullptr && event->key == edit_keys[index] && event->modifiers == (MODIFIER_COMMAND | edit_modifiers[index]));
+        CHECK(event != nullptr && event->key == edit_keys[index] &&
+              event->modifiers == (MODIFIER_COMMAND | edit_modifiers[index]));
     }
 
     // An input method marks text, changes it and commits it. Offsets are bytes of the UTF-8 text.
@@ -2019,13 +2135,15 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     CHECK(event != nullptr && string_equals(event->text, string_literal("\xE4\xBD\xA0\xF0\x9F\x99\x82\xE5\xA5\xBD")) &&
           event->composition_selection_offset == 3 && event->composition_selection_size == 4);
     search_start = seen_event_search_start;
-    event = window_find_event(PlatformEventKind::KeyPress, "Command+S while composing: offered to the input method, which did not use it");
+    event = window_find_event(PlatformEventKind::KeyPress,
+                              "Command+S while composing: offered to the input method, which did not use it");
     if (event == nullptr) seen_event_search_start = search_start;
     event = window_find_event(PlatformEventKind::TextInput, "committed text");
     CHECK(event != nullptr && string_equals(event->text, string_literal("\xE4\xBD\xA0\xE5\xA5\xBD")));
     bool has_composition_after_commit = false;
     for (uint32_t index = seen_event_search_start; index < seen_event_count; index += 1) {
-        has_composition_after_commit = has_composition_after_commit || seen_events[index].event.kind == PlatformEventKind::TextComposition;
+        has_composition_after_commit =
+            has_composition_after_commit || seen_events[index].event.kind == PlatformEventKind::TextComposition;
     }
     CHECK(!has_composition_after_commit);
 
@@ -2042,10 +2160,12 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     window_collect_events(start_nanoseconds, 0.0);
     bool has_composition_after_end = false;
     for (uint32_t index = seen_event_search_start; index < seen_event_count; index += 1) {
-        has_composition_after_end = has_composition_after_end || seen_events[index].event.kind == PlatformEventKind::TextComposition;
+        has_composition_after_end =
+            has_composition_after_end || seen_events[index].event.kind == PlatformEventKind::TextComposition;
     }
     CHECK(!has_composition_after_end);
-    printf("  %s: platform_end_text_composition leaves no TextComposition behind\n", has_composition_after_end ? "NOT reached" : "reached");
+    printf("  %s: platform_end_text_composition leaves no TextComposition behind\n",
+           has_composition_after_end ? "NOT reached" : "reached");
     event = window_find_event(PlatformEventKind::TextInput, "text typed after the composition was ended");
     CHECK(event != nullptr && string_equals(event->text, string_literal("after")));
 
@@ -2057,7 +2177,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     window_send(pointer_input(PlatformTestInputKind::PointerRelease, PointerButton::Left, 100, 300, 2));
     window_send(pointer_input(PlatformTestInputKind::PointerPress, PointerButton::Left, 100, 300, 5));
     window_send(pointer_input(PlatformTestInputKind::PointerRelease, PointerButton::Left, 100, 300, 5));
-    PlatformTestInput right_press = pointer_input(PlatformTestInputKind::PointerPress, PointerButton::Right, 40.5f, 250.5f, 1);
+    PlatformTestInput right_press =
+        pointer_input(PlatformTestInputKind::PointerPress, PointerButton::Right, 40.5f, 250.5f, 1);
     right_press.modifiers = MODIFIER_SHIFT | MODIFIER_OPTION;
     window_send(right_press);
     window_send(pointer_input(PlatformTestInputKind::PointerRelease, PointerButton::Right, 40.5f, 250.5f, 1));
@@ -2075,8 +2196,10 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     event = window_find_event(PlatformEventKind::PointerPress, "fifth press counts as the third");
     CHECK(event != nullptr && event->press_count == 3);
     event = window_find_event(PlatformEventKind::PointerPress, "right press with modifiers");
-    CHECK(event != nullptr && event->button == PointerButton::Right && event->modifiers == (MODIFIER_SHIFT | MODIFIER_OPTION));
-    CHECK(event != nullptr && __builtin_fabsf(event->x - 40.5f) <= tolerance && __builtin_fabsf(event->y - 250.5f) <= tolerance);
+    CHECK(event != nullptr && event->button == PointerButton::Right &&
+          event->modifiers == (MODIFIER_SHIFT | MODIFIER_OPTION));
+    CHECK(event != nullptr && __builtin_fabsf(event->x - 40.5f) <= tolerance &&
+          __builtin_fabsf(event->y - 250.5f) <= tolerance);
     event = window_find_event(PlatformEventKind::PointerRelease, "right release");
     CHECK(event != nullptr && event->button == PointerButton::Right);
     event = window_find_event(PlatformEventKind::PointerPress, "middle press");
@@ -2092,7 +2215,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     window_send(scroll_input(ScrollPhase::Single, 0, 3, true));
     window_collect_events(start_nanoseconds, 0.0);
     event = window_find_event(PlatformEventKind::Scroll, "scroll gesture begins");
-    CHECK(event != nullptr && event->scroll_phase == ScrollPhase::Begin && !event->is_delta_in_rows && event->delta_y == -4 * scale_factor);
+    CHECK(event != nullptr && event->scroll_phase == ScrollPhase::Begin && !event->is_delta_in_rows &&
+          event->delta_y == -4 * scale_factor);
     event = window_find_event(PlatformEventKind::Scroll, "scroll gesture continues, deltas in pixels");
     CHECK(event != nullptr && event->scroll_phase == ScrollPhase::Continue && event->delta_x == 6 * scale_factor &&
           event->delta_y == -30 * scale_factor);
@@ -2136,10 +2260,12 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         while (quit_request == nullptr && seconds_since(wait_start) < TEST_WINDOW_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
-                if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
+                if (seen_events[index].event.kind == PlatformEventKind::QuitRequest)
+                    quit_request = &seen_events[index].event;
             }
         }
-        CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest; refused, the process goes on") != nullptr);
+        CHECK(window_find_event(PlatformEventKind::QuitRequest,
+                                "the quit Apple event as QuitRequest; refused, the process goes on") != nullptr);
         window_refuse_quit_request();
     }
 
@@ -2161,7 +2287,8 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         while (quit_request == nullptr && seconds_since(wait_start) < TEST_WINDOW_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
-                if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
+                if (seen_events[index].event.kind == PlatformEventKind::QuitRequest)
+                    quit_request = &seen_events[index].event;
             }
         }
         CHECK(window_find_event(PlatformEventKind::QuitRequest, "the signal as QuitRequest; refused, the process goes on") !=
@@ -2198,7 +2325,8 @@ static void window_check_clipboard() {
     Arena small_arena = arena_create(1 << 14);
     CHECK(arena_allocate(&small_arena, small_arena.reserved_size - 16, 1) != nullptr);
     uint64_t small_arena_used_size = small_arena.used_size;
-    CHECK(platform_write_clipboard_text(string_literal("a text that needs more room than sixteen bytes")) == ClipboardResult::Ok);
+    CHECK(platform_write_clipboard_text(string_literal("a text that needs more room than sixteen bytes")) ==
+          ClipboardResult::Ok);
     CHECK(platform_read_clipboard_text(&small_arena, &text) == ClipboardResult::TooLarge);
     CHECK(text.size == 0 && small_arena.used_size == small_arena_used_size);
     // Another application replaces what cx wrote: its text is read, not the bytes cx kept.
@@ -2230,16 +2358,19 @@ static FrameLog frame_log_create() {
 static void frame_log_report(FrameLog *log, const char *what) {
     printf("window check: %u frames %s; time from frame to frame in ms:\n", log->count, what);
     for (uint32_t index = 0; index < log->count; index += 1) {
-        printf("%s%6.2f%s", index % 16 == 0 ? "  " : "", (double)log->frame_times[index] / 1.0e6, index % 16 == 15 || index + 1 == log->count ? "\n" : "");
+        printf("%s%6.2f%s", index % 16 == 0 ? "  " : "", (double)log->frame_times[index] / 1.0e6,
+               index % 16 == 15 || index + 1 == log->count ? "\n" : "");
     }
     CHECK(log->count > 2);
     if (log->count == 0) return;
     uint64_t frame_time = median(log->frame_times, log->count);
     uint64_t render_time = median(log->render_times, log->count);
-    printf("window check: %s: median time from frame to frame %.2f ms (shortest %.2f, longest %.2f); inside platform_render median %.2f ms "
-           "(shortest %.2f, longest %.2f)\n",
-           what, (double)frame_time / 1.0e6, (double)log->frame_times[0] / 1.0e6, (double)log->frame_times[log->count - 1] / 1.0e6,
-           (double)render_time / 1.0e6, (double)log->render_times[0] / 1.0e6, (double)log->render_times[log->count - 1] / 1.0e6);
+    printf(
+        "window check: %s: median time from frame to frame %.2f ms (shortest %.2f, longest %.2f); inside platform_render median %.2f ms "
+        "(shortest %.2f, longest %.2f)\n",
+        what, (double)frame_time / 1.0e6, (double)log->frame_times[0] / 1.0e6,
+        (double)log->frame_times[log->count - 1] / 1.0e6, (double)render_time / 1.0e6, (double)log->render_times[0] / 1.0e6,
+        (double)log->render_times[log->count - 1] / 1.0e6);
     CHECK(frame_time > 1000000 && frame_time < 250000000);
     // No call waits for a drawable that the system withholds for as long as a second.
     CHECK(log->render_times[log->count - 1] < 250000000);
@@ -2274,11 +2405,13 @@ static void *window_loop_run(void *) {
     }
     test_window_stage.store("the first window drew frames and was fed input");
     WindowState state = platform_window_state();
-    printf("window check: state %u x %u pixels, scale %.2f, focused %d, full screen %d, window buttons %.1f, title strip %.1f, corner radius %.1f\n",
-           state.width, state.height, (double)state.scale_factor, state.is_focused, state.is_fullscreen, (double)state.window_buttons_width,
-           (double)state.title_strip_height, (double)state.corner_radius);
+    printf(
+        "window check: state %u x %u pixels, scale %.2f, focused %d, full screen %d, window buttons %.1f, title strip %.1f, corner radius %.1f\n",
+        state.width, state.height, (double)state.scale_factor, state.is_focused, state.is_fullscreen,
+        (double)state.window_buttons_width, (double)state.title_strip_height, (double)state.corner_radius);
     CHECK(state.width > 0 && state.height > 0 && state.scale_factor >= 1.0f);
-    CHECK(events[0].width == state.width && events[0].height == state.height && events[0].scale_factor == state.scale_factor);
+    CHECK(events[0].width == state.width && events[0].height == state.height &&
+          events[0].scale_factor == state.scale_factor);
     CHECK(state.window_buttons_width > 0 && state.title_strip_height > 0 && state.corner_radius > 0 && !state.is_fullscreen);
 
     // Whether frames are drawn must not depend on what else is on the user's screen.
@@ -2319,14 +2452,15 @@ static void *window_loop_run(void *) {
         list.height = (float)state.height;
         DrawBatch *batch = array_append(&list.batches);
         batch->clip = {0, 0, (float)state.width, (float)state.height};
-        Rectangle rectangles[3] = {{0, 0, (float)state.width, state.title_strip_height},
-                                   {(float)((frame_count * 8) % maximum(state.width, 1u)), 100, 40, (float)state.height - 200},
-                                   {20, (float)state.height - 60, (float)state.width - 40, 40}};
+        Rectangle rectangles[3] = {
+            {0, 0, (float)state.width, state.title_strip_height},
+            {(float)((frame_count * 8) % maximum(state.width, 1u)), 100, 40, (float)state.height - 200},
+            {20, (float)state.height - 60, (float)state.width - 40, 40}};
         Color colors[3] = {{60, 60, 70, 255}, {220, 50, 47, 255}, {133, 153, 0, 160}};
         for (uint32_t index = 0; index < 3; index += 1) {
             DrawInstance *instance = array_append(&list.instances);
-            *instance = {rectangles[index].x, rectangles[index].y, rectangles[index].width, rectangles[index].height, 0, 0, colors[index],
-                         DrawKind::Rectangle};
+            *instance = {rectangles[index].x, rectangles[index].y, rectangles[index].width, rectangles[index].height, 0, 0,
+                         colors[index],       DrawKind::Rectangle};
         }
         batch->instance_count = 3;
         uint64_t render_start = time_now_nanoseconds();
@@ -2363,8 +2497,8 @@ static void *window_loop_run(void *) {
             hidden_drawn_frame_count = platform_test_drawn_frame_count();
         } else if (step_count == 4 && seconds > SHOW_SECONDS) {
             uint64_t drawn_frame_count = platform_test_drawn_frame_count();
-            printf("window check: %u calls of platform_render while the window was off the screen drew %llu frames\n", hidden_log.count,
-                   (unsigned long long)(drawn_frame_count - hidden_drawn_frame_count));
+            printf("window check: %u calls of platform_render while the window was off the screen drew %llu frames\n",
+                   hidden_log.count, (unsigned long long)(drawn_frame_count - hidden_drawn_frame_count));
             CHECK(hidden_log.count > 0 && drawn_frame_count == hidden_drawn_frame_count);
             printf("window check: the window is shown again\n");
             window_send_kind(PlatformTestInputKind::WindowShow);
@@ -2379,16 +2513,18 @@ static void *window_loop_run(void *) {
     }
     window_collect_events(start, 0.0);
     CHECK(step_count == 5);
-    const PlatformEvent *resize_event = window_find_event(PlatformEventKind::WindowResize, "WindowResize after the window changed its size");
+    const PlatformEvent *resize_event =
+        window_find_event(PlatformEventKind::WindowResize, "WindowResize after the window changed its size");
     state = platform_window_state();
     CHECK(resize_event != nullptr && resize_event->width == (uint32_t)(900 * state.scale_factor) &&
           resize_event->height == (uint32_t)(500 * state.scale_factor));
     CHECK(state.width == (uint32_t)(900 * state.scale_factor) && state.height == (uint32_t)(500 * state.scale_factor));
 
     uint64_t drawn_frame_count = platform_test_drawn_frame_count();
-    printf("window check: %u calls of platform_render in %.2f s drew %llu frames; of the calls while the window is on the screen, the one "
-           "at index %u is the first after the resize and the one at index %u the first after the window was shown again\n",
-           frame_count, seconds_since(start), (unsigned long long)drawn_frame_count, resize_frame_index, shown_frame_index);
+    printf(
+        "window check: %u calls of platform_render in %.2f s drew %llu frames; of the calls while the window is on the screen, the one "
+        "at index %u is the first after the resize and the one at index %u the first after the window was shown again\n",
+        frame_count, seconds_since(start), (unsigned long long)drawn_frame_count, resize_frame_index, shown_frame_index);
     // Every call while the window is on the screen draws at most one frame, and the frame of the
     // last call is presented again when the window returns. A window that got the focus, which it
     // does not when the user works in another application, has nothing above it, and all calls draw
@@ -2416,8 +2552,10 @@ static void *window_loop_run(void *) {
     window_send_kind(PlatformTestInputKind::VisibilityObserve);
     uint64_t observed_frame_count = platform_test_drawn_frame_count();
     for (uint32_t index = 0; index < 10; index += 1) platform_render(&list, nullptr, {30, 30, 40, 255});
-    printf("window check: with the visibility the system reports (the window %s the focus), 10 calls of platform_render drew %llu frames\n",
-           platform_window_state().is_focused ? "has" : "does not have", (unsigned long long)(platform_test_drawn_frame_count() - observed_frame_count));
+    printf(
+        "window check: with the visibility the system reports (the window %s the focus), 10 calls of platform_render drew %llu frames\n",
+        platform_window_state().is_focused ? "has" : "does not have",
+        (unsigned long long)(platform_test_drawn_frame_count() - observed_frame_count));
     array_destroy(&list.instances);
     array_destroy(&list.batches);
     platform_stop_system_loop();
@@ -2447,7 +2585,9 @@ static uint32_t thread_count_named(const char *name) {
     for (mach_msg_type_number_t index = 0; index < thread_count; index += 1) {
         char thread_name[64] = "";
         pthread_t thread = pthread_from_mach_thread_np(threads[index]);
-        if (thread != nullptr && pthread_getname_np(thread, thread_name, sizeof(thread_name)) == 0 && strcmp(thread_name, name) == 0) named_count += 1;
+        if (thread != nullptr && pthread_getname_np(thread, thread_name, sizeof(thread_name)) == 0 &&
+            strcmp(thread_name, name) == 0)
+            named_count += 1;
         mach_port_deallocate(mach_task_self(), threads[index]);
     }
     vm_deallocate(mach_task_self(), (vm_address_t)threads, thread_count * sizeof(thread_act_t));
@@ -2457,7 +2597,8 @@ static uint32_t thread_count_named(const char *name) {
 static uint64_t memory_footprint_size() {
     task_vm_info_data_t info = {};
     mach_msg_type_number_t info_count = TASK_VM_INFO_COUNT;
-    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &info_count) == KERN_SUCCESS ? info.phys_footprint : 0;
+    return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &info_count) == KERN_SUCCESS ? info.phys_footprint
+                                                                                                      : 0;
 }
 
 static uint32_t descriptor_count() {
@@ -2491,14 +2632,16 @@ static void *window_second_loop_run(void *) {
 
     // The title the platform was created with is the one a later title is compared with.
     uint8_t long_title_bytes[2 * PLATFORM_TITLE_SIZE_LIMIT];
-    for (uint64_t index = 0; index < sizeof(long_title_bytes); index += 1) long_title_bytes[index] = (uint8_t)"\xE4\xBD\xA0"[index % 3];
+    for (uint64_t index = 0; index < sizeof(long_title_bytes); index += 1)
+        long_title_bytes[index] = (uint8_t)"\xE4\xBD\xA0"[index % 3];
     String long_title = {long_title_bytes, sizeof(long_title_bytes)};
     String first_title = string_literal("cx platform test, second");
     CHECK(window_has_title(first_title));
     platform_set_window_title({});
     bool is_title_replaced = window_title_becomes(first_title, false);
     CHECK(is_title_replaced);
-    printf("  %s: an empty title replaces the one the platform was created with\n", is_title_replaced ? "reached" : "NOT reached");
+    printf("  %s: an empty title replaces the one the platform was created with\n",
+           is_title_replaced ? "reached" : "NOT reached");
     platform_set_window_title(long_title);
     // 1024 bytes hold 341 code points of three bytes and one byte of the next, which is left out.
     bool is_title_cut = window_title_becomes({long_title.data, 1023}, true);
@@ -2520,7 +2663,8 @@ static void *window_second_loop_run(void *) {
             if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
         }
     }
-    CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest of the second platform") != nullptr);
+    CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest of the second platform") !=
+          nullptr);
     window_refuse_quit_request();
     platform_stop_system_loop();
     return nullptr;
@@ -2554,7 +2698,8 @@ static void *window_brief_loop_run(void *argument) {
         list.height = (float)state.height;
         DrawBatch *batch = array_append(&list.batches);
         batch->clip = {0, 0, (float)state.width, (float)state.height};
-        *array_append(&list.instances) = {40, 40, (float)state.width - 80, (float)state.height - 80, 0, 0, {38, 139, 210, 255}, DrawKind::Rectangle};
+        *array_append(&list.instances) = {40, 40, (float)state.width - 80, (float)state.height - 80,
+                                          0,  0,  {38, 139, 210, 255},     DrawKind::Rectangle};
         batch->instance_count = 1;
         uint64_t drawn_frame_count = platform_test_drawn_frame_count();
         for (uint32_t frame = 0; frame < 6; frame += 1) platform_render(&list, nullptr, {30, 30, 40, 255});
@@ -2595,8 +2740,8 @@ static void test_window() {
     printf("window check: the system loop returned after %.2f s\n", seconds_since(start));
     pthread_join(thread, nullptr);
     test_platform_destroy();
-    printf("window check: destroyed after %.2f s; memory footprint %.1f MB before platform_create, %.1f MB now\n", seconds_since(start),
-           (double)footprint_start / 1048576.0, (double)memory_footprint_size() / 1048576.0);
+    printf("window check: destroyed after %.2f s; memory footprint %.1f MB before platform_create, %.1f MB now\n",
+           seconds_since(start), (double)footprint_start / 1048576.0, (double)memory_footprint_size() / 1048576.0);
     CHECK(thread_count_named("cx drawable") == 0);
 
     options.window_title = string_literal("cx platform test, second");
@@ -2618,12 +2763,15 @@ static void test_window() {
     for (uint32_t index = 0; index <= BRIEF_PLATFORM_COUNT; index += 1) {
         // The system lets the drawables of a closed window go some time later, while the first
         // thread's run loop runs: the last platform gives it that time.
-        BriefLoopKind kind = index == BRIEF_PLATFORM_COUNT ? BriefLoopKind::Rest : (index % 4 == 3 ? BriefLoopKind::Draw : BriefLoopKind::Stop);
+        BriefLoopKind kind = index == BRIEF_PLATFORM_COUNT ? BriefLoopKind::Rest
+                                                           : (index % 4 == 3 ? BriefLoopKind::Draw : BriefLoopKind::Stop);
         if (kind == BriefLoopKind::Rest) {
-            printf("window check: %u more platforms with a window, two of which drew %llu frames: memory footprint %.1f MB -> %.1f MB right "
-                   "behind the last platform_destroy, the longest of which took %.1f ms\n",
-                   BRIEF_PLATFORM_COUNT, (unsigned long long)brief_drawn_frame_count.load(), (double)footprint_before / 1048576.0,
-                   (double)memory_footprint_size() / 1048576.0, longest_destroy_seconds * 1.0e3);
+            printf(
+                "window check: %u more platforms with a window, two of which drew %llu frames: memory footprint %.1f MB -> %.1f MB right "
+                "behind the last platform_destroy, the longest of which took %.1f ms\n",
+                BRIEF_PLATFORM_COUNT, (unsigned long long)brief_drawn_frame_count.load(),
+                (double)footprint_before / 1048576.0, (double)memory_footprint_size() / 1048576.0,
+                longest_destroy_seconds * 1.0e3);
         }
         CHECK(platform_create(&options));
         CHECK(pthread_create(&thread, nullptr, window_brief_loop_run, &kind) == 0);
@@ -2635,10 +2783,11 @@ static void test_window() {
     }
     uint64_t footprint_after = memory_footprint_size();
     uint32_t descriptor_count_after = descriptor_count();
-    printf("window check: after one more platform whose system loop ran for a second: memory footprint %.1f MB, file descriptors %u -> %u, "
-           "%u drawable threads left, all destroyed after %.2f s\n",
-           (double)footprint_after / 1048576.0, descriptor_count_before, descriptor_count_after, thread_count_named("cx drawable"),
-           seconds_since(start));
+    printf(
+        "window check: after one more platform whose system loop ran for a second: memory footprint %.1f MB, file descriptors %u -> %u, "
+        "%u drawable threads left, all destroyed after %.2f s\n",
+        (double)footprint_after / 1048576.0, descriptor_count_before, descriptor_count_after,
+        thread_count_named("cx drawable"), seconds_since(start));
     CHECK(thread_count_named("cx drawable") == 0);
     if (has_brief_display.load()) {
         CHECK(brief_drawn_frame_count.load() >= 1);

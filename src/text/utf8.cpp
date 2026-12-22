@@ -32,8 +32,8 @@ DecodedCodePoint utf8_decode(const uint8_t *data, uint64_t available_size) {
             !is_continuation_byte(data[3])) {
             return invalid;
         }
-        return {((uint32_t)(first & 0x07) << 18) | ((uint32_t)(data[1] & 0x3F) << 12) |
-                    ((uint32_t)(data[2] & 0x3F) << 6) | (uint32_t)(data[3] & 0x3F),
+        return {((uint32_t)(first & 0x07) << 18) | ((uint32_t)(data[1] & 0x3F) << 12) | ((uint32_t)(data[2] & 0x3F) << 6) |
+                    (uint32_t)(data[3] & 0x3F),
                 4};
     }
     return invalid;

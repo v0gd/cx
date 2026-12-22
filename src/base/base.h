@@ -9,9 +9,10 @@ constexpr uint64_t INVALID_OFFSET = UINT64_MAX;
 constexpr uint64_t INVALID_LINE = UINT64_MAX;
 
 // Active in every build type: stopping is better than carrying a broken invariant into a save.
-#define ASSERT(condition)                                                               \
-    do {                                                                                \
-        if (!(condition)) [[unlikely]] assert_fail(#condition, __FILE__, __LINE__);     \
+#define ASSERT(condition)                                                                                                   \
+    do {                                                                                                                    \
+        if (!(condition)) [[unlikely]]                                                                                      \
+            assert_fail(#condition, __FILE__, __LINE__);                                                                    \
     } while (false)
 
 [[noreturn]] void assert_fail(const char *condition, const char *file, int32_t line);

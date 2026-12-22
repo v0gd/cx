@@ -21,22 +21,16 @@ constexpr uint64_t SYSTEM_TRANSFER_SIZE_LIMIT = 1ull << 30;
 FileResult file_result_from_errno(int32_t error) {
     switch (error) {
     case ENOENT:
-    case ENOTDIR:
-        return FileResult::NotFound;
+    case ENOTDIR: return FileResult::NotFound;
     case EACCES:
     case EPERM:
-    case EROFS:
-        return FileResult::AccessDenied;
-    case EISDIR:
-        return FileResult::IsDirectory;
+    case EROFS: return FileResult::AccessDenied;
+    case EISDIR: return FileResult::IsDirectory;
     case ENOSPC:
-    case EDQUOT:
-        return FileResult::NoSpace;
+    case EDQUOT: return FileResult::NoSpace;
     case EMFILE:
-    case ENFILE:
-        return FileResult::TooManyOpenFiles;
-    default:
-        return FileResult::SystemError;
+    case ENFILE: return FileResult::TooManyOpenFiles;
+    default: return FileResult::SystemError;
     }
 }
 
@@ -259,7 +253,8 @@ int32_t file_operation_open_directory(FileOperations *operations, int32_t direct
             errno = ENOENT;
             return -1;
         }
-        if (file_operation_make_directory(operations, directory_descriptor, path, end_offset, mode) == 0 || errno == EEXIST) break;
+        if (file_operation_make_directory(operations, directory_descriptor, path, end_offset, mode) == 0 || errno == EEXIST)
+            break;
         if (errno != ENOENT) return -1;
         while (end_offset > 0 && path[end_offset - 1] != '/') end_offset -= 1;
         while (end_offset > 0 && path[end_offset - 1] == '/') end_offset -= 1;
@@ -269,7 +264,8 @@ int32_t file_operation_open_directory(FileOperations *operations, int32_t direct
         if (end_offset == path_size) break;
         while (end_offset < path_size && path[end_offset] != '/') end_offset += 1;
         // A directory that somebody else made in the meantime is as good as one made here.
-        if (file_operation_make_directory(operations, directory_descriptor, path, end_offset, mode) != 0 && errno != EEXIST) {
+        if (file_operation_make_directory(operations, directory_descriptor, path, end_offset, mode) != 0 &&
+            errno != EEXIST) {
             return -1;
         }
     }
@@ -311,7 +307,8 @@ static bool user_home_directory_append(StringBuilder *builder) {
     if (home == nullptr || home[0] == 0) {
         struct passwd record;
         struct passwd *found = nullptr;
-        if (getpwuid_r(getuid(), &record, record_buffer, sizeof(record_buffer), &found) != 0 || found == nullptr) return false;
+        if (getpwuid_r(getuid(), &record, record_buffer, sizeof(record_buffer), &found) != 0 || found == nullptr)
+            return false;
         home = found->pw_dir;
         if (home == nullptr || home[0] == 0) return false;
     }

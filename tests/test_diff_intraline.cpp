@@ -161,8 +161,8 @@ static void test_tokens_against_model() {
         while (offset < line.size) {
             DiffIntralineTokenKind kind = DiffIntralineTokenKind::Other;
             uint32_t end_offset = diff_intraline_token_end(line, offset, &kind);
-            is_as_model = is_as_model && end_offset > offset && end_offset <= line.size &&
-                          kind == model_token_kind(line.data[offset]);
+            is_as_model =
+                is_as_model && end_offset > offset && end_offset <= line.size && kind == model_token_kind(line.data[offset]);
             if (end_offset <= offset || end_offset > line.size) break;
             for (uint32_t inner = offset + 1; inner < end_offset; inner += 1) {
                 is_as_model = is_as_model && !model_is_token_start(line, inner);
@@ -368,13 +368,18 @@ static void test_table() {
         {"added combining mark", "cafe au lait", "cafe[\xCC\x81] au lait"},
         {"four-byte character", "ok [\xF0\x9F\x98\x80]", "ok [\xF0\x9F\x98\x81]"},
         {"second regional indicator of a flag", "\xF0\x9F\x87\xA9[\xF0\x9F\x87\xAA]", "\xF0\x9F\x87\xA9[\xF0\x9F\x87\xB0]"},
-        {"stray continuation bytes", "[\x80\x80" "a] b", "[\x80\x80\x80" "a] b"},
+        {"stray continuation bytes",
+         "[\x80\x80"
+         "a] b",
+         "[\x80\x80\x80"
+         "a] b"},
         {"invalid byte between words", "ab[\xFF]cd = 1", "ab[ ]cd = 1"},
         {"text of three-byte characters", "// [\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E]\xE3\x81\xAE\xE7\xB7\xA8\xE9\x9B\x86",
          "// [\xE4\xB8\xAD\xE6\x96\x87]\xE3\x81\xAE\xE7\xB7\xA8\xE9\x9B\x86"},
         {"two characters of four changed", "[\xE4\xBB\x8A]\xE6\x97\xA5\xE3\x81\xAF[\xE5\xA4\xA9\xE6\xB0\x97]",
          "[\xE6\x98\x8E]\xE6\x97\xA5\xE3\x81\xAF[\xE9\x9B\xA8]"},
-        {"unrelated text of three-byte characters", "[\xE8\xBF\x99\xE6\x98\xAF\xE4\xB8\x80\xE4\xB8\xAA\xE6\xB5\x8B\xE8\xAF\x95]",
+        {"unrelated text of three-byte characters",
+         "[\xE8\xBF\x99\xE6\x98\xAF\xE4\xB8\x80\xE4\xB8\xAA\xE6\xB5\x8B\xE8\xAF\x95]",
          "[\xE5\xAE\x8C\xE5\x85\xA8\xE4\xB8\x8D\xE5\x90\x8C\xE7\x9A\x84\xE5\x8F\xA5\xE5\xAD\x90]"},
         {"typographic quotes", "s = \xE2\x80\x9Chello\xE2\x80\x9D", "s = \xE2\x80\x9Chello[ world]\xE2\x80\x9D"},
 
@@ -390,7 +395,8 @@ static void test_table() {
         {"similar words that are not narrowed", "const [result] = fetch(url);", "const [response] = fetch(url);"},
         {"word that grew", "draw(item);", "draw(item[s]);"},
         {"abbreviation written out", "[str] = text;", "[string] = text;"},
-        {"name of one letter written out", "for (int [i] = 0; [i] < n; [i]++)", "for (int [index] = 0; [index] < n; [index]++)"},
+        {"name of one letter written out", "for (int [i] = 0; [i] < n; [i]++)",
+         "for (int [index] = 0; [index] < n; [index]++)"},
         {"name of one letter that ends another name", "float x = [a];", "float x = [data];"},
         {"words that share only their ends", "items.[add](value);", "items.[append](value);"},
         {"letters swapped", "// Rec[ie]ve the next message", "// Rec[ei]ve the next message"},
@@ -492,15 +498,19 @@ static void random_line_append_bytes(RandomLine *line, uint64_t size, uint64_t *
 
 static void random_line_append_tokens(RandomLine *line, uint64_t token_count, uint64_t *random_state) {
     const String vocabulary[] = {
-        string_literal("count"),  string_literal("item_count"), string_literal("x"),
-        string_literal("i"),      string_literal("foo"),        string_literal("food"),
-        string_literal("0"),      string_literal("42"),         string_literal("100"),
-        string_literal(" "),      string_literal(" "),          string_literal("  "),
-        string_literal("\t"),     string_literal("("),          string_literal(")"),
-        string_literal(","),      string_literal(";"),          string_literal("="),
-        string_literal("."),      string_literal("->"),         string_literal("\xC3\xA9"),
-        string_literal("\xE4\xB8\xAD\xE6\x96\x87"),             string_literal("e\xCC\x81"),
-        string_literal("e\xCC\x80"), string_literal("\x80"),    string_literal("\xBF\xBF"),
+        string_literal("count"),     string_literal("item_count"),
+        string_literal("x"),         string_literal("i"),
+        string_literal("foo"),       string_literal("food"),
+        string_literal("0"),         string_literal("42"),
+        string_literal("100"),       string_literal(" "),
+        string_literal(" "),         string_literal("  "),
+        string_literal("\t"),        string_literal("("),
+        string_literal(")"),         string_literal(","),
+        string_literal(";"),         string_literal("="),
+        string_literal("."),         string_literal("->"),
+        string_literal("\xC3\xA9"),  string_literal("\xE4\xB8\xAD\xE6\x96\x87"),
+        string_literal("e\xCC\x81"), string_literal("e\xCC\x80"),
+        string_literal("\x80"),      string_literal("\xBF\xBF"),
     };
     for (uint64_t index = 0; index < token_count; index += 1) {
         random_line_append(line, vocabulary[random_next(random_state) % (sizeof(vocabulary) / sizeof(vocabulary[0]))]);
@@ -589,7 +599,8 @@ static ModelTokens model_tokens_create(String line, Arena *arena) {
     }
     tokens.offsets[tokens.token_count] = (uint32_t)line.size;
     for (uint32_t index = 0; index < tokens.token_count; index += 1) {
-        tokens.hashes[index] = hash_bytes(line.data + tokens.offsets[index], tokens.offsets[index + 1] - tokens.offsets[index]);
+        tokens.hashes[index] =
+            hash_bytes(line.data + tokens.offsets[index], tokens.offsets[index + 1] - tokens.offsets[index]);
     }
     return tokens;
 }
@@ -607,7 +618,8 @@ static uint32_t model_tokens_marked_count(const ModelTokens *tokens, const ByteR
 // The oracle for the comparison of tokens: the textbook table of longest common subsequences
 // gives the size of a shortest edit script, and the ranges may not mark more tokens than that.
 // Not for diffs that fell back to whole lines or to the part between the common ends.
-static bool diff_marks_no_more_than_needed(String base_line, String document_line, const IntralineDiff *diff, Arena *scratch) {
+static bool diff_marks_no_more_than_needed(String base_line, String document_line, const IntralineDiff *diff,
+                                           Arena *scratch) {
     uint64_t scratch_mark = scratch->used_size;
     ModelTokens base = model_tokens_create(base_line, scratch);
     ModelTokens document = model_tokens_create(document_line, scratch);
@@ -651,7 +663,8 @@ static void random_line_set_grown(RandomLine *line, const RandomLine *source, ui
     line->size = 0;
     for (uint64_t offset = 0; offset < source->size; offset += 1) {
         random_line_append(line, {source->bytes + offset, 1});
-        if (random_next(random_state) % 4 == 0) random_line_append_tokens(line, 1 + random_next(random_state) % 6, random_state);
+        if (random_next(random_state) % 4 == 0)
+            random_line_append_tokens(line, 1 + random_next(random_state) % 6, random_state);
     }
 }
 
@@ -692,8 +705,9 @@ static bool random_pair_check(uint64_t seed, uint64_t size_limit, Arena *arena, 
                       diff_judge(base_line, document_line, &diff, may_reach_work_limit, scratch, counts);
     // The same pair gives the same ranges again, and the mirrored pair is held to the same promises.
     IntralineDiff again = {};
-    is_correct = is_correct && intraline_run(base_line, document_line, arena, scratch, &again) &&
-                 diff_equals(&again, diff.base_ranges, diff.base_range_count, diff.document_ranges, diff.document_range_count);
+    is_correct =
+        is_correct && intraline_run(base_line, document_line, arena, scratch, &again) &&
+        diff_equals(&again, diff.base_ranges, diff.base_range_count, diff.document_ranges, diff.document_range_count);
     IntralineDiff mirrored = {};
     is_correct = is_correct && intraline_run(document_line, base_line, arena, scratch, &mirrored) &&
                  diff_judge(document_line, base_line, &mirrored, may_reach_work_limit, scratch, counts);
@@ -851,7 +865,8 @@ static void test_work_limit() {
     random_line_append_repeated(&base, common_start, 4000);
     random_line_append_repeated(&document, common_start, 4000);
     for (uint32_t index = 0; index < 2000; index += 1) {
-        uint8_t base_word[3] = {(uint8_t)('a' + random_next(&random_state) % 26), (uint8_t)('a' + random_next(&random_state) % 26), ' '};
+        uint8_t base_word[3] = {(uint8_t)('a' + random_next(&random_state) % 26),
+                                (uint8_t)('a' + random_next(&random_state) % 26), ' '};
         uint8_t document_word[3] = {(uint8_t)('A' + random_next(&random_state) % 26),
                                     (uint8_t)('a' + random_next(&random_state) % 26), ' '};
         random_line_append(&base, {base_word, 3});
@@ -929,10 +944,8 @@ static void test_arena_need() {
     RandomLine base = random_line_create(DIFF_INTRALINE_SIZE_LIMIT, &arenas.scratch);
     RandomLine document = random_line_create(DIFF_INTRALINE_SIZE_LIMIT, &arenas.scratch);
     const String shapes[][2] = {
-        {string_literal("+-"), string_literal("*/")},
-        {string_literal("+-*"), string_literal("-+*")},
-        {string_literal("ab.cd,"), string_literal("ef.gh;")},
-        {string_literal("ab cd "), string_literal("cd ab ab ")},
+        {string_literal("+-"), string_literal("*/")},           {string_literal("+-*"), string_literal("-+*")},
+        {string_literal("ab.cd,"), string_literal("ef.gh;")},   {string_literal("ab cd "), string_literal("cd ab ab ")},
         {string_literal("12ab  "), string_literal("34cd\t\t")},
     };
     uint64_t largest_need = 0;
@@ -942,9 +955,11 @@ static void test_arena_need() {
         random_line_append_repeated(&base, shape[0], DIFF_INTRALINE_SIZE_LIMIT);
         random_line_append_repeated(&document, shape[1], DIFF_INTRALINE_SIZE_LIMIT);
         IntralineDiff diff = {};
-        CHECK(intraline_run(random_line_string(&base), random_line_string(&document), &arenas.arena, &arenas.scratch, &diff));
+        CHECK(
+            intraline_run(random_line_string(&base), random_line_string(&document), &arenas.arena, &arenas.scratch, &diff));
         arena_rewind(&arenas.arena, 0);
-        largest_need = maximum(largest_need, intraline_arena_need(random_line_string(&base), random_line_string(&document), &arenas.arena));
+        largest_need = maximum(
+            largest_need, intraline_arena_need(random_line_string(&base), random_line_string(&document), &arenas.arena));
     }
     // Words that are all different fill the table of interned tokens.
     base.size = 0;
@@ -955,7 +970,8 @@ static void test_arena_need() {
         random_line_append(&base, {base_word, 3});
         random_line_append(&document, {document_word, 3});
     }
-    largest_need = maximum(largest_need, intraline_arena_need(random_line_string(&base), random_line_string(&document), &arenas.arena));
+    largest_need =
+        maximum(largest_need, intraline_arena_need(random_line_string(&base), random_line_string(&document), &arenas.arena));
     printf("diff_intraline, largest need of arena found: %llu bytes of %llu\n", (unsigned long long)largest_need,
            (unsigned long long)DIFF_INTRALINE_ARENA_SIZE);
     CHECK(largest_need <= DIFF_INTRALINE_ARENA_SIZE);
@@ -1029,7 +1045,8 @@ static void test_pathological_alternating_tokens() {
     ByteRange first_byte = {0, 1};
     CHECK(intraline_run(base_line, shifted_by_one, &arenas.arena, &arenas.scratch, &diff));
     CHECK(diff_equals(&diff, &first_byte, 1, nullptr, 0));
-    intraline_report_time("16 KB of \"a b a b\" against the same shifted by one byte", base_line, shifted_by_one, &arenas.arena);
+    intraline_report_time("16 KB of \"a b a b\" against the same shifted by one byte", base_line, shifted_by_one,
+                          &arenas.arena);
 
     // Shifted by one byte and as long as before: a token is gone at the start and one is added at the end.
     random_line_append(&other, shifted_by_one);
@@ -1064,7 +1081,8 @@ static void test_pathological_multi_byte_lines() {
     uint64_t random_state = 0x7e57;
     // Three-byte characters from U+4E00 on; the lines differ in one character in the middle.
     while (base.size + 3 <= DIFF_INTRALINE_SIZE_LIMIT) {
-        uint8_t character[3] = {0xE4, (uint8_t)(0xB8 + random_next(&random_state) % 8), (uint8_t)(0x80 + random_next(&random_state) % 64)};
+        uint8_t character[3] = {0xE4, (uint8_t)(0xB8 + random_next(&random_state) % 8),
+                                (uint8_t)(0x80 + random_next(&random_state) % 64)};
         random_line_append(&base, {character, 3});
     }
     random_line_append(&document, random_line_string(&base));
@@ -1093,8 +1111,9 @@ static void test_pathological_multi_byte_lines() {
     base.size = 0;
     document.size = 0;
     for (uint32_t index = 0; base.size + 7 <= DIFF_INTRALINE_SIZE_LIMIT; index += 1) {
-        uint8_t word[7] = {0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32), 0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32),
-                           0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32), ' '};
+        uint8_t word[7] = {
+            0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32), 0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32),
+            0xD0, (uint8_t)(0x90 + random_next(&random_state) % 32), ' '};
         random_line_append(&base, {word, 7});
         if (index % 300 == 150) word[3] = word[3] == 0x90 ? 0x91 : 0x90;
         random_line_append(&document, {word, 7});
@@ -1139,13 +1158,17 @@ static void test_typical_lines_time() {
     TestArenas arenas = test_arenas_create();
     const String pairs[][2] = {
         {string_literal("    uint32_t count = document_line_count(document, first_line, line_count) + trailing_count;"),
-         string_literal("    uint32_t item_count = document_line_count(document, first_line, line_count) + trailing_count;")},
+         string_literal(
+             "    uint32_t item_count = document_line_count(document, first_line, line_count) + trailing_count;")},
         {string_literal("        if (offset < text.size && text.data[offset] == '\\n') return offset + 1; // newline"),
-         string_literal("        if (offset < text.size && text.data[offset] == '\\r') return offset + 2; // carriage return")},
+         string_literal(
+             "        if (offset < text.size && text.data[offset] == '\\r') return offset + 2; // carriage return")},
         {string_literal("static bool view_move_caret(View *view, const Document *document, uint64_t offset) {"),
-         string_literal("static bool view_move_caret(View *view, const Document *document, uint64_t offset, bool extends) {")},
+         string_literal(
+             "static bool view_move_caret(View *view, const Document *document, uint64_t offset, bool extends) {")},
         {string_literal("    for (uint32_t index = 0; index < array->count; index += 1) total += array->items[index].size;"),
-         string_literal("        for (uint64_t index = first; index < array->count; index += 2) total += array->items[index].size;")},
+         string_literal(
+             "        for (uint64_t index = first; index < array->count; index += 2) total += array->items[index].size;")},
         {string_literal("const char *message = \"The quick brown fox jumps over the lazy dog and keeps on running\";"),
          string_literal("const char *message = \"The quick red fox jumped over the lazy dogs and kept on running\";")},
         {string_literal("    result->status = Status::Ok; result->value = compute_value(input, options, &scratch);"),

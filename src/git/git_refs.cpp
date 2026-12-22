@@ -82,7 +82,8 @@ static GitResult git_ref_read_file(const GitRepository *repository, String name,
     value->is_symbolic = false;
     value->id = {};
     GitPathBuffer path;
-    git_path_buffer_set(&path, git_ref_is_per_work_tree(name) ? repository->git_directory_path : repository->common_directory_path);
+    git_path_buffer_set(&path,
+                        git_ref_is_per_work_tree(name) ? repository->git_directory_path : repository->common_directory_path);
     git_path_buffer_append_component(&path, name);
     uint8_t line[GIT_REF_NAME_SIZE_LIMIT + 64];
     uint64_t line_size = 0;
@@ -119,7 +120,8 @@ enum struct GitPackedRefsStep : uint8_t {
 
 // Reads the ref at `*offset` of the text of a packed-refs file and moves `*offset` behind it.
 // Lines that start with '#' are skipped while `*offset` is 0 or behind such a line: the header.
-static GitPackedRefsStep git_packed_refs_text_read_ref(String text, uint32_t object_id_size, uint64_t *offset, GitPackedRef *ref) {
+static GitPackedRefsStep git_packed_refs_text_read_ref(String text, uint32_t object_id_size, uint64_t *offset,
+                                                       GitPackedRef *ref) {
     uint64_t digit_count = 2 * (uint64_t)object_id_size;
     bool is_in_header = *offset == 0;
     for (;;) {
@@ -132,7 +134,8 @@ static GitPackedRefsStep git_packed_refs_text_read_ref(String text, uint32_t obj
 
         *ref = {};
         if (line.size < digit_count + 2 || line.data[digit_count] != ' ') return GitPackedRefsStep::Corrupt;
-        if (!git_object_id_parse(string_slice(line, 0, digit_count), object_id_size, &ref->id)) return GitPackedRefsStep::Corrupt;
+        if (!git_object_id_parse(string_slice(line, 0, digit_count), object_id_size, &ref->id))
+            return GitPackedRefsStep::Corrupt;
         ref->line = line;
         ref->name = string_slice(line, digit_count + 1, line.size);
         ref->has_valid_name = string_starts_with(ref->name, string_literal("refs/")) && git_ref_name_is_valid(ref->name);
@@ -224,8 +227,9 @@ static GitResult git_packed_refs_load(GitRepository *repository, const GitPathBu
         sorted_indices = arena_allocate_array<uint32_t>(scratch, ref_count);
         sort_temporary = arena_allocate_array<uint32_t>(scratch, ref_count);
     }
-    bool has_memory = kept != nullptr && (is_ascending || (names != nullptr && offsets != nullptr && sorted_indices != nullptr &&
-                                                           sort_temporary != nullptr));
+    bool has_memory =
+        kept != nullptr &&
+        (is_ascending || (names != nullptr && offsets != nullptr && sorted_indices != nullptr && sort_temporary != nullptr));
     if (!has_memory) {
         git_packed_refs_clear(repository);
         arena_rewind(scratch, scratch_mark);
@@ -293,7 +297,8 @@ static bool git_packed_refs_are_current(const GitRepository *repository) {
 // The kept ref at `offset`, which is the start of one.
 static void git_packed_refs_read_ref(const GitRepository *repository, uint64_t offset, GitPackedRef *ref) {
     // An offset of 0 would let a header be skipped; the kept refs have none.
-    GitPackedRefsStep step = git_packed_refs_text_read_ref(repository->packed_refs, repository->object_id_size, &offset, ref);
+    GitPackedRefsStep step =
+        git_packed_refs_text_read_ref(repository->packed_refs, repository->object_id_size, &offset, ref);
     ASSERT(step == GitPackedRefsStep::Ref);
 }
 
@@ -397,8 +402,9 @@ GitResult git_head_read(GitRepository *repository, Arena *arena, GitHead *head) 
     }
     String target_name = git_path_buffer_string(&value.target);
     String branch_prefix = string_literal("refs/heads/");
-    String branch_name = string_starts_with(target_name, branch_prefix) ? string_slice(target_name, branch_prefix.size, target_name.size)
-                                                                        : target_name;
+    String branch_name = string_starts_with(target_name, branch_prefix)
+                             ? string_slice(target_name, branch_prefix.size, target_name.size)
+                             : target_name;
     GitRefTarget target;
     result = git_ref_resolve(repository, target_name, 1, false, &target);
     if (result != GitResult::Ok && result != GitResult::NotFound) return result;
@@ -521,7 +527,8 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
         loose_names.count = 0;
         is_limit_exceeded = true;
     }
-    for (uint64_t name_index = 0; name_index < loose_names.count; name_index += 1) sorted_indices[name_index] = (uint32_t)name_index;
+    for (uint64_t name_index = 0; name_index < loose_names.count; name_index += 1)
+        sorted_indices[name_index] = (uint32_t)name_index;
     git_names_sort(loose_names.items, sorted_indices, sort_temporary, loose_names.count);
 
     // Loose refs and packed refs are both in the order of their names, so one pass merges them. A
@@ -566,8 +573,11 @@ static GitResult git_refs_list_once(GitRepository *repository, Arena *arena, Git
                 if (file_result == GitResult::Ok && !value.is_symbolic) {
                     target.id = value.id;
                 } else if (file_result == GitResult::Ok) {
-                    if (kind == (uint8_t)GitRefKind::RemoteBranch && string_ends_with(name, string_literal("/HEAD"))) continue;
-                    if (git_ref_resolve(repository, git_path_buffer_string(&value.target), 1, true, &target) != GitResult::Ok) continue;
+                    if (kind == (uint8_t)GitRefKind::RemoteBranch && string_ends_with(name, string_literal("/HEAD")))
+                        continue;
+                    if (git_ref_resolve(repository, git_path_buffer_string(&value.target), 1, true, &target) !=
+                        GitResult::Ok)
+                        continue;
                 } else if (file_result == GitResult::NotFound && order >= 0) {
                     // No file, or it went away after its directory was listed: the packed ref of its name stands.
                     is_loose = false;

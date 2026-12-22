@@ -57,4 +57,5 @@ struct GitCommitText {
 
 // False when `content` does not start with a tree line followed by well-formed parent lines.
 bool git_commit_text_parse(String content, uint32_t object_id_size, GitCommitText *text);
-GitObjectId git_commit_text_parent_id(String content, uint32_t object_id_size, const GitCommitText *text, uint32_t parent_index);
+GitObjectId git_commit_text_parent_id(String content, uint32_t object_id_size, const GitCommitText *text,
+                                      uint32_t parent_index);

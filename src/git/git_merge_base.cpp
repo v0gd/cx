@@ -127,7 +127,8 @@ static GitResult git_merge_walk_read_node(GitMergeWalk *walk, uint32_t node_inde
     for (uint32_t parent_index = 0; parent_index < parent_count && result == GitResult::Ok; parent_index += 1) {
         GitObjectId parent_id = git_commit_text_parent_id(content, repository->object_id_size, &text, parent_index);
         uint32_t parent_node_index = git_merge_walk_find_node(walk, parent_id);
-        uint32_t *position = parent_node_index == INVALID_INDEX ? nullptr : git_list_append(&walk->parent_node_indices, scratch);
+        uint32_t *position =
+            parent_node_index == INVALID_INDEX ? nullptr : git_list_append(&walk->parent_node_indices, scratch);
         if (position == nullptr) {
             result = GitResult::LimitExceeded;
         } else {
@@ -225,7 +226,8 @@ static GitResult git_merge_walk_paint(GitMergeWalk *walk, uint32_t first_node_in
     walk->result_node_indices.count = 0;
     if (!git_merge_walk_paint_node(walk, first_node_index, GIT_MERGE_FLAG_FIRST)) return GitResult::LimitExceeded;
     for (uint64_t second_index = 0; second_index < second_count; second_index += 1) {
-        if (!git_merge_walk_paint_node(walk, second_node_indices[second_index], GIT_MERGE_FLAG_SECOND)) return GitResult::LimitExceeded;
+        if (!git_merge_walk_paint_node(walk, second_node_indices[second_index], GIT_MERGE_FLAG_SECOND))
+            return GitResult::LimitExceeded;
     }
 
     while (walk->queued_fresh_count > 0) {
@@ -234,7 +236,8 @@ static GitResult git_merge_walk_paint(GitMergeWalk *walk, uint32_t first_node_in
         walk->step_count += 1;
         uint32_t node_index = git_merge_walk_pop(walk);
         walk->nodes.items[node_index].is_queued = false;
-        uint8_t flags = git_merge_walk_flags(walk, node_index) & (GIT_MERGE_FLAG_FIRST | GIT_MERGE_FLAG_SECOND | GIT_MERGE_FLAG_STALE);
+        uint8_t flags =
+            git_merge_walk_flags(walk, node_index) & (GIT_MERGE_FLAG_FIRST | GIT_MERGE_FLAG_SECOND | GIT_MERGE_FLAG_STALE);
         if ((flags & GIT_MERGE_FLAG_STALE) == 0) walk->queued_fresh_count -= 1;
         if (flags == (GIT_MERGE_FLAG_FIRST | GIT_MERGE_FLAG_SECOND)) {
             if ((walk->nodes.items[node_index].flags & GIT_MERGE_FLAG_RESULT) == 0) {
@@ -353,9 +356,11 @@ static GitResult git_merge_walk_find_base(GitMergeWalk *walk, GitObjectId first_
         if (other_count == 0) break;
         result = git_merge_walk_paint(walk, candidates[candidate_index], others, other_count);
         if (result != GitResult::Ok) return result;
-        if ((git_merge_walk_flags(walk, candidates[candidate_index]) & GIT_MERGE_FLAG_SECOND) != 0) is_redundant[candidate_index] = 1;
+        if ((git_merge_walk_flags(walk, candidates[candidate_index]) & GIT_MERGE_FLAG_SECOND) != 0)
+            is_redundant[candidate_index] = 1;
         for (uint64_t other_index = candidate_index + 1; other_index < candidate_count; other_index += 1) {
-            if ((git_merge_walk_flags(walk, candidates[other_index]) & GIT_MERGE_FLAG_FIRST) != 0) is_redundant[other_index] = 1;
+            if ((git_merge_walk_flags(walk, candidates[other_index]) & GIT_MERGE_FLAG_FIRST) != 0)
+                is_redundant[other_index] = 1;
         }
     }
 

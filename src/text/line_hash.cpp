@@ -26,9 +26,9 @@ static constexpr uint64_t secret_derive_key(uint64_t secret, uint64_t key_index)
 }
 
 static constexpr LineHashKeys secret_derive_keys(uint64_t secret) {
-    return {secret_derive_key(secret, 0),     secret_derive_key(secret, 1), secret_derive_key(secret, 2) | 1,
-            secret_derive_key(secret, 3),     secret_derive_key(secret, 4), secret_derive_key(secret, 5) | 1,
-            secret_derive_key(secret, 6),     secret_derive_key(secret, 7) | 1};
+    return {secret_derive_key(secret, 0), secret_derive_key(secret, 1),    secret_derive_key(secret, 2) | 1,
+            secret_derive_key(secret, 3), secret_derive_key(secret, 4),    secret_derive_key(secret, 5) | 1,
+            secret_derive_key(secret, 6), secret_derive_key(secret, 7) | 1};
 }
 
 static constinit LineHashKeys line_hash_keys = secret_derive_keys(0);
@@ -57,7 +57,8 @@ static uint64_t chain_add(uint64_t state, uint64_t value) {
 // The state is not a factor of the product, so no block can turn what was hashed before it into
 // zero. The chain of one multiplication per 16 bytes is all that one block waits for the one before.
 static uint64_t chain_add_block(uint64_t state, const uint8_t *block) {
-    return chain_add(state, multiply_fold(read_word(block) + line_hash_keys.block_0, read_word(block + 8) + line_hash_keys.block_1));
+    return chain_add(
+        state, multiply_fold(read_word(block) + line_hash_keys.block_0, read_word(block + 8) + line_hash_keys.block_1));
 }
 
 // A line whose content arrives in runs of bytes.

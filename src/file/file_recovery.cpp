@@ -98,15 +98,15 @@ static FileResult recovery_path_record_create(FileOperations *operations, const 
         result = file_result_from_errno(errno);
     }
     file_descriptor_close(descriptor);
-    if (result == FileResult::Ok && file_operation_rename(operations, files->directory_descriptor, files->partial_path_name,
-                                                          files->path_name, 0) != 0) {
+    if (result == FileResult::Ok &&
+        file_operation_rename(operations, files->directory_descriptor, files->partial_path_name, files->path_name, 0) != 0) {
         result = file_result_from_errno(errno);
     }
     return result;
 }
 
-FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFiles *files, const EncodedText *text, String path,
-                                      uint8_t *buffer, uint8_t *read_buffer, JobControl *control) {
+FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFiles *files, const EncodedText *text,
+                                      String path, uint8_t *buffer, uint8_t *read_buffer, JobControl *control) {
     *files = {};
     files->directory_descriptor = -1;
     files->content_descriptor = -1;
@@ -117,7 +117,8 @@ FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFi
     FileResult result = recovery_content_create(operations, files);
     if (result != FileResult::Ok) return result;
 
-    if (text->size > 0 && file_operation_reserve(operations, files->content_descriptor, text->size) != 0 && errno == ENOSPC) {
+    if (text->size > 0 && file_operation_reserve(operations, files->content_descriptor, text->size) != 0 &&
+        errno == ENOSPC) {
         result = FileResult::NoSpace;
     }
     if (result == FileResult::Ok) {
@@ -142,7 +143,8 @@ FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFi
 }
 
 bool file_recovery_files_remove(FileOperations *operations, FileRecoveryFiles *files) {
-    if (file_operation_unlink(operations, files->directory_descriptor, files->content_name) != 0 && errno != ENOENT) return false;
+    if (file_operation_unlink(operations, files->directory_descriptor, files->content_name) != 0 && errno != ENOENT)
+        return false;
     file_operation_unlink(operations, files->directory_descriptor, files->path_name);
     file_operation_sync_directory(operations, files->directory_descriptor);
     return true;
@@ -175,7 +177,8 @@ static int32_t recovery_content_open(int32_t directory_descriptor, const char *c
 static int64_t recovery_path_record_read(int32_t directory_descriptor, uint64_t id, uint8_t *record) {
     char path_name[FILE_RECOVERY_NAME_CAPACITY];
     recovery_name_format(id, string_literal(PATH_SUFFIX), path_name);
-    int32_t descriptor = file_operation_open(nullptr, directory_descriptor, path_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+    int32_t descriptor =
+        file_operation_open(nullptr, directory_descriptor, path_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
     if (descriptor < 0) {
         if (errno == ENOENT) return -1;
         return 0;
