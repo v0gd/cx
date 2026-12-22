@@ -92,7 +92,7 @@ void project_git_append_problem(StringBuilder *message, ProjectGitProblem proble
 
 StringBuilder project_git_begin_message(App *app, uint32_t project_index, MessageKind kind) {
     StringBuilder message = status_line_begin_message(app, kind);
-    string_builder_append(&message, path_file_name(project_path(app, project_index)));
+    status_line_append_path(&message, path_file_name(project_path(app, project_index)));
     string_builder_append(&message, string_literal(": "));
     return message;
 }

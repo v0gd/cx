@@ -10,7 +10,7 @@ bool project_git_tab_shows_ghost_rows(const App *app, uint32_t tab_index) {
 
 static void project_git_report(App *app, uint32_t tab_index, MessageKind kind, String text) {
     StringBuilder message = status_line_begin_message(app, kind);
-    string_builder_append(&message, app_document_name(app, app->tabs[tab_index].document_index));
+    status_line_append_path(&message, app_document_name(app, app->tabs[tab_index].document_index));
     string_builder_append(&message, text);
     status_line_end_message(app, &message);
 }

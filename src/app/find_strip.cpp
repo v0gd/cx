@@ -256,7 +256,7 @@ static bool find_strip_is_refused(App *app, const FindTarget *target) {
     }
     if (reason.size == 0) return false;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, app_document_name(app, target->tab->document_index));
+    status_line_append_path(&message, app_document_name(app, target->tab->document_index));
     string_builder_append(&message, reason);
     status_line_end_message(app, &message);
     app->is_draw_needed = true;
@@ -270,7 +270,7 @@ static void find_strip_report_refused_edit(App *app, const FindTarget *target, u
     bool has_no_room =
         document->piece_count + 2 > DOCUMENT_PIECE_LIMIT || inserted_size > DOCUMENT_ADDED_SIZE_LIMIT - document->added.size;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, app_document_name(app, target->tab->document_index));
+    status_line_append_path(&message, app_document_name(app, target->tab->document_index));
     if (has_no_room) {
         // Only a save followed by a reload gives the document a new piece list and an empty added store.
         target->entry->should_reload_after_save = true;
@@ -1091,7 +1091,7 @@ void find_strip_handle_job(App *app, uint32_t job_index) {
                plan->text_size > DOCUMENT_ADDED_SIZE_LIMIT - document->added.size) {
         find_strip_release_arena(app, &result->arena);
         StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-        string_builder_append(&message, app_document_name(app, strip->replace_document_index));
+        status_line_append_path(&message, app_document_name(app, strip->replace_document_index));
         string_builder_append(&message, string_literal(" has no room for the edits that replace "));
         find_strip_append_match_count(&message, plan->match_count);
         string_builder_append(&message, string_literal(" ("));
@@ -1201,7 +1201,7 @@ static void find_strip_update_replace_all(App *app) {
             strip->replace_state_id = document->state_id;
         } else if (strip->replace_applied_edit_count == 0) {
             StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-            string_builder_append(&message, app_document_name(app, strip->replace_document_index));
+            status_line_append_path(&message, app_document_name(app, strip->replace_document_index));
             string_builder_append(&message, string_literal(" refused the edits: nothing was replaced"));
             status_line_end_message(app, &message);
             find_strip_end_replace_all(app);
@@ -1220,7 +1220,7 @@ static void find_strip_update_replace_all(App *app) {
         if (result != DocumentUndoResult::Unfinished) {
             document_discard_redo(document);
             StringBuilder message = status_line_begin_message(app, MessageKind::Error);
-            string_builder_append(&message, app_document_name(app, strip->replace_document_index));
+            status_line_append_path(&message, app_document_name(app, strip->replace_document_index));
             string_builder_append(&message,
                                   string_literal(" refused a part of the edits: they were taken back, nothing is replaced"));
             status_line_end_message(app, &message);

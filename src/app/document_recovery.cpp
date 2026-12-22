@@ -17,7 +17,7 @@ static DocumentRecovery *document_recovery(App *app) {
 static bool document_recovery_report(App *app, String name, String start, FileResult result, String end) {
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     if (message.capacity == 0) return false;
-    string_builder_append(&message, name);
+    status_line_append_path(&message, name);
     string_builder_append(&message, start);
     if (result != FileResult::Ok) file_result_append_message(&message, result);
     string_builder_append(&message, end);

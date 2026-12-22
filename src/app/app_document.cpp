@@ -48,7 +48,7 @@ StringBuilder app_document_begin_message(App *app, MessageKind kind, uint32_t do
     StringBuilder message = status_line_begin_message(app, kind);
     uint32_t tab_index = tab_find_for_document(app, document_index);
     if (tab_index != INVALID_INDEX && app->tabs[tab_index].project_index != app->active_project_index) {
-        string_builder_append(&message, path_file_name(project_path(app, app->tabs[tab_index].project_index)));
+        status_line_append_path(&message, path_file_name(project_path(app, app->tabs[tab_index].project_index)));
         string_builder_append(&message, string_literal(": "));
     }
     return message;
@@ -510,7 +510,7 @@ static void app_document_report_syntax_limit(App *app, uint32_t document_index) 
     if (entry->is_syntax_limit_reported) return;
     entry->is_syntax_limit_reported = true;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, app_document_name(app, document_index));
+    status_line_append_path(&message, app_document_name(app, document_index));
     // What the user needs comes first: a narrow status line cuts the end of a message off.
     string_builder_append(&message, string_literal(": the colors are right up to line "));
     string_builder_append_uint64(&message, states->stale_ranges[0].first_line + 1);

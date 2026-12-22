@@ -198,7 +198,7 @@ void app_document_handle_reload_result(App *app, uint32_t document_index, Docume
     } else if (result->result != FileResult::Ok) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);
         string_builder_append(&message, string_literal("cannot reload "));
-        string_builder_append(&message, app_document_name(app, document_index));
+        status_line_append_path(&message, app_document_name(app, document_index));
         string_builder_append(&message, string_literal(": "));
         file_result_append_message(&message, result->result);
         status_line_end_message(app, &message);

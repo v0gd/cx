@@ -97,7 +97,8 @@ struct StatusLine {
 //     status_line_end_message(app, &message);
 // Between the two the status line holds no message, unless the message is one that is dropped:
 // then the builder has no room, and the message that is shown stays.
-// Bytes that cannot be shown as text are drawn as escapes, so a file name may be appended as it is.
+// Bytes that cannot be shown as text are drawn as escapes, so a path is appended with the bytes it
+// has (status_line_append_path).
 StringBuilder status_line_begin_message(App *app, MessageKind kind);
 void status_line_end_message(App *app, const StringBuilder *message);
 void status_line_set_message(App *app, MessageKind kind, String text);

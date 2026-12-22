@@ -5,7 +5,7 @@
 void app_document_report(App *app, MessageKind kind, String prefix, uint32_t document_index, String suffix) {
     StringBuilder message = app_document_begin_message(app, kind, document_index);
     string_builder_append(&message, prefix);
-    string_builder_append(&message, app_document_name(app, document_index));
+    status_line_append_path(&message, app_document_name(app, document_index));
     string_builder_append(&message, suffix);
     status_line_end_message(app, &message);
 }
@@ -178,7 +178,7 @@ bool app_document_save_as(App *app, uint32_t document_index) {
 
 static void app_document_report_save_failure(App *app, uint32_t document_index, const DocumentSaveResult *result) {
     StringBuilder message = status_line_begin_message(app, MessageKind::Error);
-    string_builder_append(&message, app_document_save_name(app, document_index));
+    status_line_append_path(&message, app_document_save_name(app, document_index));
     if (result->result == FileResult::InPlaceRewriteIncomplete) {
         string_builder_append(&message, string_literal(" is damaged on disk: rewriting it in place did not finish. "));
         if (result->recovery_path.size > 0) {

@@ -545,8 +545,61 @@ static void test_path_of_the_row_under_the_pointer() {
     end_test("path of the row under the pointer");
 }
 
+// The messages that name a document say its name as a path (status_line_append_path): in a narrow
+// row a long name gives way, and what the message says about the document stays whole.
+static void test_names_give_way() {
+    char name[256];
+    memset(name, 'n', 200);
+    snprintf(name + 200, sizeof(name) - 200, ".txt");
+    String name_text = string_from_c_string(name);
+    String directory = test_path(&files, "names");
+    CHECK(mkdir(test_c_string(directory), 0755) == 0);
+    String path = path_in(directory, name);
+    CHECK(test_file_write(path, string_literal("some text\n")));
+    app_begin(640, 300, 1.0f, &path, 1);
+    struct Step {
+        const char *script;   // null: the file is written by another program
+        const char *start;
+        const char *end;
+    };
+    static const Step steps[] = {
+        {"key Option+Command+F\nkey Option+Command+Return\nwait", "", ": there is no pattern to replace"},
+        {"key Escape\nkey F7\nwait", "", " is not compared with a base: no hunks"},
+        {"key Option+Command+G\nwait", "", ": removed lines are only marked in the gutter"},
+        {"text x\nkey Command+S\nwait", "saved ", ""},
+        {nullptr, "reloaded ", ": it changed on disk"},
+    };
+    for (uint32_t index = 0; index < sizeof(steps) / sizeof(steps[0]); index += 1) {
+        const Step *step = &steps[index];
+        if (step->script != nullptr) {
+            CHECK(run(step->script));
+        } else {
+            CHECK(test_file_write(path, string_literal("text of another program\n")));
+            app_report_change(path);
+            app_run_platform_frame(0.0);
+            app_run_until_idle(&app);
+        }
+        const StatusLine *line = &app.status_line;
+        String message = status_line_message(&app);
+        String start = string_from_c_string(step->start);
+        String end = string_from_c_string(step->end);
+        bool is_named = line->message_path_offset == start.size && line->message_path_size == name_text.size &&
+                        message.size == start.size + name_text.size + end.size && string_starts_with(message, start) &&
+                        string_equals(string_slice(message, start.size, start.size + name_text.size), name_text) &&
+                        string_ends_with(message, end);
+        CHECK(is_named);
+        uint8_t bytes[STATUS_MESSAGE_FITTED_SIZE_LIMIT];
+        String fitted = status_line_fit_message(line, 64, bytes, sizeof(bytes));
+        CHECK(text_cell_count(fitted) == 64 && string_starts_with(fitted, start) && string_ends_with(fitted, end));
+        if (!is_named) printf("step %u: the status line says: %.*s\n", index, (int)message.size, (const char *)message.data);
+    }
+    app_end();
+    end_test("names give way");
+}
+
 int main() {
     project_git_tests_begin();
+    test_names_give_way();
     test_path_of_the_row_under_the_pointer();
     test_path_gives_way_before_the_reason();
     test_rows_of_every_width();

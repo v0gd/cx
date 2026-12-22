@@ -270,14 +270,22 @@ static bool session_ask_document_recovery(App *app, uint32_t recovery_index) {
     return question_open(app, &options);
 }
 
+// What the document of a recovery file is called in a message.
+static void session_append_recovery_name(StringBuilder *message, const FileDocumentRecovery *recovery) {
+    if (recovery->path.size > 0) {
+        status_line_append_path(message, path_file_name(recovery->path));
+    } else {
+        string_builder_append(message, string_literal("a document without a file"));
+    }
+}
+
 // A message about the recovery file: `prefix`, what its document is called, `suffix`, and the
 // words for `result` unless it is Ok.
 static void session_report_restore(App *app, MessageKind kind, const FileDocumentRecovery *recovery, String prefix,
                                    String suffix, FileResult result) {
     StringBuilder message = status_line_begin_message(app, kind);
     string_builder_append(&message, prefix);
-    string_builder_append(&message, recovery->path.size > 0 ? path_file_name(recovery->path)
-                                                            : string_literal("a document without a file"));
+    session_append_recovery_name(&message, recovery);
     string_builder_append(&message, suffix);
     if (result != FileResult::Ok) file_result_append_message(&message, result);
     status_line_end_message(app, &message);
@@ -395,13 +403,13 @@ static void session_restore_beside(App *app, String reason) {
     StringBuilder message =
         status_line_begin_message(app, recovery->path.size > 0 ? MessageKind::Warning : MessageKind::Information);
     if (recovery->path.size > 0) {
-        string_builder_append(&message, path_file_name(recovery->path));
+        status_line_append_path(&message, path_file_name(recovery->path));
         string_builder_append(&message, reason);
         string_builder_append(&message, string_literal(": its unsaved text is in "));
     } else {
         string_builder_append(&message, string_literal("restored unsaved text without a file as "));
     }
-    string_builder_append(&message, app_document_name(app, document_index));
+    status_line_append_path(&message, app_document_name(app, document_index));
     status_line_end_message(app, &message);
     app->is_draw_needed = true;
     session_request_write(app);
@@ -458,8 +466,7 @@ void session_handle_load_recovery(App *app, uint32_t job_index) {
         if (result->load_result == FileResult::VerifyFailed) {
             StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
             string_builder_append(&message, string_literal("the recovery file of "));
-            string_builder_append(&message, recovery->path.size > 0 ? path_file_name(recovery->path)
-                                                                    : string_literal("a document without a file"));
+            session_append_recovery_name(&message, recovery);
             string_builder_append(&message, string_literal(" cannot be read as text and was set aside in "));
             status_line_append_path(&message, session->unused_directory);
             status_line_end_message(app, &message);
@@ -537,7 +544,7 @@ static void session_discard_recovery(App *app, const SessionRecovery *recovery) 
     job_start(app, job_index, JOB_LANE_NONE);
     StringBuilder message = status_line_begin_message(app, MessageKind::Information);
     string_builder_append(&message, string_literal("discarded the recovery file of "));
-    string_builder_append(&message, path_file_name(recovery->path));
+    status_line_append_path(&message, path_file_name(recovery->path));
     status_line_end_message(app, &message);
 }
 

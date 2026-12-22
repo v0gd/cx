@@ -67,7 +67,7 @@ static bool editing_target(App *app, EditingTarget *target) {
 static void editing_report(App *app, MessageKind kind, String prefix, const EditingTarget *target, String suffix) {
     StringBuilder message = status_line_begin_message(app, kind);
     string_builder_append(&message, prefix);
-    if (target != nullptr) string_builder_append(&message, app_document_name(app, target->tab->document_index));
+    if (target != nullptr) status_line_append_path(&message, app_document_name(app, target->tab->document_index));
     string_builder_append(&message, suffix);
     status_line_end_message(app, &message);
 }

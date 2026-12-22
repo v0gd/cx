@@ -152,7 +152,7 @@ static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
     StringBuilder message = tab->project_index == app->active_project_index
                                 ? status_line_begin_message(app, MessageKind::Warning)
                                 : project_git_begin_message(app, tab->project_index, MessageKind::Warning);
-    string_builder_append(&message, path_file_name(app_document_path(app, tab->document_index)));
+    status_line_append_path(&message, path_file_name(app_document_path(app, tab->document_index)));
     string_builder_append(&message, string_literal(": no diff, "));
     project_git_append_problem(&message, tab->git.problem, tab->git.problem_result, repository);
     status_line_end_message(app, &message);
@@ -161,7 +161,7 @@ static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
 static void project_git_tab_report_hunk_limit(App *app, uint32_t tab_index) {
     const Tab *tab = &app->tabs[tab_index];
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, path_file_name(app_document_path(app, tab->document_index)));
+    status_line_append_path(&message, path_file_name(app_document_path(app, tab->document_index)));
     string_builder_append(&message, string_literal(": coarse diff, more than "));
     string_builder_append_uint64(&message, app->projects[tab->project_index].git.diff_hunk_limit);
     string_builder_append(&message, string_literal(" hunks: the last hunk holds every line below the others"));
