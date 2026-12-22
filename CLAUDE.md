@@ -109,6 +109,7 @@ Threads: AppKit owns the first thread of the process; the main loop runs on the 
 | load, save | to read a file into a document; to write a document to its file |
 | unsaved | of a document: its bytes differ from what was loaded or last saved (never "dirty", "modified") |
 | private copy | the copy of a large file in the cache directory that its document maps instead of the file |
+| recovery file | text in the state directory that the next start offers: the unsaved text of a document, or the content of a rewrite in place that did not finish |
 | tab | a document shown in a project's tab strip |
 | session | the projects, tabs and view states that the next start restores |
 | store | append-only memory that holds document bytes (`original`, `added`) |

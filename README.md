@@ -29,7 +29,8 @@ build/cx.app/Contents/MacOS/cx <directory or file>...
 ```
 
 A directory opens as a project, a file as a tab; `file:12` or `file:12:5` opens the file at that
-line and column. Started without arguments, cx restores the projects and tabs of the last run. `build/cx.app` is an ordinary application bundle.
+line and column. Started without arguments, cx restores the projects and tabs of the last run.
+`build/cx.app` is an ordinary application bundle.
 
 Tests (every test runs twice: plain, and under Guard Malloc with each arena allocation as its own
 block):
@@ -37,6 +38,16 @@ block):
 ```sh
 cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=undefined
 cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failure
+```
+
+Three tests of the platform need a real window: frames paced by the display, keys as a keyboard
+delivers them, and the window's own events. They take the keyboard for about fifteen seconds
+together, so they run only on request, each from a terminal in the foreground:
+
+```sh
+CX_TEST_WINDOW=1 build/test_platform_events
+CX_TEST_WINDOW=1 build/test_platform_window_pacing
+CX_TEST_WINDOW=1 build/test_platform_window_keys
 ```
 
 `CLAUDE.md` describes the source layout, the rules the code follows and its vocabulary.
@@ -92,6 +103,9 @@ Command+Down move the selected row, Return takes it, and Escape or the key of th
 closes it. In the side panel, the arrows move the selected row and expand or collapse a directory,
 Return opens a file, and Escape gives the focus back to the editor. A question is answered with
 Return (the default button), Escape (the last button) or the first letter of a label.
+
+Return between a pair of brackets opens a block with the caret one level deeper, and a closing
+bracket typed behind nothing but indentation removes one level. Plain text gets neither.
 
 Without soft line wrap, a horizontal scrollbar appears below the text while a line in view is
 wider than the viewport or the view is scrolled sideways; its thumb can be dragged. Tabs or
@@ -149,6 +163,14 @@ checkout or a fetch made elsewhere shows up by itself.
   per project across runs.
 - Repositories it cannot read (the reftable format, for example) are refused with a message in the
   status line instead of a wrong diff. Renames are shown as a removed and an added file.
+- Lines are counted and compared as git does it, with one exception: without their line
+  terminators. A document that differs from its base only in `\r\n` against `\n` shows no hunk.
+- A last line that differs from its base line only because one of them has no newline at its end
+  is modified, and shows the words `no newline` behind it.
+- Ghost rows above the first line stand above the top of the view when a file opens: scroll up to
+  see them.
+- There is no diff for a base version above 256 MB or 16,777,216 lines, and a comparison of more
+  than 1,048,576 hunks is shown coarser. The status line says which.
 
 ## Your files
 
@@ -158,20 +180,27 @@ checkout or a fetch made elsewhere shows up by itself.
   not finish.
 - A file that changes on disk is loaded again when its document has no unsaved changes. A document
   with unsaved changes is kept, and saving it then asks: overwrite, reload or cancel.
-- Closing a tab or quitting with unsaved documents asks first.
+- Closing a tab or quitting with unsaved documents asks first. A replace all that is still
+  running in such a document is waited for, and the status line says so.
 - While a document is unsaved, a recovery file in `~/Library/Application Support/cx` holds its
   text, written one second after the last edit and at the latest four seconds after the first, so
   a kill, a crash or a power loss costs at most a few seconds of typing. The next start asks about
   each recovery file it finds (restore, discard or later) and never writes to a file on its own;
   restored text is an unsaved edit that undo takes back. A document above 64 MB gets no recovery
   file, and the status line says so once, a second after the keys stop.
+- A save that is killed can leave its temporary file `.cx-save-…` beside the target. The next
+  start removes it, or offers its text as a recovery file when it was complete.
 - A large file is edited through a private copy in `~/Library/Caches/cx`, so another program that
   rewrites the file cannot change the text under the editor.
 - Session state is in `~/Library/Application Support/cx`.
 
 ## Limits
 
-- No right-to-left reordering and no ligatures.
-- Up to 16 projects and 256 open documents.
-- A paste or copy of more than 8 MB is refused with a message.
+- No right-to-left reordering and no ligatures; an Indic conjunct takes one cell.
+- Up to 16 projects and 256 open documents, and at most 256 paths on the command line.
+- A cut, copy or paste of more than 8 MB is refused with a message.
+- Soft line wrap follows the viewport down to six cells; in a narrower one rows are cut.
+- A second hard link to a file that is open opens as a second document.
+- When the system refuses to watch a directory, its changes are found by listing it again every
+  few seconds, and the status line says so.
 - The press-and-hold accent menu of macOS is off (a held key repeats).
