@@ -65,7 +65,8 @@ static void test_memory_is_returned() {
     String directory = repository_with_two_bases(file_count, line_count);
     // Less than one project with its tab holds: growth below it is no round that was kept. Under
     // Guard Malloc every allocation has pages of its own that the footprint does not tell apart.
-    uint64_t round_size_limit = memory_is_guarded() ? UINT64_MAX / 2 : 3ull * 1024 * 1024;
+    bool is_judged = !memory_is_guarded() && test_is_footprint_judged();
+    uint64_t round_size_limit = is_judged ? 3ull * 1024 * 1024 : UINT64_MAX / 2;
 
     app_begin(900, 500, 1.0f, nullptr, 0);
     uint64_t closed_size = 0;

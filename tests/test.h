@@ -21,6 +21,16 @@ int32_t test_finish(const char *suite_name);
         if (!(condition)) test_report_failure(#condition, __FILE__, __LINE__);                                              \
     } while (false)
 
+// Whether the footprint of the process tells how much memory the code under test holds. It does
+// not in a build with AddressSanitizer or ThreadSanitizer, whose allocator keeps freed blocks back.
+inline bool test_is_footprint_judged() {
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+    return false;
+#else
+    return true;
+#endif
+}
+
 // A new empty directory below $TMPDIR for the files a test creates: a test directory. The path is
 // allocated in `arena`. Sets GIT_CEILING_DIRECTORIES for this process and the commands it runs, so
 // that a git program started inside a test directory never finds a repository outside of them, and
