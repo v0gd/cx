@@ -469,7 +469,8 @@ static void test_document_of_two_projects() {
         CHECK(run("wait\nkey Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait"));
         CHECK(app_active_tab(&app) == tab_index && active_document() == document_index);
         run_frame_with_event(PlatformEventKind::KeyPress, Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND, {});
-        CHECK(strip()->replace_state == FindStripReplaceState::Searching);
+        // The job may have ended before this frame took the finished jobs.
+        CHECK(strip()->replace_state != FindStripReplaceState::Idle);
         bool was_under_way = false;
         for (uint32_t frame = 0; frame < 2000 && strip()->replace_state != FindStripReplaceState::Idle; frame += 1) {
             if (frame == request_frame) {
@@ -512,7 +513,7 @@ static void test_untitled_document() {
         type_text(text);
         CHECK(run("wait\nkey Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait") && document_is(text));
         run_frame_with_event(PlatformEventKind::KeyPress, Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND, {});
-        CHECK(strip()->replace_state == FindStripReplaceState::Searching);
+        CHECK(strip()->replace_state != FindStripReplaceState::Idle);
         run_frame_with_event(PlatformEventKind::QuitRequest, Key::None, 0, {});
         CHECK(!app.should_quit && !app.question.is_open && app.closing.is_waiting_for_replace_all);
         CHECK(message_tells("cx quits"));
