@@ -881,11 +881,19 @@ static bool index_entry_has_base_content(const GitIndexEntry *entry, const GitTr
     return git_mode_kind(entry->mode) == git_mode_kind(base_file->mode) && git_object_id_equals(entry->id, base_file->id);
 }
 
+// Rule 11: what the file or symbolic link on disk is to git.
+static DiskKind walk_tracked_disk_kind(const Walk *walk, const GitIndexEntry *entry, DiskKind disk_kind) {
+    bool is_link_as_file = walk->repository->has_links_as_files && disk_kind == DiskKind::File && entry != nullptr &&
+                           git_mode_kind(entry->mode) == GIT_MODE_SYMBOLIC_LINK;
+    return is_link_as_file ? DiskKind::SymbolicLink : disk_kind;
+}
+
 // Rule 2.
 static bool walk_index_entry_holds_file(const Walk *walk, const GitIndexEntry *entry, const DiskStatus *status) {
     uint32_t entry_kind = git_mode_kind(entry->mode);
-    bool is_same_kind = (status->kind == DiskKind::File && entry_kind == git_mode_kind(GIT_MODE_FILE)) ||
-                        (status->kind == DiskKind::SymbolicLink && entry_kind == GIT_MODE_SYMBOLIC_LINK);
+    DiskKind disk_kind = walk_tracked_disk_kind(walk, entry, status->kind);
+    bool is_same_kind = (disk_kind == DiskKind::File && entry_kind == git_mode_kind(GIT_MODE_FILE)) ||
+                        (disk_kind == DiskKind::SymbolicLink && entry_kind == GIT_MODE_SYMBOLIC_LINK);
     if (!is_same_kind || entry->is_intent_to_add) return false;
     if ((uint32_t)status->size != entry->size) return false;
     // git marks an entry whose file changed within the time stamp of the index by storing size 0.
@@ -963,8 +971,9 @@ static void walk_examine_file(Walk *walk, const WalkFrame *frame, TrackedChild *
         return;
     }
     uint32_t base_kind = git_mode_kind(base_file->mode);
-    bool is_same_kind = (status->kind == DiskKind::File && base_kind == git_mode_kind(GIT_MODE_FILE)) ||
-                        (status->kind == DiskKind::SymbolicLink && base_kind == GIT_MODE_SYMBOLIC_LINK);
+    DiskKind disk_kind = walk_tracked_disk_kind(walk, entry, status->kind);
+    bool is_same_kind = (disk_kind == DiskKind::File && base_kind == git_mode_kind(GIT_MODE_FILE)) ||
+                        (disk_kind == DiskKind::SymbolicLink && base_kind == GIT_MODE_SYMBOLIC_LINK);
     if (!is_same_kind) return tracked_child_list(child, GitChangeKind::Modified);
     if (entry != nullptr && walk_index_entry_holds_file(walk, entry, status)) {
         if (!git_object_id_equals(entry->id, base_file->id)) tracked_child_list(child, GitChangeKind::Modified);

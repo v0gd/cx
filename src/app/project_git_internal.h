@@ -12,6 +12,10 @@ StringBuilder project_git_begin_message(App *app, uint32_t project_index, Messag
 // warn about: the item of the status line says it in dim text, and no message does.
 bool project_git_problem_is_warning(ProjectGitProblem problem);
 
+// True for a problem that the files of the repository decide and not the commits HEAD and the
+// base ref name: an object that is missing or cannot be read may be there and whole later.
+bool project_git_problem_may_mend(ProjectGitProblem problem);
+
 uint32_t project_git_lane(uint32_t repository_index, ProjectGitCalls calls);
 // Count a job that was given the entry, and stop counting it when it is taken; the entry is closed
 // with the last job of a project that has let go of it.

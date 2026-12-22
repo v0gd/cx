@@ -347,12 +347,13 @@ enum struct OracleHunks : uint8_t {
 
 static uint32_t oracle_equally_minimal_count;
 
-// Compares the hunks of a tab whose document is saved with `git diff -U0 <revision> -- <path>`.
-// `base_text` and `document_text` are the two texts as the tab holds them. Where exactly one of
-// them ends without a line terminator, the last lines of both are left out of the comparison: git
-// calls them modified, and the tab an added or removed empty last line.
-static inline OracleHunks oracle_compare_hunks(uint32_t tab_index, String directory, String revision, const char *path,
-                                               String base_text, String document_text) {
+// Compares the hunks of a tab with the hunk headers ("@@ -a,b +c,d @@", one per line) that
+// `command` prints in `directory`. `base_text` and `document_text` are the two texts as the tab
+// holds them; `path` names the file in what is printed. Where exactly one of the texts ends without
+// a line terminator, the last lines of both are left out of the comparison: git calls them
+// modified, and the tab an added or removed empty last line.
+static inline OracleHunks oracle_compare_hunks_with(uint32_t tab_index, String directory, const char *command,
+                                                    const char *path, String base_text, String document_text) {
     const DocumentDiff *diff = &app.tabs[tab_index].diff;
     uint64_t used_size = git_arena.used_size;
     uint64_t line_counts[2] = {oracle_line_count(base_text), oracle_line_count(document_text)};
@@ -365,10 +366,6 @@ static inline OracleHunks oracle_compare_hunks(uint32_t tab_index, String direct
         memset(expected[side], 0, line_counts[side] + 1);
         memset(shown[side], 0, line_counts[side] + 1);
     }
-    char command[2048];
-    snprintf(command, sizeof(command),
-             "git diff --no-color --no-ext-diff --no-textconv --text -U0 %.*s -- '%s' | grep -a -o '^@@ [^@]*@@' || true",
-             (int)revision.size, (const char *)revision.data, path);
     String output = git_bytes(directory, command, 64ull << 20);
     for (uint64_t offset = 0; offset < output.size;) {
         uint64_t end_offset = string_find_byte(output, '\n', offset);
@@ -424,6 +421,17 @@ static inline OracleHunks oracle_compare_hunks(uint32_t tab_index, String direct
     }
     arena_rewind(&git_arena, used_size);
     return result;
+}
+
+// As oracle_compare_hunks_with, for a tab whose document is saved, with
+// `git diff -U0 <revision> -- <path>`.
+static inline OracleHunks oracle_compare_hunks(uint32_t tab_index, String directory, String revision, const char *path,
+                                               String base_text, String document_text) {
+    char command[2048];
+    snprintf(command, sizeof(command),
+             "git diff --no-color --no-ext-diff --no-textconv --text -U0 %.*s -- '%s' | grep -a -o '^@@ [^@]*@@' || true",
+             (int)revision.size, (const char *)revision.data, path);
+    return oracle_compare_hunks_with(tab_index, directory, command, path, base_text, document_text);
 }
 
 // What the file `path` (relative to `directory`, the top of the work tree) is at `revision`:

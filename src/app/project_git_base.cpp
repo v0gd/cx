@@ -115,6 +115,8 @@ void project_git_handle_base_resolve(App *app, uint32_t job_index) {
         git->resolve_job_index = INVALID_INDEX;
         // Unresolved by now: the choice changed while the job ran, and the next one starts in the update.
         bool is_wanted = git->base_state == ProjectGitBaseState::Resolving;
+        ProjectGitProblem said_problem = git->problem;
+        GitResult said_result = git->problem_result;
         if (is_wanted && result->result == GitResult::Cancelled) git->base_state = ProjectGitBaseState::Unresolved;
         if (is_wanted && result->result != GitResult::Cancelled) {
             git->head_commit_id = result->head_commit_id;
@@ -139,11 +141,13 @@ void project_git_handle_base_resolve(App *app, uint32_t job_index) {
             git->problem_result = result->result;
             git->has_base_commit = false;
             project_git_set_base(app, project_index, INVALID_INDEX);
-            StringBuilder message = project_git_begin_message(app, project_index, MessageKind::Warning);
-            string_builder_append(&message, string_literal("no diff, "));
-            project_git_append_problem(&message, git->problem, git->problem_result,
-                                       &repository->values[(uint32_t)ProjectGitCalls::Short]);
-            status_line_end_message(app, &message);
+            if (git->problem != said_problem || git->problem_result != said_result) {
+                StringBuilder message = project_git_begin_message(app, project_index, MessageKind::Warning);
+                string_builder_append(&message, string_literal("no diff, "));
+                project_git_append_problem(&message, git->problem, git->problem_result,
+                                           &repository->values[(uint32_t)ProjectGitCalls::Short]);
+                status_line_end_message(app, &message);
+            }
         }
     }
     if (!is_base_taken) project_git_base_release(app, parameters->base_index);
@@ -175,6 +179,8 @@ bool project_git_set_base_choice(App *app, uint32_t project_index, const Project
         git->base_choice.ref_name_size = choice->ref_name_size;
     }
     git->base_state = ProjectGitBaseState::Unresolved;
+    git->problem = ProjectGitProblem::None;
+    git->problem_result = GitResult::Ok;
     if (git->resolve_job_index != INVALID_INDEX) job_request_cancel(app, git->resolve_job_index);
     app_request_frame(app);
     return true;

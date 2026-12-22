@@ -49,7 +49,7 @@ static void project_git_add_base_item(App *app, const ProjectGit *git) {
         project_git_append_name(&text, {choice->ref_name, choice->ref_name_size});
         if (choice->kind == ProjectGitBaseKind::MergeBase) string_builder_append(&text, string_literal(" (merge base)"));
     }
-    ThemeColor color = git->base_state == ProjectGitBaseState::Failed ? ThemeColor::WarningText : ThemeColor::TextDim;
+    ThemeColor color = git->problem != ProjectGitProblem::None ? ThemeColor::WarningText : ThemeColor::TextDim;
     status_line_add_button_item(app, string_builder_string(&text), color, Command::ChooseBase);
 }
 
@@ -175,7 +175,7 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
     const DocumentDiff *diff = &tab->diff;
     if (entry->path_size == 0 || !entry->is_loaded) return;
     String waiting = string_literal("comparing");
-    if (git->base_state == ProjectGitBaseState::Failed) {
+    if (git->problem != ProjectGitProblem::None) {
         status_line_add_item(app, project_git_problem_item(git->problem), ThemeColor::WarningText);
         return;
     }
@@ -196,7 +196,9 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
     }
     tab_git->has_line_counts = false;
     tab_git->is_counting = false;
-    bool is_looked_up = tab_git->base_generation == git->base_generation && tab_git->load_job_index == INVALID_INDEX;
+    // A problem that may mend stays in its item while the file is looked up again.
+    bool is_looked_up = (tab_git->base_generation == git->base_generation && tab_git->load_job_index == INVALID_INDEX) ||
+                        project_git_problem_may_mend(tab_git->problem);
     if (git->base_index == INVALID_INDEX || !is_looked_up) {
         status_line_add_item(app, waiting, ThemeColor::TextDim);
     } else if (tab_git->problem != ProjectGitProblem::None) {

@@ -3,25 +3,28 @@
 
 void project_git_request_check(App *app, uint32_t project_index) {
     app->projects[project_index].git.is_check_wanted = true;
+    app->projects[project_index].git.is_retry_wanted = true;
     app_request_frame(app);
 }
 
-static void project_git_request_check_of_all(App *app) {
+static void project_git_request_check_of_all(App *app, bool should_retry) {
     for (uint32_t position = 0; position < app->project_count; position += 1) {
-        app->projects[app->project_order[position]].git.is_check_wanted = true;
+        ProjectGit *git = &app->projects[app->project_order[position]].git;
+        git->is_check_wanted = true;
+        if (should_retry) git->is_retry_wanted = true;
     }
 }
 
 void project_git_check_update(App *app) {
     ProjectGitTables *tables = &app->git_tables;
     bool is_focused = app->window.is_focused;
-    if (is_focused && !tables->was_window_focused) project_git_request_check_of_all(app);
+    if (is_focused && !tables->was_window_focused) project_git_request_check_of_all(app, true);
     tables->was_window_focused = is_focused;
     // A window without the focus needs no timer: getting the focus asks for the check.
     if (app->is_headless || !is_focused || app->project_count == 0) return;
     uint64_t now = app_time_nanoseconds(app);
     if (now >= tables->next_check_nanoseconds) {
-        project_git_request_check_of_all(app);
+        project_git_request_check_of_all(app, false);
         tables->next_check_nanoseconds = now + PROJECT_GIT_CHECK_INTERVAL_NANOSECONDS;
     }
     app_request_frame_at(app, tables->next_check_nanoseconds);
@@ -116,6 +119,17 @@ void project_git_check_destroy(App *app, uint32_t project_index) {
     project_git_remove_watches(app, project_index);
 }
 
+// The tabs whose file at the base could not be read look it up again.
+static void project_git_retry_tabs(App *app, uint32_t project_index) {
+    Project *project = &app->projects[project_index];
+    for (uint32_t position = 0; position < project->tab_count; position += 1) {
+        ProjectGitTab *tab_git = &app->tabs[project->tab_indices[position]].git;
+        if (!project_git_problem_may_mend(tab_git->problem)) continue;
+        tab_git->base_generation = UINT64_MAX;
+        project->git.has_waiting_tabs = true;
+    }
+}
+
 void project_git_handle_base_check(App *app, uint32_t job_index) {
     const Job *job = &app->jobs.items[job_index];
     const ProjectGitJobParameters *parameters = &job->project_git_parameters;
@@ -141,9 +155,12 @@ void project_git_handle_base_check(App *app, uint32_t job_index) {
                 // The resolve job that runs may have read HEAD before this job did: its result is
                 // compared with the repository once more.
                 git->is_check_wanted = true;
-            } else if (is_changed) {
+            } else if (is_changed || (git->base_state == ProjectGitBaseState::Failed && git->is_retry_wanted &&
+                                      project_git_problem_may_mend(git->problem))) {
                 git->base_state = ProjectGitBaseState::Unresolved;
             }
+            if (git->is_retry_wanted) project_git_retry_tabs(app, project_index);
+            git->is_retry_wanted = false;
             project_git_changed_handle_fingerprint(app, project_index, result->index_fingerprint);
         }
     }
@@ -166,6 +183,7 @@ void project_git_handle_directory_change(App *app, const PlatformEvent *event) {
             if (git->has_watches && git->watch_ids[index] == event->watch_id) is_own_watch = true;
         }
         if (is_own_watch) git->is_check_wanted = true;
+        if (is_own_watch) git->is_retry_wanted = true;
         if (project->watch_id == INVALID_INDEX || project->watch_id != event->watch_id) continue;
         if (git->repository_state != ProjectGitRepositoryState::Open) {
             // A repository can be made in the project's directory or above it; the directories
@@ -183,6 +201,7 @@ void project_git_handle_directory_change(App *app, const PlatformEvent *event) {
             project_git_change_concerns(changed_path, event->is_subtree_changed, repository->git_directory_path) ||
             project_git_change_concerns(changed_path, event->is_subtree_changed, repository->common_directory_path)) {
             git->is_check_wanted = true;
+            git->is_retry_wanted = true;
         }
         // What git itself writes below its directories is no change of the work tree.
         bool is_git_change =

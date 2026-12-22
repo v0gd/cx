@@ -1,3 +1,4 @@
+#include "git/git_ignore.h"
 #include "test_app_git_oracle.h"
 
 // Ignore rules through the application: the untracked files of the Changes tree are those of
@@ -191,12 +192,44 @@ static void test_unusual_ignore_files() {
     app_end();
 }
 
+// A .gitignore beyond GIT_IGNORE_FILE_SIZE_LIMIT is not applied (GitIgnore.is_truncated): the
+// status line says so once, and what its rules would ignore is shown, in the files of the project
+// and among the changed files. More is shown than git shows, and nothing less.
+static void test_rules_beyond_the_limit() {
+    String directory = repository_create("cut-rules", "");
+    write_file(directory, "kept.txt", "kept\n");
+    commit_all(directory, "first");
+    git(directory,
+        "awk 'BEGIN { for (i = 0; i < 300000; i += 1) printf \"never-there-%%07d.txt\\n\", i; "
+        "print \"*.cut\" }' > .gitignore && echo cut > a.cut && echo other > b.txt && "
+        "test $(wc -c < .gitignore) -gt %llu",
+        (unsigned long long)GIT_IGNORE_FILE_SIZE_LIMIT);
+    CHECK(string_equals(git(directory, "git check-ignore a.cut"), string_literal("a.cut")));
+    app_begin(900, 500, 2.0f, &directory, 1);
+    uint32_t project_index = project_of(directory);
+    String message = status_line_message(&app);
+    CHECK(
+        string_starts_with(message, string_literal("the ignore rules of ")) &&
+        string_ends_with(message, string_literal(" are too many or too long: some ignored files are shown as not ignored")));
+    oracle_settle(project_index);
+    oracle_expect_changes(directory, oracle_revision(directory, ORACLE_HEAD), ".");
+    expect_change(string_literal("a.cut"), GitChangeKind::Untracked);
+    CHECK(changed_files_are_expected(project_index));
+    const ProjectFileIndex *index = project_files_index(&app, project_index);
+    uint32_t entry_index = project_file_index_find(index, string_literal("a.cut"));
+    CHECK(index->is_ignore_truncated && entry_index != INVALID_INDEX && !index->entries[entry_index].is_ignored);
+    save_frame("ignore-rules-cut");
+    app_end();
+}
+
 int main() {
     project_git_tests_begin();
     test_rules_of_every_level();
     end_test("rules of every level");
     test_unusual_ignore_files();
     end_test("unusual ignore files");
+    test_rules_beyond_the_limit();
+    end_test("rules beyond the limit");
     project_git_tests_end();
     return test_finish("app_git_oracle_ignore");
 }

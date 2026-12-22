@@ -1161,7 +1161,9 @@ static String changes_state_text(const App *app, uint32_t project_index, const S
     case ProjectGitRepositoryState::Unreadable: return string_literal("the repository cannot be read");
     case ProjectGitRepositoryState::Open: break;
     }
-    if (git->base_state == ProjectGitBaseState::Failed) return string_literal("no base to compare with");
+    // The problem is kept while a base that could not be read is read again.
+    if (git->base_state == ProjectGitBaseState::Failed || git->problem != ProjectGitProblem::None)
+        return string_literal("no base to compare with");
     return string_literal("listing changed files");
 }
 

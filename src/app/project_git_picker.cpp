@@ -101,7 +101,7 @@ static void project_git_picker_start_listing(App *app) {
     picker->is_listing = true;
     picker->list_job_index = job_index;
     picker->is_list_wanted = false;
-    job_start(app, job_index, project_git_lane(git->repository_index, ProjectGitCalls::Long));
+    job_start(app, job_index, project_git_lane(git->repository_index, ProjectGitCalls::Short));
 }
 
 void project_git_picker_update(App *app) {

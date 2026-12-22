@@ -13,8 +13,8 @@
 // A GitRepository is used by one thread at a time; the exception is a function that takes it as
 // const, which reads only its path members and flags. git_repository_open may be called any number
 // of times for one repository and the values share nothing. The application keeps two per project,
-// one for the long calls (git_changed_files_list, git_tree_list_files, git_merge_base, git_refs_list)
-// and one for the short ones, and queues its jobs per value.
+// one for the long calls (git_changed_files_list, git_tree_list_files, git_merge_base) and one for
+// the short ones, git_refs_list among them, and queues its jobs per value.
 //
 // Every function that is given a GitRepository or a path to look at reads files, so it is called
 // from a job, however short it is: git_head_read, git_ref_read and git_index_fingerprint make a
@@ -144,6 +144,9 @@ struct GitRepository {
     bool is_partial_clone;           // a remote is marked promisor or extensions.partialClone is set: objects may be absent on purpose
     bool is_shallow;                 // common_directory_path/shallow exists
     bool is_sparse_checkout;         // core.sparseCheckout
+    // core.symlinks is false, as git sets it on a volume without symbolic links: a symbolic link
+    // of the git index is checked out as a file that holds the path the link leads to.
+    bool has_links_as_files;
     // After UnsupportedFormat: which feature, in words fit for the status line ("reftable refs").
     String unsupported_reason;
 

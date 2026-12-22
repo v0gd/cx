@@ -302,7 +302,7 @@ static void project_git_execute_changed_files_list(Job *job) {
 static void project_git_execute_refs_list(Job *job) {
     const ProjectGitJobParameters *parameters = &job->project_git_parameters;
     ProjectGitJobResult *result = &job->project_git_result;
-    GitRepository *repository = &parameters->repository->values[(uint32_t)ProjectGitCalls::Long];
+    GitRepository *repository = &parameters->repository->values[(uint32_t)ProjectGitCalls::Short];
     arena_rewind(parameters->refs_arena, 0);
     result->result = git_refs_list(repository, parameters->refs_arena, &result->refs, &result->ref_count, &job->control);
 }

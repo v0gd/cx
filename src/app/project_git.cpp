@@ -29,6 +29,10 @@ bool project_git_problem_is_warning(ProjectGitProblem problem) {
            problem != ProjectGitProblem::OtherRepository;
 }
 
+bool project_git_problem_may_mend(ProjectGitProblem problem) {
+    return problem == ProjectGitProblem::ObjectMissing || problem == ProjectGitProblem::Unreadable;
+}
+
 void project_git_append_problem(StringBuilder *message, ProjectGitProblem problem, GitResult result,
                                 const GitRepository *repository) {
     switch (problem) {

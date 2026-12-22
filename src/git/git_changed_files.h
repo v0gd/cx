@@ -71,6 +71,11 @@
 //     from disk, as git matches them.
 // 10. Symbolic links are never followed; sockets, pipes and devices are not listed, except as the
 //     Modified state of a path the base holds.
+// 11. With core.symlinks false (GitRepository.has_links_as_files) a file at the path of an index
+//     entry that is a symbolic link stands for that link, as git takes it: its content is compared
+//     as the path the link holds.
+// 12. A file that was moved or copied is not paired with the path it came from: the old path is
+//     Removed and the new one Added or Untracked, as git lists them with --no-renames.
 //
 // Added and Removed describe the disk: a path of the index that the base does not hold is Added
 // only when a file or symbolic link is on disk (a submodule entry: when anything is), and a path of

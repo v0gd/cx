@@ -320,6 +320,7 @@ struct GitConfigValues {
     bool is_precomposing_unicode;
     bool is_partial_clone;
     bool is_sparse_checkout;
+    bool has_links_as_files;
     bool has_excludes_file;
     GitPathBuffer excludes_file;               // as the configuration spells it
     GitConfigText unsupported_object_format;
@@ -384,6 +385,12 @@ static GitResult git_config_values_apply(GitConfigValues *values, const GitConfi
     }
     if (git_config_entry_is(entry, string_literal("core"), string_literal("precomposeunicode"))) {
         return git_config_parse_bool(entry, &values->is_precomposing_unicode) ? GitResult::Ok : GitResult::Corrupt;
+    }
+    if (git_config_entry_is(entry, string_literal("core"), string_literal("symlinks"))) {
+        bool has_symbolic_links = true;
+        if (!git_config_parse_bool(entry, &has_symbolic_links)) return GitResult::Corrupt;
+        values->has_links_as_files = !has_symbolic_links;
+        return GitResult::Ok;
     }
     if (git_config_entry_is(entry, string_literal("core"), string_literal("sparsecheckout"))) {
         return git_config_parse_bool(entry, &values->is_sparse_checkout) ? GitResult::Ok : GitResult::Corrupt;
@@ -537,6 +544,7 @@ static GitResult git_repository_read_configuration(GitRepository *repository) {
         repository->is_precomposing_unicode = values->is_precomposing_unicode;
         repository->is_partial_clone = values->is_partial_clone;
         repository->is_sparse_checkout = values->is_sparse_checkout;
+        repository->has_links_as_files = values->has_links_as_files;
         GitPathBuffer excludes_path = default_excludes_path;
         if (values->has_excludes_file) {
             git_config_path_expand(git_path_buffer_string(&values->excludes_file), repository->work_tree_path, &excludes_path);

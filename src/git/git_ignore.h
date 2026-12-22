@@ -88,6 +88,9 @@ void git_ignore_destroy(GitIgnore *ignore);
 // Entering costs one open() (two when the path of the .gitignore has PATH_MAX bytes or more) and,
 // when there is a .gitignore, one pass over its bytes. As in git, a .gitignore that is a symbolic
 // link is not read, and neither is one whose path below the work tree has PATH_MAX bytes or more.
+// Unlike git, which reads a .gitignore that is absent from the work tree from its index when the
+// entry is skipped there (a sparse checkout), only the work tree is read: what the rules of such a
+// file ignore is not ignored.
 // Leaving restores `patterns` and `arena` to what they were before the matching enter, in constant
 // time plus the size of the name.
 //

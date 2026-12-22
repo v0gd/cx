@@ -38,9 +38,10 @@ struct Job;
 //
 // Jobs. A GitRepository is used by one thread at a time, so every job that reads one runs in the
 // lane of that value: an entry of the repository table has two values and two lanes, one for long
-// calls (resolving the base with its files) and one for short ones (reading HEAD and the base ref
-// again, reading one blob), so that a tab never waits for a listing. Compute jobs read no
-// repository and run in no lane.
+// calls (resolving the base with its files, listing the changed files) and one for short ones
+// (reading HEAD and the base ref again, reading one blob, listing the refs), so that neither a tab
+// nor the base picker waits for a listing of files. Compute jobs read no repository and run in no
+// lane.
 //
 // What is lent to jobs is counted: a repository entry, a base and a diff base each count the jobs
 // that were given them and are closed or destroyed only when their owner has let go of them and
@@ -413,7 +414,9 @@ enum struct ProjectGitBaseState : uint8_t {
     Unresolved,   // a resolve job is to be started: at first, after another choice, after a commit changed
     Resolving,
     Resolved,
-    Failed,       // `problem` says why; resolved again when HEAD or the base ref change
+    // `problem` says why. Resolved again when HEAD or the base ref change; a base that could not
+    // be read (ObjectMissing, Unreadable) also with the next check that is_retry_wanted.
+    Failed,
 };
 
 struct ProjectGit {
@@ -436,7 +439,9 @@ struct ProjectGit {
 
     ProjectGitBaseChoice base_choice;
     ProjectGitBaseState base_state;
-    ProjectGitProblem problem;    // None unless base_state is Failed
+    // Why the last resolve job failed, None when it did not. Kept while the base is resolved again:
+    // the items of the status line show it until then, and a problem is said once.
+    ProjectGitProblem problem;
     GitResult problem_result;
     uint32_t resolve_job_index;   // INVALID_INDEX when none runs
     // The base in use, in ProjectGitTables.bases; INVALID_INDEX while there is none. It stays in use
@@ -464,6 +469,10 @@ struct ProjectGit {
     // project_git_request_check. The check job starts when no resolve job is wanted or running.
     // When HEAD cannot be read any more, the project lets go of its repository and opens it again.
     bool is_check_wanted;
+    // The next check also reads again what could not be read (ObjectMissing, Unreadable): the base
+    // of the project and the files at the base of its tabs. Set with is_check_wanted by everything
+    // but the timer, so that a repository that stays damaged costs nothing while nothing changes.
+    bool is_retry_wanted;
     uint32_t check_job_index;     // INVALID_INDEX when none runs
     // The watches of the part on the git directory and the common directory, where the watch of
     // the project (Project.watch_id) does not cover them; INVALID_INDEX for none.
@@ -689,8 +698,11 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
 // The base picker.
 //
 // Opens the popup for the project and gives it the keyboard focus (Focus::BasePicker); a job on
-// the long lane of the repository lists the refs. False with a message when the project has no
-// open repository; of a repository that cannot be read the message says why. While the popup is open:
+// the short lane of the repository lists the refs, so the list does not wait for a run of the
+// changed files, and a tab that asks for its base meanwhile waits for the list (git_refs_list
+// states what that costs; the job is cancelled when the popup closes). False with a message when
+// the project has no open repository; of a repository that cannot be read the message says why.
+// While the popup is open:
 //   - text goes into its field and filters the rows; Command+V pastes, Command+C and Command+X
 //     copy and cut the selected text, the other editing keys are those of ui_text_field_handle_key;
 //   - Up, Down, PageUp, PageDown, Home and End (without Command, Option or Shift) move the selected

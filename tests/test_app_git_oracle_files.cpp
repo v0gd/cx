@@ -227,6 +227,24 @@ static void test_kinds_and_modes() {
     app_end();
 }
 
+// core.symlinks is false, as git sets it on a volume without symbolic links: a link is checked
+// out as a file that holds the path it leads to, and git compares that file with the link.
+static void test_symbolic_links_as_files() {
+    String directory = repository_with_file("links-as-files", "");
+    git(directory, "echo target > target.txt && ln -s target.txt link && ln -s target.txt changed-link && "
+                   "ln -s target.txt removed-link && mkdir sub && ln -s ../target.txt sub/link");
+    commit_all(directory, "links");
+    git(directory, "git config core.symlinks false && rm link changed-link removed-link sub/link && "
+                   "git checkout -q -- link changed-link sub/link && test -f link && ! test -L link && "
+                   "printf other.txt > changed-link && printf target.txt > untracked-link");
+    app_begin(900, 500, 2.0f, &directory, 1);
+    CHECK(changes_are_expected(directory));
+    // A link made by hand in such a work tree is a file to git, which never reads where it leads.
+    git(directory, "rm link && ln -s changed-link link");
+    CHECK(changes_are_expected(directory));
+    app_end();
+}
+
 // Names that this volume takes for the same file: another case, another Unicode normalization.
 static void test_names_the_volume_folds() {
     String directory =
@@ -293,6 +311,8 @@ int main() {
     end_test("filters");
     test_kinds_and_modes();
     end_test("kinds and modes");
+    test_symbolic_links_as_files();
+    end_test("symbolic links as files");
     test_names_the_volume_folds();
     end_test("names the volume folds");
     test_large_base();
