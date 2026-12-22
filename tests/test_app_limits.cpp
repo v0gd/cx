@@ -318,6 +318,61 @@ static void test_piece_limit() {
     app_end();
 }
 
+// A command line that names as many files as it may, all of one directory: the project of the
+// directory takes a job and each load takes one, which is one more than there are. The last paths
+// wait until jobs have ended, and none is refused.
+static void test_many_paths_of_the_command_line() {
+    constexpr uint32_t FILE_COUNT = APP_ARGUMENT_PATH_LIMIT;
+    uint64_t used_size = files.arena.used_size;
+    String directory = test_path(&files, "many");
+    CHECK(mkdir(test_c_string(directory), 0755) == 0);
+    static String paths[FILE_COUNT];
+    for (uint32_t index = 0; index < FILE_COUNT; index += 1) {
+        paths[index] = numbered_path(directory, index);
+        CHECK(test_file_write(paths[index], string_literal("text\n")));
+    }
+    // A first start up to its first frame, which is not run.
+    app_forget_last_run();
+    app_require_test_user_directory();
+    PlatformOptions platform_options = {};
+    platform_options.is_headless = true;
+    platform_options.headless_width = 900;
+    platform_options.headless_height = 400;
+    platform_options.headless_scale_factor = 1.0f;
+    CHECK(platform_create(&platform_options));
+    static AppOptions options;
+    options = {};
+    options.is_headless = true;
+    options.headless_width = 900;
+    options.headless_height = 400;
+    options.headless_scale_factor = 1.0f;
+    for (uint32_t index = 0; index < FILE_COUNT; index += 1) options.paths[index] = paths[index];
+    options.path_count = FILE_COUNT;
+    app_create(&app, &options);
+    // The paths that found the reserve of jobs free are open; the path that took a job of the
+    // reserve was the last one.
+    uint32_t free_job_count = JOB_LIMIT - app.jobs.started_count;
+    printf("%u paths of the command line: %u opened before the first frame, with %u of %u jobs free\n", FILE_COUNT,
+           app.opened_argument_path_count, free_job_count, JOB_LIMIT);
+    CHECK(app.opened_argument_path_count > FILE_COUNT / 2 && app.opened_argument_path_count < FILE_COUNT);
+    CHECK(free_job_count < APP_ARGUMENT_JOB_RESERVE_COUNT && free_job_count + 8 >= APP_ARGUMENT_JOB_RESERVE_COUNT);
+    CHECK(message_is(""));
+    app_run_until_idle(&app);
+    CHECK(app.opened_argument_path_count == FILE_COUNT && message_is(""));
+    CHECK(used_document_count() == FILE_COUNT && used_tab_count() == FILE_COUNT && app.project_count == 1);
+    uint32_t loaded_count = 0;
+    for (uint32_t document_index = 0; document_index < APP_DOCUMENT_LIMIT; document_index += 1) {
+        const AppDocument *entry = &app.documents[document_index];
+        if (entry->is_used && entry->is_loaded && entry->document.size == 5) loaded_count += 1;
+    }
+    CHECK(loaded_count == FILE_COUNT && app.jobs.started_count == 0);
+    // The path named last is the one that is shown.
+    CHECK(string_equals(app_document_path(&app, active_document()), paths[FILE_COUNT - 1]));
+    check_tables(true);
+    app_end();
+    arena_rewind(&files.arena, used_size);
+}
+
 int main() {
     app_tests_begin();
     tree = test_path(&files, "tree");
@@ -326,6 +381,7 @@ int main() {
     test_table_limits();
     test_failing_jobs();
     test_piece_limit();
+    test_many_paths_of_the_command_line();
 
     test_files_end(&files);
     return test_finish("app_limits");

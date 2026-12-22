@@ -104,6 +104,15 @@ uint64_t app_time_nanoseconds(const App *app) {
     return app->is_headless ? app->headless_time_nanoseconds : time_now_nanoseconds();
 }
 
+// A job that ends wakes the main loop, so the paths that wait need no frame of their own.
+static void app_open_argument_paths(App *app) {
+    while (app->opened_argument_path_count < app->options.path_count &&
+           JOB_LIMIT - minimum(app->jobs.started_count, JOB_LIMIT) >= APP_ARGUMENT_JOB_RESERVE_COUNT) {
+        quick_open_open_path_at_place(app, app->options.paths[app->opened_argument_path_count]);
+        app->opened_argument_path_count += 1;
+    }
+}
+
 void app_create(App *app, const AppOptions *options) {
     memset((void *)app, 0, sizeof(*app));
     app->options = *options;
@@ -131,9 +140,7 @@ void app_create(App *app, const AppOptions *options) {
     find_strip_create(app);
     quick_open_create(app);
     session_create(app);
-    for (uint32_t index = 0; index < app->options.path_count; index += 1) {
-        quick_open_open_path_at_place(app, app->options.paths[index]);
-    }
+    app_open_argument_paths(app);
 }
 
 void app_destroy(App *app) {
@@ -565,6 +572,7 @@ static void app_update_caret(App *app) {
 }
 
 static void app_update(App *app, uint64_t frame_start_nanoseconds) {
+    app_open_argument_paths(app);
     app_update_settings_watch(app);
     projects_update_watches(app);
     if (app->should_read_settings) {

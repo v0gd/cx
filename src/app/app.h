@@ -24,6 +24,9 @@
 // The application: one App struct holds all state and every function takes it as App *.
 
 constexpr uint32_t APP_ARGUMENT_PATH_LIMIT = 256;
+// A path of the command line is opened while at least this many jobs are free, so that nothing it
+// starts is refused for want of a job.
+constexpr uint32_t APP_ARGUMENT_JOB_RESERVE_COUNT = 64;
 constexpr uint64_t APP_FRAME_ARENA_SIZE = 64ull << 20;
 // A frame of a window makes new glyphs while it is younger than this and leaves the rest to the
 // next frame, which follows at once (glyph_atlas_begin_frame). It is the one part of drawing that
@@ -97,6 +100,7 @@ enum struct Focus : uint8_t {
 
 struct App {
     AppOptions options;
+    uint32_t opened_argument_path_count;   // the paths of options that were opened; the rest wait for free jobs
     bool is_headless;
     bool should_quit;                 // the main loop ends after this frame
     int32_t exit_code;
@@ -233,7 +237,8 @@ struct App {
 //                  waits for the next frame, so that the press is applied first.
 //   2. jobs      jobs_take_finished: every finished job goes to the handler of its part
 //                (app/job.h), which applies the result and frees the job.
-//   3. update    is_input_held is cleared, then: the watches that the platform refused
+//   3. update    is_input_held is cleared, then: the paths of the command line that waited for
+//                jobs, the watches that the platform refused
 //                (app_update_settings_watch, projects_update_watches), the settings when their
 //                directory changed (app_read_settings), the answer to the core's question and its next question
 //                (app_documents_update_questions), the closing that waits for answers and saves
@@ -303,7 +308,9 @@ struct App {
 // hold ends.
 
 // Reads the settings and the theme, creates everything that does not depend on a path, and opens
-// options->paths. The platform exists already. `options` is copied; its strings must stay valid.
+// options->paths in their order: each while APP_ARGUMENT_JOB_RESERVE_COUNT jobs are free, and the
+// rest in the updates of the frames in which jobs have ended. The platform exists already.
+// `options` is copied; its strings must stay valid.
 void app_create(App *app, const AppOptions *options);
 // Requests cancellation of every job, waits for the worker threads and frees everything.
 void app_destroy(App *app);
