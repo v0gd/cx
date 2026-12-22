@@ -12,14 +12,21 @@ build/cx.app/Contents/MacOS/cx <directory or file>...
 cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=undefined
 cmake --build build-debug && ctest --test-dir build-debug --output-on-failure
 
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=address,undefined
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=thread
+
 xcrun clang-format -i <files>                                # the style is in .clang-format
 ```
 
 Every test runs twice: plain, and as `<name>_guarded` with each arena allocation as its own block
 under Guard Malloc, which faults on any read or write past an allocation or after a rewind
-(`base/memory.h`). AddressSanitizer needs Command Line Tools 27 or newer; with older tools its
-runtime hangs at startup on macOS 27, which is why the debug build uses UBSan only. ThreadSanitizer
-does not run either, so threads share only data that is immutable while it is shared.
+(`base/memory.h`). AddressSanitizer and ThreadSanitizer need Command Line Tools 27 or newer (with
+older tools their runtime hangs at startup on macOS 27), and Guard Malloc does not start with
+their allocators: with AddressSanitizer the guarded tests run with the blocks alone, and with
+ThreadSanitizer there are none. A test judges no footprint under either, and under
+ThreadSanitizer no limit on time that such a build cannot hold (`tests/test.h`). Threads share
+data only while it is immutable, as atomics (`base/job_control.h`), or under a mutex (the job
+queue, the event queue of the platform); a test that reads such data takes the mutex too.
 
 ## Source layout
 

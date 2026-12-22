@@ -40,6 +40,10 @@ cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCX_SANITIZE=undefi
 cmake --build build-debug && ctest --test-dir build-debug -j 8 --output-on-failure
 ```
 
+`-DCX_SANITIZE=address,undefined` and `-DCX_SANITIZE=thread` build the same tests with
+AddressSanitizer and with ThreadSanitizer, each in a build directory of its own; both need Command
+Line Tools 27 or newer. The tests that compare cx with the git program expect git 2.54 or newer.
+
 Three tests of the platform need a real window: frames paced by the display, keys as a keyboard
 delivers them, and the window's own events. They take the keyboard for about fifteen seconds
 together, so they run only on request, each from a terminal in the foreground:
@@ -148,7 +152,9 @@ token_keyword = #CF8E6D bold
 
 The keys are the colors of `ThemeColor` in `src/app/theme.h` in lower case with underscores, and
 `token_<kind>` for each kind of token. A line that cannot be used is reported and skipped, so a
-theme with mistakes is still a complete theme.
+theme with mistakes is still a complete theme. In the two built-in themes every text has a
+contrast of at least 4.5 against the background it is drawn on, except the text of a control that
+is disabled; the colors of a theme file are taken as they are.
 
 ## The diff
 
@@ -167,17 +173,18 @@ checkout or a fetch made elsewhere shows up by itself.
   terminators. A document that differs from its base only in `\r\n` against `\n` shows no hunk.
 - A last line that differs from its base line only because one of them has no newline at its end
   is modified, and shows the words `no newline` behind it.
-- Ghost rows above the first line stand above the top of the view when a file opens: scroll up to
-  see them.
+- Ghost rows above the first line are in view when a file opens: a view that is still as its tab
+  was opened goes to them when the diff arrives. A view that was moved stays where it is.
 - There is no diff for a base version above 256 MB or 16,777,216 lines, and a comparison of more
   than 1,048,576 hunks is shown coarser. The status line says which.
 
 ## Your files
 
 - A save writes a temporary file beside the target, checks what was written and then replaces the
-  target in one step; mode, owner and extended attributes are kept. A file that cannot be replaced
-  that way is rewritten in place with a recovery file that the next start offers if the rewrite did
-  not finish.
+  target in one step; mode, owner and extended attributes are kept, and the status line says when
+  the owner could not be kept or the extended attributes could not be read. A file that cannot be
+  replaced that way is rewritten in place with a recovery file that the next start offers if the
+  rewrite did not finish.
 - A file that changes on disk is loaded again when its document has no unsaved changes. A document
   with unsaved changes is kept, and saving it then asks: overwrite, reload or cancel.
 - Closing a tab or quitting with unsaved documents asks first. A replace all that is still
@@ -190,6 +197,8 @@ checkout or a fetch made elsewhere shows up by itself.
   file, and the status line says so once, a second after the keys stop.
 - A save that is killed can leave its temporary file `.cx-save-…` beside the target. The next
   start removes it, or offers its text as a recovery file when it was complete.
+- A kill between a save and the next frame leaves the recovery file of the text before that save.
+  The next start offers it, and restoring puts that text beside the file, never over it.
 - A large file is edited through a private copy in `~/Library/Caches/cx`, so another program that
   rewrites the file cannot change the text under the editor.
 - Session state is in `~/Library/Application Support/cx`.
@@ -197,35 +206,18 @@ checkout or a fetch made elsewhere shows up by itself.
 ## Limits
 
 - No right-to-left reordering and no ligatures; an Indic conjunct takes one cell.
-- Up to 16 projects and 256 open documents, and at most 256 paths on the command line.
+- Up to 16 projects and 256 open documents, and at most 256 paths on the command line. At most
+  256 jobs exist at once, for loads and everything else; paths of the command line that find none
+  free are opened as jobs end.
 - A cut, copy or paste of more than 8 MB is refused with a message.
 - Soft line wrap follows the viewport down to six cells; in a narrower one rows are cut.
 - A second hard link to a file that is open opens as a second document.
 - When the system refuses to watch a directory, its changes are found by listing it again every
   few seconds, and the status line says so.
 - The press-and-hold accent menu of macOS is off (a held key repeats).
-
-## Known issues
-
-Found by review and not fixed yet.
-
-- Extended attributes that an access control entry forbids to read (`deny readextattr`) are not
-  kept by a save, and no question or message says so.
 - The words `no newline` can be out of sight: with soft line wrap when the last row is exactly
   full, and without it behind a last line that is wider than the viewport. With ghost rows hidden,
   a line that is modified only because its base line has no newline has a marker and no reason.
-- Dim text on a control that is on, pressed or under the pointer, and on a selected list row, has
-  a contrast of 2.6 to 4.2 against its background; line numbers on the line of the caret have 4.1
-  to 4.3.
 - A strip too narrow for its scroll buttons gives no sign of the tabs it does not show.
-- At most 256 jobs exist at once, for loads and everything else: when the command line names
-  nearly as many files, the last of them are refused with `too many jobs are running; try again`
-  instead of waiting.
-- While a replace all puts in its replacements, the status line still says that it is searching;
-  the find strip shows the progress.
-- The message of a restored session counts what it came back without (`restored without: 1 file
-  that cannot be loaded`) and does not name the files.
-- A kill between a save and the next frame leaves the recovery file of the text before that save.
-  The next start offers it, and restoring puts that text beside the file, never over it.
 - When the recovery directory is removed while cx runs, a second cx that is started meanwhile
   offers the recovery files of the first.
