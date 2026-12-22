@@ -383,12 +383,79 @@ static void test_longest_pattern() {
     arena_rewind(&arena, used_size);
 }
 
+// A document larger than FIND_REPLACE_TEXT_SIZE_LIMIT with its matches spread evenly. Up to
+// FIND_REPLACE_EDIT_LIMIT of them are one edit each. More than that are joined, all of them, since
+// their gaps are of one size: the text of the edits is then the document between its first and
+// its last match, which is more than the limit, and the plan is refused. The snapshot shows one
+// megabyte of bytes again and again.
+static void test_document_larger_than_text_limit() {
+    constexpr uint64_t BLOCK_SIZE = 1ull << 20;
+    constexpr uint64_t BLOCK_MATCH_COUNT = 16;
+    constexpr uint64_t MATCH_DISTANCE = BLOCK_SIZE / BLOCK_MATCH_COUNT;
+    uint64_t used_size = arena.used_size;
+    uint8_t *block = arena_allocate(&arena, BLOCK_SIZE, 1);
+    CHECK(block != nullptr);
+    memset(block, '.', BLOCK_SIZE);
+    for (uint64_t index = 0; index < BLOCK_MATCH_COUNT; index += 1) block[index * MATCH_DISTANCE] = 'a';
+    uint64_t block_counts[] = {FIND_REPLACE_EDIT_LIMIT / BLOCK_MATCH_COUNT,
+                               FIND_REPLACE_TEXT_SIZE_LIMIT / BLOCK_SIZE + FIND_REPLACE_TEXT_SIZE_LIMIT / BLOCK_SIZE / 2};
+    for (uint64_t block_count : block_counts) {
+        uint64_t used_size_before_snapshot = arena.used_size;
+        Piece *pieces = arena_allocate_array<Piece>(&arena, block_count);
+        CHECK(pieces != nullptr);
+        for (uint64_t index = 0; index < block_count; index += 1) {
+            pieces[index] = {};
+            pieces[index].size = BLOCK_SIZE;
+        }
+        FindReplaceRequest request = {};
+        request.snapshot.pieces = pieces;
+        request.snapshot.piece_count = block_count;
+        request.snapshot.original_data = block;
+        request.snapshot.size = block_count * BLOCK_SIZE;
+        request.snapshot.change_sequence = 1;
+        request.snapshot.state_id = 1;
+        request.pattern = string_literal("a");
+        request.replacement = string_literal("bc");
+        request.options = {true, false};
+        request.added_room = UINT64_MAX;
+        uint64_t match_count = block_count * BLOCK_MATCH_COUNT;
+        uint64_t used_size_before_plan = arena.used_size;
+        FindReplacePlan plan;
+        JobControl control = {};
+        uint64_t start = time_now_nanoseconds();
+        FindReplaceResult result = find_replace_plan_create(&plan, &request, &arena, &control);
+        printf("  %llu matches spread evenly over %llu MB: %s after %.0f ms\n", (unsigned long long)match_count,
+               (unsigned long long)(request.snapshot.size >> 20), result == FindReplaceResult::Ok ? "planned" : "refused",
+               (double)(time_now_nanoseconds() - start) / 1.0e6);
+        CHECK(plan.match_count == match_count);
+        if (match_count <= FIND_REPLACE_EDIT_LIMIT) {
+            CHECK(result == FindReplaceResult::Ok && plan.joined_gap_size == 0 && plan.text_size == 2 * match_count);
+            CHECK(plan.edit_count == match_count);
+            bool is_as_expected = plan.edit_count == match_count;
+            for (uint64_t index = 0; index < match_count && is_as_expected; index += 1) {
+                const DocumentEdit *edit = &plan.edits[index];
+                is_as_expected = edit->offset == index * MATCH_DISTANCE && edit->removed_size == 1 &&
+                                 string_equals(edit->inserted, string_literal("bc"));
+            }
+            CHECK(is_as_expected);
+        } else {
+            CHECK(result == FindReplaceResult::TextTooLarge && plan.joined_gap_size == MATCH_DISTANCE);
+            CHECK(plan.text_size == 2 * match_count + (match_count - 1) * (MATCH_DISTANCE - 1));
+            CHECK(plan.text_size > FIND_REPLACE_TEXT_SIZE_LIMIT && request.snapshot.size > FIND_REPLACE_TEXT_SIZE_LIMIT);
+            CHECK(plan.edits == nullptr && plan.edit_count == 0 && arena.used_size == used_size_before_plan);
+        }
+        arena_rewind(&arena, used_size_before_snapshot);
+    }
+    arena_rewind(&arena, used_size);
+}
+
 int main() {
     arena = arena_create(1ull << 30);
     test_small();
     test_random();
     test_joined_runs();
     test_longest_pattern();
+    test_document_larger_than_text_limit();
     arena_destroy(&arena);
     return test_finish("app_find_replace");
 }

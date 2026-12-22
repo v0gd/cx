@@ -292,8 +292,8 @@ static void test_ten_million_matches() {
     if (size == 1000000000) {
         open_strip("ab", "0123456789abcdef");
         ReplaceTimes times = run_replace_all();
-        CHECK(message_is("replace all of 10000000 matches needs 1.1 GB of new text, and the limit is 1.0 GB: nothing was "
-                         "replaced"));
+        CHECK(message_is("replace all of 10000000 matches would rewrite 1.1 GB of the document, and the limit is 1.0 GB: "
+                         "nothing was replaced"));
         CHECK(active_entry()->document.state_id == state_id && active_entry()->document.piece_count == 1);
         printf("  a replacement of 16 bytes: refused after %.0f ms\n", times.total_milliseconds);
     }
@@ -784,6 +784,31 @@ static void test_search_numbers() {
     times = run_search(Key::None, 0, string_literal("x"));
     CHECK(count_text_is("no matches") && selection_is(size - 50, size - 45) && !strip()->has_selected_match);
     print_search_times("  no match", &times);
+
+    // Go to line among that many lines: the last line with text, the empty one behind it, a line
+    // and a column in the middle, and a line no document has.
+    uint64_t line_count = size / 100 + 1;
+    CHECK(document_line_count(&active_entry()->document) == line_count);
+    CHECK(run("key Escape\nwait") && !strip()->is_open);
+    uint64_t lines[] = {line_count - 1, line_count, line_count / 2, UINT64_MAX};
+    uint64_t columns[] = {100, 1, 51, 7};
+    uint64_t offsets[] = {size - 1, size, (line_count / 2 - 1) * 100 + 50, size};
+    uint64_t longest_nanoseconds = 0;
+    for (uint32_t index = 0; index < 4; index += 1) {
+        uint8_t bytes[64];
+        StringBuilder input = {bytes, 0, sizeof(bytes), false};
+        string_builder_append_uint64(&input, lines[index]);
+        string_builder_append_byte(&input, ':');
+        string_builder_append_uint64(&input, columns[index]);
+        CHECK(run("key Control+G\nwait") && strip()->is_line_popup_open);
+        type_text(string_builder_string(&input));
+        uint64_t start = time_now_nanoseconds();
+        CHECK(run("key Return\nwait") && !strip()->is_line_popup_open);
+        longest_nanoseconds = maximum(longest_nanoseconds, time_now_nanoseconds() - start);
+        CHECK(selection_is(offsets[index], offsets[index]) && app.focus == Focus::EditorArea);
+    }
+    printf("    go to line among %llu lines: Return and its frame %.2f ms at most\n", (unsigned long long)line_count,
+           (double)longest_nanoseconds / 1.0e6);
     end_with_big_text();
 
     // A match at every offset that the whole word condition refuses: the slowest a document in few
@@ -838,7 +863,8 @@ static void test_text_limit() {
     state_id = active_entry()->document.state_id;
     open_strip("a", (const char *)replacement);
     times = run_replace_all();
-    CHECK(message_is("replace all of 1040384 matches needs 1.0 GB of new text, and the limit is 1.0 GB: nothing was replaced"));
+    CHECK(message_is("replace all of 1040384 matches would rewrite 1.0 GB of the document, and the limit is 1.0 GB: "
+                     "nothing was replaced"));
     CHECK(app.status_line.message_kind == MessageKind::Warning && active_entry()->document.state_id == state_id);
     CHECK(times.edit_count == 0 && strip()->replace_arena.memory == nullptr && active_entry()->document.piece_count == 1);
     printf("  %llu matches 16 bytes apart and a replacement of %u bytes: refused after %.0f ms\n",

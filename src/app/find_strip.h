@@ -97,7 +97,12 @@ enum struct Focus : uint8_t;
 // matches do not become ten million pieces: whatever the number of matches and wherever they
 // lie, it has at most FIND_REPLACE_EDIT_CAPACITY edits (FIND_REPLACE_EDIT_LIMIT and those that
 // the size of an edit's text adds), which leave at most two pieces each, or it is refused as a
-// whole because their text would be larger than FIND_REPLACE_TEXT_SIZE_LIMIT. Making the snapshot
+// whole because their text would be larger than FIND_REPLACE_TEXT_SIZE_LIMIT. That text is the
+// replacements and, where matches were joined into one edit, the bytes between them. So more than
+// FIND_REPLACE_EDIT_LIMIT matches that are spread evenly through a document larger than
+// FIND_REPLACE_TEXT_SIZE_LIMIT cannot be replaced at once, although the document would have room
+// for an edit of each: all of them are joined, and the message says how much of the document
+// the edits would have rewritten. Making the snapshot
 // costs the main loop thread O(pieces of the document): 5 ms at DOCUMENT_PIECE_LIMIT. While the
 // job searches, the document stays editable, Escape in the
 // strip cancels the job, and so does a document that is about to be closed or reloaded. The

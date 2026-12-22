@@ -123,9 +123,353 @@ static void test_save_pressed_in_the_frame_of_the_job() {
     CHECK(is_reached);
 }
 
+// What can come between the press that asks for a replace all and its last frame.
+enum struct Interruption : uint8_t {
+    None,
+    Escape,               // in the strip: cancels the search, or closes the strip
+    PatternText,          // typed into the pattern field
+    DocumentText,         // typed into the document
+    DocumentTextInEveryFrame,   // from the frame on that is named: no key is lost, and none overtakes another
+    Undo,
+    Save,
+    Quit,
+    QuitWithNothingUnsaved,
+    FileChange,           // another text in the file, reported by the watch
+    FileChangeWithNothingUnsaved,
+    Reload,
+    PathOpen,
+    TabClose,
+    Count,
+};
+
+static const char *const INTERRUPTION_NAMES[] = {
+    "nothing",
+    "Escape",
+    "text for the pattern",
+    "text for the document",
+    "text for the document in every frame",
+    "undo",
+    "save",
+    "quit",
+    "quit with nothing unsaved",
+    "another file",
+    "another file with nothing unsaved",
+    "reload",
+    "another path opened",
+    "tab closed",
+};
+
+struct Outcomes {
+    uint32_t replaced_count;
+    uint32_t untouched_count;
+    uint32_t gone_count;       // the document was closed or replaced by the file as it is on disk
+};
+
+static String concatenated(String first, const char *second) {
+    StringBuilder text = string_builder_create(first.size + strlen(second) + 1, &files.arena);
+    string_builder_append(&text, first);
+    string_builder_append(&text, string_from_c_string(second));
+    return string_builder_string(&text);
+}
+
+static void run_frame_with_event(PlatformEventKind kind, Key key, uint8_t modifiers, String text) {
+    PlatformEvent event = {};
+    event.kind = kind;
+    event.key = key;
+    event.modifiers = modifiers;
+    event.text = text;
+    run_frame_with(&event, 1);
+}
+
+// A replace all of INTERRUPTED_MATCH_COUNT matches, whose edits go in over four frames, with
+// `interruption` in the frame `point` behind the press: 0 is a frame while the job may still
+// search, 1 the frame that takes the job, 2 the second frame that only holds the input, 3 to 6
+// the frames that put edits in, 7 the frame behind the last. Whatever comes, the document holds
+// the text with every match replaced or the text as it was, or it is gone as a whole, and so does
+// the file.
+constexpr uint32_t INTERRUPTED_MATCH_COUNT = 3 * FIND_STRIP_APPLIED_EDIT_LIMIT + 5;
+constexpr uint32_t INTERRUPTED_POINT_COUNT = 8;
+
+static void replace_all_interrupted(Interruption interruption, uint32_t point, Outcomes *outcomes) {
+    uint64_t used_size = files.arena.used_size;
+    uint64_t failure_count = test_failure_count;
+    bool is_unsaved_at_start =
+        interruption != Interruption::QuitWithNothingUnsaved && interruption != Interruption::FileChangeWithNothingUnsaved;
+    bool is_typed_into_document = interruption == Interruption::DocumentText ||
+                                  interruption == Interruption::DocumentTextInEveryFrame ||
+                                  interruption == Interruption::Undo;
+    bool is_quit = interruption == Interruption::Quit || interruption == Interruption::QuitWithNothingUnsaved;
+    bool is_file_change =
+        interruption == Interruption::FileChange || interruption == Interruption::FileChangeWithNothingUnsaved;
+    const char *typed_at_start = is_unsaved_at_start ? "x" : "";
+    String file_text = numbered_lines(INTERRUPTED_MATCH_COUNT, "ab");
+    String untouched = concatenated(file_text, typed_at_start);
+    String replaced = concatenated(numbered_lines(INTERRUPTED_MATCH_COUNT, "wxyz"), typed_at_start);
+    String other_text = numbered_lines(100, "ab of another file");
+    String path = test_path(&files, "interrupted.txt");
+    String other_path = test_path(&files, "opened.txt");
+    CHECK(test_file_write(path, file_text) && test_file_write(other_path, other_text));
+    app_begin(900, 400, 1.0f, &path, 1);
+    CHECK(run("key Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nkey Escape\nkey Command+Down\nwait"));
+    if (is_unsaved_at_start) CHECK(run("text x\nwait"));
+    CHECK(document_is(untouched) && app_document_is_unsaved(&app, active_document()) == is_unsaved_at_start);
+    if (!is_typed_into_document) CHECK(run("key Option+Command+F\nwait") && app.focus == Focus::FindStrip);
+    uint32_t document_index = active_document();
+    uint32_t tab_index = app_active_tab(&app);
+    AppDocument *entry = &app.documents[document_index];
+    uint32_t generation = entry->generation;
+
+    // As the press on the button does when the strip is drawn.
+    find_strip_replace_all(&app);
+    CHECK(strip()->replace_state == FindStripReplaceState::Searching);
+    uint8_t typed[64] = {};
+    uint32_t typed_size = 0;
+    bool has_quit = false;
+    bool is_delivered = interruption == Interruption::None;
+    uint32_t held_frame_count = 0;
+    uint32_t applying_frame_count = 0;
+    for (uint32_t frame = 0; frame < 48 && !has_quit; frame += 1) {
+        for (uint32_t wait_count = 0; frame > 0 && strip()->replace_state == FindStripReplaceState::Searching &&
+                                      !is_replace_job_finished() && wait_count < 120000;
+             wait_count += 1) {
+            usleep(1000);
+        }
+        // Which of the frames named above the next one is: the job may have ended early.
+        uint32_t applied_edit_count = strip()->replace_applied_edit_count;
+        uint64_t record_count = entry->is_loaded ? entry->document.applied_undo_record_count : 0;
+        uint32_t now = INTERRUPTED_POINT_COUNT - 1;
+        if (frame == 0) {
+            now = 0;
+        } else if (strip()->replace_state == FindStripReplaceState::Searching) {
+            now = 1;
+        } else if (strip()->replace_state == FindStripReplaceState::Applying) {
+            bool is_held = strip()->replace_held_frame_count < FIND_STRIP_HELD_FRAME_COUNT;
+            now = is_held ? 1 + strip()->replace_held_frame_count : 3 + applied_edit_count / FIND_STRIP_APPLIED_EDIT_LIMIT;
+            CHECK(app.is_input_held);
+        }
+        if (is_delivered && now == INTERRUPTED_POINT_COUNT - 1) break;
+        bool is_now = !is_delivered && now >= point;
+        if (is_now && (interruption != Interruption::DocumentTextInEveryFrame || now == INTERRUPTED_POINT_COUNT - 1)) {
+            is_delivered = true;
+        }
+        if (!is_now || interruption == Interruption::None) {
+            app_run_frame(&app, nullptr, 0);
+        } else if (interruption == Interruption::Escape) {
+            run_frame_with_event(PlatformEventKind::KeyPress, Key::Escape, 0, {});
+        } else if (interruption == Interruption::PatternText || interruption == Interruption::DocumentText) {
+            run_frame_with_event(PlatformEventKind::TextInput, Key::None, 0, string_literal("Q"));
+        } else if (interruption == Interruption::DocumentTextInEveryFrame) {
+            typed[typed_size] = (uint8_t)('0' + typed_size);
+            run_frame_with_event(PlatformEventKind::TextInput, Key::None, 0, {typed + typed_size, 1});
+            typed_size += 1;
+        } else if (interruption == Interruption::Undo) {
+            run_frame_with_event(PlatformEventKind::KeyPress, Key::Z, MODIFIER_COMMAND, {});
+        } else if (interruption == Interruption::Save) {
+            run_frame_with_event(PlatformEventKind::KeyPress, Key::S, MODIFIER_COMMAND, {});
+        } else if (is_quit) {
+            run_frame_with_event(PlatformEventKind::QuitRequest, Key::None, 0, {});
+            has_quit = app.should_quit;
+        } else if (is_file_change) {
+            CHECK(test_file_write(path, other_text));
+            platform_test_add_watch_change(app.projects[app.active_project_index].watch_id, {}, false);
+            PlatformEvent events[16];
+            uint32_t event_count = platform_wait_events(events, 16, 0.0);
+            CHECK(event_count > 0);
+            run_frame_with(events, event_count);
+        } else if (interruption == Interruption::Reload) {
+            CHECK(app_document_reload(&app, document_index));
+            app_run_frame(&app, nullptr, 0);
+        } else if (interruption == Interruption::PathOpen) {
+            run_frame_with_event(PlatformEventKind::PathOpen, Key::None, 0, other_path);
+        } else if (interruption == Interruption::TabClose) {
+            tab_destroy(&app, tab_index);
+            app_run_frame(&app, nullptr, 0);
+        }
+        bool is_applying = strip()->replace_state == FindStripReplaceState::Applying;
+        held_frame_count += is_applying && strip()->replace_applied_edit_count == 0 ? 1 : 0;
+        applying_frame_count += entry->is_loaded && entry->document.applied_undo_record_count > record_count ? 1 : 0;
+    }
+    if (interruption == Interruption::None) {
+        CHECK(held_frame_count == FIND_STRIP_HELD_FRAME_COUNT);
+        CHECK(applying_frame_count ==
+              (INTERRUPTED_MATCH_COUNT + FIND_STRIP_APPLIED_EDIT_LIMIT - 1) / FIND_STRIP_APPLIED_EDIT_LIMIT);
+    }
+    if (!has_quit) {
+        wait_until_idle();
+        CHECK(strip()->replace_state == FindStripReplaceState::Idle && !app.is_input_held);
+        CHECK(strip()->replace_arena.memory == nullptr && !strip()->has_replace_document_job);
+    }
+    bool is_gone = !entry->is_used || entry->generation != generation;
+    String file_now = is_file_change ? other_text : file_text;
+    if (has_quit) {
+        // Nothing was unsaved when the request came, in front of the first edit: the application
+        // ends with the file as it was.
+        CHECK(!is_unsaved_at_start && point <= 3 && test_file_equals(path, file_text));
+        outcomes->gone_count += 1;
+    } else if (interruption == Interruption::TabClose) {
+        CHECK(is_gone && !entry->is_used && test_file_equals(path, file_text));
+        outcomes->gone_count += 1;
+    } else if (is_gone) {
+        // Replaced by the file as it is on disk: nothing of the replace all is in it.
+        CHECK(interruption == Interruption::Reload || interruption == Interruption::FileChangeWithNothingUnsaved);
+        CHECK(entry->is_loaded && string_equals(document_bytes(&entry->document, &files.arena), file_now));
+        CHECK(!app_document_is_unsaved(&app, document_index) && test_file_equals(path, file_now));
+        outcomes->gone_count += 1;
+    } else {
+        CHECK(entry->is_loaded);
+        String text = document_bytes(&entry->document, &files.arena);
+        String expected_replaced = replaced;
+        String expected_untouched = untouched;
+        if (interruption == Interruption::DocumentText) {
+            expected_replaced = concatenated(replaced, "Q");
+            expected_untouched = concatenated(untouched, "Q");
+        } else if (interruption == Interruption::DocumentTextInEveryFrame) {
+            expected_replaced = concatenated(replaced, (const char *)typed);
+            expected_untouched = concatenated(untouched, (const char *)typed);
+        } else if (interruption == Interruption::Undo) {
+            // The undo is never lost: it takes back the replace all, or what was typed before it.
+            expected_replaced = untouched;
+            expected_untouched = file_text;
+        }
+        bool is_replaced = string_equals(text, expected_replaced);
+        bool is_untouched = string_equals(text, expected_untouched);
+        CHECK(is_replaced || is_untouched);
+        if (interruption == Interruption::Undo) is_replaced = false;
+        outcomes->replaced_count += is_replaced ? 1 : 0;
+        outcomes->untouched_count += is_replaced ? 0 : 1;
+        // The pattern was selected when the strip opened: the text takes its place, and what the
+        // job replaces is the pattern of the press.
+        if (interruption == Interruption::PatternText) CHECK(string_equals(pattern_text(), string_literal("Q")));
+        // Nothing but a cancelled search, a changed document and a document that went away keeps
+        // the matches from being replaced.
+        bool is_document_text =
+            interruption == Interruption::DocumentText || interruption == Interruption::DocumentTextInEveryFrame;
+        bool may_be_untouched =
+            ((interruption == Interruption::Escape || is_document_text) && point <= 1) || interruption == Interruption::Undo;
+        CHECK(is_replaced || may_be_untouched);
+
+        if (interruption == Interruption::Save) {
+            // The save wrote one of the two texts, and the document knows which.
+            bool is_file_replaced = test_file_equals(path, replaced);
+            CHECK(is_file_replaced || test_file_equals(path, untouched));
+            CHECK(app_document_is_unsaved(&app, document_index) == !is_file_replaced);
+        } else if (is_quit) {
+            // The edits went in behind the question; its answer saves all of them.
+            CHECK(is_replaced && app.question.is_open && test_file_equals(path, file_text));
+            CHECK(run("answer Save\nwait") && app.should_quit && test_file_equals(path, replaced));
+        } else {
+            CHECK(test_file_equals(path, file_now));
+            CHECK(app_document_is_unsaved(&app, document_index) == !string_equals(text, file_text));
+        }
+        if (is_replaced && !is_quit && interruption != Interruption::PathOpen && interruption != Interruption::Save) {
+            // One undo brings every byte back, one redo replaces again.
+            uint32_t typed_run_count = expected_replaced.size > replaced.size ? 1 : 0;
+            app.focus = Focus::EditorArea;
+            for (uint32_t index = 0; index < typed_run_count; index += 1) CHECK(run("key Command+Z\nwait"));
+            CHECK(document_is(replaced) && run("key Command+Z\nwait") && document_is(untouched));
+            CHECK(app_document_is_unsaved(&app, document_index) == is_unsaved_at_start);
+            CHECK(run("key Shift+Command+Z\nwait") && document_is(replaced));
+        }
+    }
+    if (test_failure_count != failure_count) {
+        fprintf(stderr, "replace all interrupted by %s in frame %u\n", INTERRUPTION_NAMES[(uint32_t)interruption], point);
+    }
+    app_end();
+    arena_rewind(&files.arena, used_size);
+}
+
+static void test_interrupted_in_every_frame() {
+    for (uint32_t kind = 0; kind < (uint32_t)Interruption::Count; kind += 1) {
+        Outcomes outcomes = {};
+        for (uint32_t point = 0; point < INTERRUPTED_POINT_COUNT; point += 1) {
+            replace_all_interrupted((Interruption)kind, point, &outcomes);
+        }
+        printf("  replace all with %s in each of %u frames: %u times every match replaced, %u times none, %u times the "
+               "document gone as a whole\n",
+               INTERRUPTION_NAMES[kind], INTERRUPTED_POINT_COUNT, outcomes.replaced_count, outcomes.untouched_count,
+               outcomes.gone_count);
+        CHECK(outcomes.replaced_count + outcomes.untouched_count + outcomes.gone_count == INTERRUPTED_POINT_COUNT);
+    }
+}
+
+// A replace all ends with a warning while keys wait that were typed during its hold: each of them
+// takes a warning away, as every key does, and this one is shown again behind them, until the
+// next thing the user does.
+static void test_warning_outlives_waiting_keys() {
+    uint64_t used_size = files.arena.used_size;
+    String path = test_path(&files, "waiting.txt");
+    CHECK(test_file_write(path, numbered_lines(INTERRUPTED_MATCH_COUNT, "ab")));
+    app_begin(900, 400, 1.0f, &path, 1);
+    CHECK(run("key Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nkey Tab\nwait"));
+    uint32_t tab_index = app_active_tab(&app);
+    find_strip_replace_all(&app);
+    for (uint32_t frame = 0; frame < 48 && strip()->replace_applied_edit_count == 0; frame += 1) {
+        for (uint32_t wait_count = 0;
+             strip()->replace_state == FindStripReplaceState::Searching && !is_replace_job_finished() && wait_count < 120000;
+             wait_count += 1) {
+            usleep(1000);
+        }
+        app_run_frame(&app, nullptr, 0);
+    }
+    CHECK(strip()->replace_state == FindStripReplaceState::Applying && app.is_input_held);
+    run_frame_with_event(PlatformEventKind::TextInput, Key::None, 0, string_literal("Q"));
+    run_frame_with_event(PlatformEventKind::TextInput, Key::None, 0, string_literal("R"));
+    CHECK(strip()->replace_state == FindStripReplaceState::Applying && app.waiting_events.count == 2);
+    CHECK(string_equals(pattern_text(), string_literal("ab")));
+    tab_destroy(&app, tab_index);
+    app_run_frame(&app, nullptr, 0);
+    const char *warning = "the document was closed or reloaded while its matches were replaced";
+    CHECK(strip()->replace_state == FindStripReplaceState::Idle && message_is(warning));
+    CHECK(app.waiting_events.count == 2 && strip()->waiting_problem_size > 0);
+    wait_until_idle();
+    CHECK(app.waiting_events.count == 0 && string_equals(pattern_text(), string_literal("QR")));
+    CHECK(message_is(warning) && app.status_line.message_kind == MessageKind::Warning);
+    CHECK(strip()->waiting_problem_size == 0);
+    // The key behind them is an answer to it.
+    run_frame_with_event(PlatformEventKind::TextInput, Key::None, 0, string_literal("S"));
+    wait_until_idle();
+    CHECK(message_is("") && string_equals(pattern_text(), string_literal("QRS")));
+    CHECK(test_file_equals(path, numbered_lines(INTERRUPTED_MATCH_COUNT, "ab")));
+    app_end();
+    arena_rewind(&files.arena, used_size);
+}
+
+// Every job is taken: a replace all says so and leaves nothing behind, and the next one works.
+static void test_without_a_free_job() {
+    uint64_t used_size = files.arena.used_size;
+    String text = numbered_lines(100, "ab");
+    String path = test_path(&files, "jobs.txt");
+    CHECK(test_file_write(path, text));
+    app_begin(900, 400, 1.0f, &path, 1);
+    CHECK(run("key Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait"));
+    static uint32_t taken_jobs[JOB_LIMIT];
+    uint32_t taken_job_count = 0;
+    for (uint32_t job_index = job_allocate(&app, 0); job_index != INVALID_INDEX; job_index = job_allocate(&app, 0)) {
+        taken_jobs[taken_job_count] = job_index;
+        taken_job_count += 1;
+    }
+    CHECK(taken_job_count == JOB_LIMIT);
+    press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+    CHECK(message_is("nothing was replaced: too many jobs are running; try again"));
+    CHECK(app.status_line.message_kind == MessageKind::Warning && strip()->replace_state == FindStripReplaceState::Idle);
+    CHECK(active_entry()->job_count == 0 && !strip()->has_replace_document_job && document_is(text));
+    for (uint32_t index = 0; index < taken_job_count; index += 1) job_discard(&app, taken_jobs[index]);
+    press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+    wait_until_idle();
+    CHECK(message_is("replaced 100 matches") && document_is(numbered_lines(100, "wxyz")));
+    app_end();
+    arena_rewind(&files.arena, used_size);
+}
+
 int main() {
     app_tests_begin();
     if (!find_tests_begin()) return 1;
     test_save_pressed_in_the_frame_of_the_job();
+    // The change of a file is reported by the test itself.
+    platform_test_silence_watches(true);
+    test_interrupted_in_every_frame();
+    test_warning_outlives_waiting_keys();
+    test_without_a_free_job();
+    test_files_end(&files);
     return test_finish("app_find_strip_replace_all");
 }

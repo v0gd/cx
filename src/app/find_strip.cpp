@@ -920,7 +920,7 @@ void find_strip_replace_all(App *app) {
         if (job != nullptr) job_discard(app, job_index);
         app_document_end_job(app, document_index);
         find_strip_report(app, MessageKind::Warning,
-                          string_literal("too many jobs are at work: nothing was replaced, try again"));
+                          string_literal("nothing was replaced: too many jobs are running; try again"));
         return;
     }
     request->options = strip->options;
@@ -1044,16 +1044,21 @@ void find_strip_handle_job(App *app, uint32_t job_index) {
     } else if (result->result == FindReplaceResult::NoMatches) {
         find_strip_report(app, MessageKind::Warning, string_literal("the document has no match: nothing was replaced"));
     } else if (result->result != FindReplaceResult::Ok) {
+        // Where matches were joined, the text holds what lies between them as well: to a user
+        // that is the document being rewritten, not new text.
+        uint64_t replacement_size = job->find_strip_parameters.request.replacement.size;
+        bool is_rewriting = plan->text_size != UINT64_MAX && plan->text_size > plan->match_count * replacement_size;
         StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
         string_builder_append(&message, string_literal("replace all of "));
         find_strip_append_match_count(&message, plan->match_count);
-        string_builder_append(&message, string_literal(" needs "));
+        string_builder_append(&message, is_rewriting ? string_literal(" would rewrite ") : string_literal(" needs "));
         if (plan->text_size == UINT64_MAX) {
             string_builder_append(&message, string_literal("more than 16 EB"));
         } else {
             find_strip_append_size(&message, plan->text_size);
         }
-        string_builder_append(&message, string_literal(" of new text, and "));
+        string_builder_append(&message, is_rewriting ? string_literal(" of the document, and ")
+                                                     : string_literal(" of new text, and "));
         if (result->result == FindReplaceResult::NoRoomInDocument) {
             string_builder_append(&message, string_literal("the document has room for "));
             find_strip_append_size(&message, job->find_strip_parameters.request.added_room);

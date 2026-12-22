@@ -348,6 +348,7 @@ static bool marks_are_as_in_model(bool is_strip_open) {
     float cell_width = app.ui.metrics.cell_width;
     float cell_height = app.ui.metrics.cell_height;
     Color mark_color = app.theme.colors[(uint32_t)ThemeColor::SearchMatchBackground];
+    float viewport_end_x = geometry.viewport.x + geometry.viewport.width;
 
     uint32_t drawn_count = 0;
     for (uint64_t index = 0; index < app.draw_list.instances.count; index += 1) {
@@ -369,10 +370,16 @@ static bool marks_are_as_in_model(bool is_strip_open) {
         uint32_t first_cell = 0;
         uint32_t end_cell = 0;
         model_cells(state, line, offsets[index], offsets[index] + model.pattern_size, &first_cell, &end_cell);
-        expected[expected_count] = {line.index, geometry.viewport.x + (float)first_cell * cell_width,
-                                    geometry.viewport.x + (float)end_cell * cell_width};
+        // A replace all can make a line longer than the viewport is wide: what lies behind its
+        // right edge is not drawn.
+        float start_x = geometry.viewport.x + (float)first_cell * cell_width;
+        if (start_x >= viewport_end_x) continue;
+        expected[expected_count] = {line.index, start_x,
+                                    minimum(geometry.viewport.x + (float)end_cell * cell_width, viewport_end_x)};
         expected_count += 1;
     }
+    for (uint32_t index = 0; index < drawn_count; index += 1)
+        drawn[index].end_x = minimum(drawn[index].end_x, viewport_end_x);
     sort_marks(drawn, drawn_count);
     sort_marks(expected, expected_count);
     bool is_equal = drawn_count == expected_count;
@@ -544,6 +551,42 @@ static void focus_editor_area() {
     CHECK(app.focus == Focus::EditorArea && !strip()->is_open);
 }
 
+static String model_paths[MODEL_DOCUMENT_COUNT];
+
+// Another text in the file of the active document, which has no unsaved changes: the change is
+// reported as the watch of the project reports it, and the document is reloaded.
+static void reload_with_new_text() {
+    ModelDocument *document = &model.documents[model.document_index];
+    static ModelState state_before;
+    state_before = *model_state();
+    ModelState *state = &document->states[0];
+    do {
+        random_text(state);
+    } while (state->size == state_before.size && memcmp(state->bytes, state_before.bytes, state->size) == 0);
+    state->is_typed = false;
+    document->state_count = 1;
+    document->state_index = 0;
+    document->saved_state_index = 0;
+    uint32_t generation = active_entry()->generation;
+    CHECK(test_file_write(model_paths[model.document_index], {state->bytes, state->size}));
+    CHECK(app.active_project_index != INVALID_INDEX);
+    platform_test_add_watch_change(app.projects[app.active_project_index].watch_id, {}, false);
+    PlatformEvent events[64];
+    uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(64, app_event_capacity(&app)), 0.0);
+    app_run_frame(&app, events, event_count);
+    wait_until_idle();
+    CHECK(active_entry()->generation == generation + 1);
+    model.has_selected_match = false;
+}
+
+static void save_document() {
+    press_key(Key::S, MODIFIER_COMMAND);
+    ModelDocument *document = &model.documents[model.document_index];
+    document->saved_state_index = document->state_index;
+    // A state that is on disk is not typed over by the run of typing that made it.
+    model_state()->is_typed = false;
+}
+
 static void run_step() {
     bool is_selection_known = true;
     uint32_t choice = random_below(100);
@@ -661,32 +704,34 @@ static void run_step() {
         } else {
             open_strip(random_below(2) == 0);
         }
-    } else {
+    } else if (choice < 99) {
         last_step = "save";
-        press_key(Key::S, MODIFIER_COMMAND);
-        ModelDocument *document = &model.documents[model.document_index];
-        document->saved_state_index = document->state_index;
-        // A state that is on disk is not typed over by the run of typing that made it.
-        model_state()->is_typed = false;
+        save_document();
+    } else {
+        last_step = "reload";
+        save_document();
+        wait_until_idle();
+        reload_with_new_text();
+        is_selection_known = false;
     }
     compare_with_model(is_selection_known);
 }
 
-static void test_session(uint64_t seed, uint32_t step_count) {
+// Two documents of random text in two tabs, the first of which is active.
+static void begin_session(uint64_t seed) {
     static ModelState states[MODEL_DOCUMENT_COUNT][MODEL_STATE_CAPACITY];
     session_seed = seed;
     random_state = seed * 0x9E3779B97F4A7C15ull + 1;
     model = {};
-    String paths[MODEL_DOCUMENT_COUNT];
     for (uint32_t index = 0; index < MODEL_DOCUMENT_COUNT; index += 1) {
         model.documents[index].states = states[index];
         model.documents[index].state_count = 1;
         random_text(&states[index][0]);
         states[index][0].is_typed = false;
-        paths[index] = test_path(&files, index == 0 ? "first.txt" : "second.txt");
-        CHECK(test_file_write(paths[index], {states[index][0].bytes, states[index][0].size}));
+        model_paths[index] = test_path(&files, index == 0 ? "first.txt" : "second.txt");
+        CHECK(test_file_write(model_paths[index], {states[index][0].bytes, states[index][0].size}));
     }
-    app_begin(1600, 900, 1.0f, paths, MODEL_DOCUMENT_COUNT);
+    app_begin(1600, 900, 1.0f, model_paths, MODEL_DOCUMENT_COUNT);
     CHECK(active_document() != INVALID_INDEX && active_entry()->is_loaded);
     // The tab that is active shows the file given last.
     model.document_index = MODEL_DOCUMENT_COUNT - 1;
@@ -700,6 +745,97 @@ static void test_session(uint64_t seed, uint32_t step_count) {
     step_number = 0;
     last_step = "start";
     compare_with_model(true);
+}
+
+static bool message_is_count(const char *before, uint32_t count, const char *after) {
+    uint8_t bytes[128];
+    StringBuilder text = {bytes, 0, sizeof(bytes), false};
+    string_builder_append(&text, string_from_c_string(before));
+    string_builder_append_uint64(&text, count);
+    string_builder_append(&text, string_from_c_string(count == 1 ? " match" : " matches"));
+    string_builder_append(&text, string_from_c_string(after));
+    string_builder_append_byte(&text, 0);
+    return message_is((const char *)bytes);
+}
+
+// Replace alls of random texts with random patterns, replacements and options: each replaces
+// what the model replaces and says how many, marks the document as unsaved, is taken back by one
+// undo and brought again by one redo.
+static void test_replace_alls(uint64_t seed, uint32_t round_count) {
+    begin_session(seed);
+    for (step_number = 1; step_number <= round_count && test_failure_count == 0; step_number += 1) {
+        last_step = "another text";
+        reload_with_new_text();
+        compare_with_model(false);
+
+        last_step = "pattern, replacement and options";
+        focus_field(FindStripField::Replacement);
+        String replacement = RANDOM_ITEM(REPLACEMENTS);
+        set_field_text(replacement);
+        memcpy(model.replacement, replacement.data, replacement.size);
+        model.replacement_size = replacement.size;
+        focus_field(FindStripField::Pattern);
+        String pattern = RANDOM_ITEM(PATTERNS);
+        while (pattern.size == 0) pattern = RANDOM_ITEM(PATTERNS);
+        set_field_text(pattern);
+        memcpy(model.pattern, pattern.data, pattern.size);
+        model.pattern_size = pattern.size;
+        wait_until_idle();
+        model_search_first();
+        for (uint32_t option = 0; option < 2; option += 1) {
+            if (random_below(3) != 0) continue;
+            press_item(ui_id(string_from_c_string(option == 0 ? "find match case" : "find whole word"), 0),
+                       PointerButton::Left);
+            if (option == 0) model.is_case_sensitive = !model.is_case_sensitive;
+            if (option == 1) model.is_whole_word = !model.is_whole_word;
+            wait_until_idle();
+            model_search_first();
+        }
+        compare_with_model(true);
+
+        last_step = "replace all";
+        CHECK(is_strip_focused() && !app_document_is_unsaved(&app, active_document()));
+        uint64_t state_id = active_entry()->document.state_id;
+        uint64_t record_count = active_entry()->document.undo_records.count;
+        press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+        uint32_t count = model_replace_all();
+        compare_with_model(count == 0);
+        if (count == 0) {
+            CHECK(message_is("the document has no match: nothing was replaced"));
+            CHECK(active_entry()->document.state_id == state_id &&
+                  active_entry()->document.undo_records.count == record_count);
+            continue;
+        }
+        CHECK(message_is_count("replaced ", count, "") && app_document_is_unsaved(&app, active_document()));
+        uint64_t replaced_state_id = active_entry()->document.state_id;
+
+        last_step = "one undo";
+        focus_editor_area();
+        press_key(Key::Z, MODIFIER_COMMAND);
+        model.documents[model.document_index].state_index -= 1;
+        model.has_selected_match = false;
+        compare_with_model(false);
+        CHECK(active_entry()->document.state_id == state_id && !app_document_is_unsaved(&app, active_document()));
+        CHECK(active_entry()->document.applied_undo_record_count == record_count);
+
+        last_step = "one redo";
+        press_key(Key::Z, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        model.documents[model.document_index].state_index += 1;
+        compare_with_model(false);
+        CHECK(active_entry()->document.state_id == replaced_state_id);
+        CHECK(active_entry()->document.applied_undo_record_count == active_entry()->document.undo_records.count);
+
+        // Back to the text of the file, which the next round replaces by another.
+        last_step = "undo again";
+        press_key(Key::Z, MODIFIER_COMMAND);
+        model.documents[model.document_index].state_index -= 1;
+        compare_with_model(false);
+    }
+    app_end();
+}
+
+static void test_session(uint64_t seed, uint32_t step_count) {
+    begin_session(seed);
     for (step_number = 1; step_number <= step_count; step_number += 1) {
         uint64_t failure_count = test_failure_count;
         run_step();
@@ -718,11 +854,16 @@ static void test_session(uint64_t seed, uint32_t step_count) {
 int main() {
     app_tests_begin();
     if (!find_tests_begin()) return 1;
+    // The change of a file is reported by the test itself (reload_with_new_text).
+    platform_test_silence_watches(true);
     bool is_full = getenv("CX_MEASURE_FULL") != nullptr;
     const char *first_seed_text = getenv("CX_FIND_STRIP_SESSION_SEED");
     uint64_t first_seed = first_seed_text != nullptr ? strtoull(first_seed_text, nullptr, 10) : 1;
     uint32_t session_count = is_full ? 300 : 12;
     if (memory_is_guarded()) session_count = 4;
     for (uint32_t index = 0; index < session_count; index += 1) test_session(first_seed + index, 120);
+    uint32_t round_count = memory_is_guarded() ? 100 : 1000;
+    test_replace_alls(first_seed + 1000, round_count);
+    test_files_end(&files);
     return test_finish("app_find_strip_session_model");
 }
