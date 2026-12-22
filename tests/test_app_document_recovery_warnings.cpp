@@ -165,6 +165,35 @@ static void test_state_directory_that_goes_and_comes_back() {
     CHECK(!test_path_exists(recovery_directory()));
 }
 
+constexpr uint32_t HELD_DESCRIPTOR_LIMIT = 4096;
+static struct rlimit descriptor_limit_before;
+static int32_t *held_descriptors;
+static uint32_t held_descriptor_count;
+
+// Takes every descriptor the process may still open, so that nothing can be opened until they
+// are given back.
+static void descriptors_take_all() {
+    CHECK(getrlimit(RLIMIT_NOFILE, &descriptor_limit_before) == 0);
+    struct rlimit lowered = descriptor_limit_before;
+    lowered.rlim_cur = 256;
+    CHECK(setrlimit(RLIMIT_NOFILE, &lowered) == 0);
+    held_descriptors = arena_allocate_array<int32_t>(&files.arena, HELD_DESCRIPTOR_LIMIT);
+    held_descriptor_count = 0;
+    while (held_descriptor_count < HELD_DESCRIPTOR_LIMIT) {
+        int32_t descriptor = open("/dev/null", O_RDONLY);
+        if (descriptor < 0) break;
+        held_descriptors[held_descriptor_count] = descriptor;
+        held_descriptor_count += 1;
+    }
+    CHECK(held_descriptor_count > 0 && held_descriptor_count < HELD_DESCRIPTOR_LIMIT);
+}
+
+static void descriptors_give_back() {
+    for (uint32_t index = 0; index < held_descriptor_count; index += 1) close(held_descriptors[index]);
+    held_descriptor_count = 0;
+    CHECK(setrlimit(RLIMIT_NOFILE, &descriptor_limit_before) == 0);
+}
+
 // No descriptor is left for the write: a warning that names the reason, nothing else changes, and
 // the text is in a recovery file again once descriptors are free.
 static void test_no_descriptor_for_the_recovery_file() {
@@ -175,26 +204,12 @@ static void test_no_descriptor_for_the_recovery_file() {
     recovery_pass(DOCUMENT_RECOVERY_IDLE_NANOSECONDS);
     CHECK(recovery_file_holds(string_literal("asaved\n")));
 
-    constexpr uint32_t HELD_LIMIT = 4096;
-    struct rlimit before;
-    CHECK(getrlimit(RLIMIT_NOFILE, &before) == 0);
-    struct rlimit lowered = before;
-    lowered.rlim_cur = 256;
-    CHECK(setrlimit(RLIMIT_NOFILE, &lowered) == 0);
-    int32_t *held = arena_allocate_array<int32_t>(&files.arena, HELD_LIMIT);
-    uint32_t held_count = 0;
-    while (held_count < HELD_LIMIT) {
-        int32_t descriptor = open("/dev/null", O_RDONLY);
-        if (descriptor < 0) break;
-        held[held_count] = descriptor;
-        held_count += 1;
-    }
-    CHECK(held_count > 0 && held_count < HELD_LIMIT);
-
+    descriptors_take_all();
     CHECK(run("text b\nwait"));
     recovery_pass(DOCUMENT_RECOVERY_IDLE_NANOSECONDS);
     // The session is not written either, and says so with an error, which a warning does not
-    // replace: the warning is not dropped, it comes when the error has gone.
+    // replace: the warning is not dropped, it comes when the error has gone. Which of the two jobs
+    // ends first is open, so the warning may have been there for a frame before the error.
     CHECK(message_is("the session was not written: too many files are open; close a project first"));
     CHECK(app.status_line.message_kind == MessageKind::Error);
     CHECK(run("key Right\nwait"));
@@ -205,8 +220,7 @@ static void test_no_descriptor_for_the_recovery_file() {
     CHECK(run("key Left\nwait"));
     CHECK(!message_is_about_a_missing_recovery_file());
 
-    for (uint32_t index = 0; index < held_count; index += 1) close(held[index]);
-    CHECK(setrlimit(RLIMIT_NOFILE, &before) == 0);
+    descriptors_give_back();
     CHECK(recovery_file_holds(string_literal("asaved\n")));
     recovery_pass(DOCUMENT_RECOVERY_RETRY_NANOSECONDS);
     CHECK(recovery_file_holds(string_literal("absaved\n")));
@@ -223,6 +237,49 @@ static void test_no_descriptor_for_the_recovery_file() {
     app_end();
 }
 
+// The warning is in the status line when the error of the session comes, as it is when the job
+// of the recovery file ends a frame before the job of the session: it gives way to the error,
+// comes again when the error has gone, and is said once.
+static void test_error_that_comes_after_the_warning() {
+    String path = join(project, "later.txt");
+    CHECK(test_file_write(path, string_literal("saved\n")));
+    app_begin(900, 600, 1.0f, &path, 1);
+    CHECK(run("text a\nwait"));
+    recovery_pass(DOCUMENT_RECOVERY_IDLE_NANOSECONDS);
+    CHECK(recovery_file_holds(string_literal("asaved\n")));
+
+    descriptors_take_all();
+    CHECK(run("text b\nwait"));
+    // A key half a pause later puts the write of the session behind the write of the recovery file.
+    app.headless_time_nanoseconds += DOCUMENT_RECOVERY_IDLE_NANOSECONDS / 2;
+    CHECK(run("key Right\nwait"));
+    recovery_pass(DOCUMENT_RECOVERY_IDLE_NANOSECONDS / 2);
+    CHECK(message_names("later.txt"));
+    CHECK(app.session.write_due_nanoseconds > app.headless_time_nanoseconds);
+    recovery_pass(app.session.write_due_nanoseconds - app.headless_time_nanoseconds);
+    CHECK(message_is("the session was not written: too many files are open; close a project first"));
+    CHECK(app.status_line.message_kind == MessageKind::Error);
+    CHECK(run("key Right\nwait"));
+    CHECK(message_names("later.txt"));
+    CHECK(run("key Left\nwait"));
+    CHECK(!message_is_about_a_missing_recovery_file());
+    // Neither the write that fails again nor an error after it brings the warning back.
+    recovery_pass(DOCUMENT_RECOVERY_RETRY_NANOSECONDS);
+    CHECK(!message_is_about_a_missing_recovery_file());
+    status_line_set_message(&app, MessageKind::Error, string_literal("an error of something else"));
+    CHECK(run("key Right\nwait"));
+    CHECK(!message_is_about_a_missing_recovery_file());
+
+    descriptors_give_back();
+    CHECK(recovery_file_holds(string_literal("asaved\n")));
+    recovery_pass(DOCUMENT_RECOVERY_RETRY_NANOSECONDS);
+    CHECK(recovery_file_holds(string_literal("absaved\n")) && !message_is_about_a_missing_recovery_file());
+    CHECK(run("key Command+S\nwait"));
+    recovery_settle();
+    CHECK(recovery_file_count() == 0);
+    app_end();
+}
+
 int main() {
     app_tests_begin();
     project = files.directory;
@@ -230,6 +287,7 @@ int main() {
     test_each_document_is_told_that_it_has_no_recovery_file();
     test_state_directory_that_goes_and_comes_back();
     test_no_descriptor_for_the_recovery_file();
+    test_error_that_comes_after_the_warning();
     test_files_end(&files);
     return test_finish("app_document_recovery_warnings");
 }

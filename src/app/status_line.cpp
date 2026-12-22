@@ -9,10 +9,12 @@
 StringBuilder status_line_begin_message(App *app, MessageKind kind) {
     StatusLine *line = &app->status_line;
     if (line->message_size > 0 && kind < line->message_kind) return {};
+    bool is_first = line->message_size == 0;
     line->message_size = 0;
     line->message_path_size = 0;
     line->message_kind = kind;
     line->message_sequence += 1;
+    if (is_first) line->first_message_sequence = line->message_sequence;
     app->is_draw_needed = true;
     StringBuilder builder = {};
     builder.data = line->message;
@@ -85,6 +87,12 @@ void status_line_dismiss_problem(App *app) {
     line->message_path_size = 0;
     line->message_sequence += 1;
     app->is_draw_needed = true;
+}
+
+bool status_line_is_message_replaced(const App *app, uint32_t message_sequence, MessageKind kind) {
+    const StatusLine *line = &app->status_line;
+    return line->message_size > 0 && line->message_kind > kind && message_sequence >= line->first_message_sequence &&
+           message_sequence < line->message_sequence;
 }
 
 String status_line_message(const App *app) {

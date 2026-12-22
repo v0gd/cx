@@ -86,6 +86,9 @@ struct StatusLine {
     MessageKind message_kind;
     // Counts the messages from 1, so that who wrote one can tell later whether it is still shown.
     uint32_t message_sequence;
+    // The first message since the status line was empty last: each one after it took the place of
+    // the one before it.
+    uint32_t first_message_sequence;
     // The items of the frame that is being drawn, from left to right.
     StatusItem items[STATUS_ITEM_LIMIT];
     uint32_t item_count;
@@ -118,6 +121,10 @@ constexpr uint32_t STATUS_MESSAGE_FITTED_SIZE_LIMIT = STATUS_MESSAGE_SIZE_LIMIT 
 String status_line_fit_message(const StatusLine *line, uint32_t cell_limit, uint8_t *bytes, uint64_t capacity);
 // Removes the message when it is a warning or an error: called for everything the user does.
 void status_line_dismiss_problem(App *app);
+// Whether the message with that sequence, one of `kind`, gave way to a heavier one and the status
+// line has not been empty since: nothing the user did dismissed it, so whoever owes the user that
+// message has not said it yet.
+bool status_line_is_message_replaced(const App *app, uint32_t message_sequence, MessageKind kind);
 String status_line_message(const App *app);
 
 // Adds an item to the status line of this frame. For the parts that are asked for their items

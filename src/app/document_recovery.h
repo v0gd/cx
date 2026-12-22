@@ -73,7 +73,8 @@ struct Job;
 // unchanged for DOCUMENT_RECOVERY_IDLE_NANOSECONDS, the moment its recovery file would have been
 // there: the next key takes a warning away (app/status_line.h), so one that came with the first
 // key of a word would be gone before it was read. While the status line keeps an error, which a
-// warning does not replace, the warning waits for the frame after the error went. A recovery
+// warning does not replace, the warning waits for the frame after the error went; one that gave
+// way to an error before the user did anything is said again then. A recovery
 // file that could not be removed is a warning once for as long as the reason stays the same, and
 // is not tried again in this run: the next start lists it. None of these is ever a question or
 // a reason to refuse an edit or a save.
@@ -104,6 +105,10 @@ struct DocumentRecoveryEntry {
     FileResult reported_write_result; // the failure the user was told last; Ok after a write that succeeded
     DocumentRecoveryNotice owed_notice;
     FileResult owed_write_result; // NotWritten: why
+    // The notice that was said last and its StatusLine.message_sequence, until the user has had it:
+    // None once its message was dismissed or gave way to a heavier one, which makes it owed again.
+    DocumentRecoveryNotice reported_notice;
+    uint32_t reported_message_sequence;
     // The id of the recovery file that exists or is being written; 0 when the document has none.
     uint64_t recovery_id;
     uint64_t held_state_id;          // the state of the document that the recovery file holds; 0 when none does yet

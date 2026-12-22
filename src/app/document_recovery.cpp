@@ -228,7 +228,10 @@ void document_recovery_handle_job(App *app, uint32_t job_index) {
     if (!is_current) return;
     if (write_result == FileResult::Ok) {
         entry->reported_write_result = FileResult::Ok;
-        if (entry->owed_notice == DocumentRecoveryNotice::NotWritten) entry->owed_notice = DocumentRecoveryNotice::None;
+        // The notice that the document has none is void, whether it is owed or was said.
+        DocumentRecoveryNotice not_written = DocumentRecoveryNotice::NotWritten;
+        if (entry->owed_notice == not_written) entry->owed_notice = DocumentRecoveryNotice::None;
+        if (entry->reported_notice == not_written) entry->reported_notice = DocumentRecoveryNotice::None;
     }
     if (write_result == FileResult::Ok || write_result == FileResult::Cancelled) return;
     recovery->retry_nanoseconds = app_time_nanoseconds(app) + DOCUMENT_RECOVERY_RETRY_NANOSECONDS;
@@ -262,6 +265,8 @@ static void document_recovery_report_notice(App *app, uint32_t document_index) {
     } else {
         entry->is_limit_reported = true;
     }
+    entry->reported_notice = entry->owed_notice;
+    entry->reported_message_sequence = app->status_line.message_sequence;
     entry->owed_notice = DocumentRecoveryNotice::None;
 }
 
@@ -299,6 +304,16 @@ void document_recovery_update(App *app) {
                 entry->has_unheld_state = true;
                 entry->unheld_nanoseconds = now;
             }
+        }
+        if (entry->reported_notice != DocumentRecoveryNotice::None &&
+            entry->reported_message_sequence != app->status_line.message_sequence) {
+            // A notice that became owed since then says what is true now.
+            if (entry->owed_notice == DocumentRecoveryNotice::None &&
+                status_line_is_message_replaced(app, entry->reported_message_sequence, MessageKind::Warning)) {
+                entry->owed_notice = entry->reported_notice;
+                entry->owed_write_result = entry->reported_write_result;
+            }
+            entry->reported_notice = DocumentRecoveryNotice::None;
         }
         bool is_held = entry->held_state_id == state_id && entry->recovery_id != 0;
         bool is_being_written = recovery->is_job_running && recovery->is_writing &&
