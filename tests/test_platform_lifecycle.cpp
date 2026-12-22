@@ -189,8 +189,8 @@ static void test_headless_cycles() {
     double milliseconds = (double)(time_now_nanoseconds() - start) / 1.0e6;
     ProcessCounts after = process_counts();
     // The system closes the descriptors of a watch that was removed on a thread of its own, on a busy
-    // machine seconds later. Descriptors that are left behind for good never go away.
-    for (uint32_t attempt = 0; attempt < 500 && after.descriptor_count >= before.descriptor_count + 4; attempt += 1) {
+    // machine many seconds later. Descriptors that are left behind for good never go away.
+    for (uint32_t attempt = 0; attempt < 12000 && after.descriptor_count >= before.descriptor_count + 4; attempt += 1) {
         usleep(10000);
         after = process_counts();
     }

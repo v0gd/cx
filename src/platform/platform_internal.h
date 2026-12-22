@@ -213,6 +213,7 @@ bool platform_renderer_has_work();
 void platform_renderer_present_pending();
 
 // platform_watch.mm
+// Removes every watch as platform_unwatch_directory does. Called by platform_destroy.
 void platform_watches_destroy();
 
 // platform.mm

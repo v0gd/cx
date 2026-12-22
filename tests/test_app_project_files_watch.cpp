@@ -28,11 +28,11 @@ static void run_for(uint64_t nanoseconds) {
 }
 
 // Runs until a build has finished after `build_count` builds and nothing more arrives for a
-// while. The system reports within a second or two; under load it has taken longer, so the wait
-// ends after thirty.
+// while. The system reports within a second or two; under load it has taken longer than thirty,
+// so the wait ends after two minutes.
 static void run_until_built(uint32_t project_index, uint64_t build_count) {
     uint64_t start = time_now_nanoseconds();
-    while (app.projects[project_index].files.build_count == build_count && time_now_nanoseconds() - start < 30000000000ull)
+    while (app.projects[project_index].files.build_count == build_count && time_now_nanoseconds() - start < 120000000000ull)
         run_for(50000000);
     run_for(600000000);
 }

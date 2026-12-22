@@ -6,6 +6,7 @@
 #include "app/app.h"
 #include "app/script.h"
 #include "file_test_helpers.h"
+#include "platform/platform_test.h"
 #include "test.h"
 #include "text/line_hash.h"
 
@@ -17,6 +18,13 @@
 static App app;
 static TestFiles files;
 static String frame_directory;
+// These tests were written when platform_watch_directory returned with the system's answer, and
+// many count what happens after the application has started: a watch that is answered late would
+// add the change of its whole directory to that. So the application of a test waits for every
+// answer, as long as it takes, which on a busy system is long. A test that sets this to false gets
+// the wait of the product; a test that does not look at what the system reports should silence its
+// watches instead (platform_test_silence_watches), which waits for nothing.
+static bool should_wait_for_watch_answers = true;
 
 // Ends the test unless CX_USER_DIRECTORY is the user directory test_files_begin made: without it
 // the application, and app_forget_last_run, would read and remove files of the user's own directories.
@@ -49,6 +57,7 @@ static inline void app_forget_last_run() {
 static inline void app_begin_again(uint32_t width, uint32_t height, float scale_factor, const String *paths,
                                    uint32_t path_count) {
     app_require_test_user_directory();
+    platform_test_set_watch_start_wait(should_wait_for_watch_answers ? UINT64_MAX : PLATFORM_WATCH_START_WAIT_NANOSECONDS);
     PlatformOptions platform_options = {};
     platform_options.is_headless = true;
     platform_options.headless_width = width;
@@ -209,6 +218,8 @@ static inline bool status_has_item(const char *text) {
 // Call first in main: the line hash secret, the directories of the test, and where frames go
 // (CX_FRAME_DIRECTORY, or the directory of the test, which is removed at its end).
 static inline void app_tests_begin() {
+    // For a test that creates its application itself; app_begin_again sets it at every start.
+    platform_test_set_watch_start_wait(UINT64_MAX);
     line_hash_set_secret(0x5EC2E7);
     test_files_begin(&files, 64ull << 20);
     const char *directory = getenv("CX_FRAME_DIRECTORY");

@@ -137,7 +137,8 @@ enum struct PlatformEventKind : uint8_t {
     // the watched directory ("src/text"; empty for the watched directory itself). The caller lists
     // it or checks its files.
     // is_subtree_changed: everything at or below `text` must be rechecked, because details were
-    // lost or the watched directory itself was moved or removed.
+    // lost, the watched directory itself was moved or removed, or the system answered the watch
+    // after platform_watch_directory had returned.
     // A directory is reported once per call of platform_wait_events. At most
     // PLATFORM_WATCH_CHANGE_LIMIT directories are held per watch; beyond that they collapse into
     // one event with empty text and is_subtree_changed. A directory whose `text` would be longer
@@ -205,7 +206,11 @@ struct WindowState {
 // False, with nothing created, when the system gives no Metal device or no window, when a platform
 // exists already, or when the headless size is not 1 to 16384 pixels each way or the headless scale
 // factor is not above 0 and at most 16.
+// Raises the limit of open files of the process, which is 256 when the Finder or the Dock starts
+// it, to the smaller of its hard limit and what the system gives one process
+// (kern.maxfilesperproc), and never lowers it: see platform_watch_directory for what watches hold.
 bool platform_create(const PlatformOptions *options);
+// Removes every watch as platform_unwatch_directory does, without waiting for the system.
 void platform_destroy();
 // Runs AppKit's loop; returns after platform_stop_system_loop.
 void platform_run_system_loop();
@@ -318,11 +323,40 @@ bool platform_choose_save_path(String suggested_directory, String suggested_name
 constexpr uint32_t PLATFORM_WATCH_LIMIT = 64;
 constexpr uint32_t PLATFORM_WATCH_CHANGE_LIMIT = 256;
 constexpr uint64_t PLATFORM_WATCH_PATH_SIZE_LIMIT = 1024;
+// The longest that platform_watch_directory waits for the system's answer: four times what the
+// answer takes while the system is idle (half a millisecond).
+constexpr uint64_t PLATFORM_WATCH_START_WAIT_NANOSECONDS = 2000000;
+// After this time a watch that the system refused asks again.
+constexpr uint64_t PLATFORM_WATCH_RETRY_NANOSECONDS = 5000000000;
 
 // Starts reporting changes at or below the directory `path` (resolved, see file_path_resolve) as
 // DirectoryChange events, grouped over about a quarter of a second. Returns the watch id, or
-// INVALID_INDEX when PLATFORM_WATCH_LIMIT is reached or the directory cannot be watched.
+// INVALID_INDEX when PLATFORM_WATCH_LIMIT watches exist or the directory cannot be watched.
+//
+// The system is asked on a thread of the platform, one watch after the other, and takes many
+// seconds to answer while it is busy. The call reads the status of `path` and then waits for the
+// answer for at most PLATFORM_WATCH_START_WAIT_NANOSECONDS (the thread wakes up to a millisecond
+// after that), and not at all while an earlier watch still waits for its answer.
+// - Answered within the wait: the watch reports every change after the call, and the answer is
+//   not reported. When the system refuses, INVALID_INDEX is returned.
+// - Answered later: the id is returned all the same. When the system has answered, the watch
+//   reports one DirectoryChange with empty text and is_subtree_changed, which stands for whatever
+//   changed since the call, and from then on every change. When the system refuses, the watch
+//   stays, reports nothing, and asks again every PLATFORM_WATCH_RETRY_NANOSECONDS for as long as
+//   it exists; the first answer that is no refusal is reported in the same way.
+// So a caller that reads the directory after the call misses no change in either case: whatever
+// changes after that reading is followed by a DirectoryChange at or above it, at the latest when
+// the system has answered. No caller is told that an answer is late or was refused. The system
+// may also report a change that was made up to a second before it was asked.
+//
+// A watch holds one file descriptor for every directory from "/" down to `path` and 3 more:
+// PLATFORM_WATCH_LIMIT watches of directories 12 levels below "/" hold 1024.
 uint32_t platform_watch_directory(String path);
-// When this returns, no DirectoryChange of the watch is delivered any more, and its id is free for
-// the next platform_watch_directory. An id that names no watch is ignored.
+// When this returns, no DirectoryChange of the watch is delivered any more, pending ones included,
+// and its id is free for the next platform_watch_directory. An id that names no watch is ignored.
+// Never waits for the system, whatever the state of the watch: one that has not asked the system
+// yet never does, and what the system holds for the others is given back on a thread of the
+// platform. PLATFORM_WATCH_LIMIT counts the watches that exist. For a moment after this call, and
+// after platform_destroy, the removed watches still hold their file descriptors, and one that was
+// removed while the system was asked holds them until the system has answered.
 void platform_unwatch_directory(uint32_t watch_id);

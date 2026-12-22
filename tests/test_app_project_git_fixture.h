@@ -16,13 +16,16 @@ constexpr uint64_t GIT_OUTPUT_ARENA_SIZE = 4ull << 30;
 constexpr uint64_t GIT_SMALL_OUTPUT_CAPACITY = 1ull << 16;
 
 // As test_git_end_test, for tests that end watches. A watch holds a descriptor per directory of its
-// path, and the system closes them on a thread of its own: some milliseconds after
-// platform_unwatch_directory returned, and seconds after on a busy machine. So the count waits up
-// to 3 s for them, and when it falls below what was counted first (the watches of the first run
-// were still open then), the lower count is what the tests after it are held to.
+// path. The platform gives a removed watch back to the system on a thread of its own, and the
+// system closes the descriptors on another: some milliseconds after platform_unwatch_directory
+// returned, and many seconds after on a busy machine. So the count waits for them, up to two
+// minutes and up to 3 s once a test has left descriptors open, and when it falls below what was
+// counted first (the watches of the first run were still open then), the lower count is what the
+// tests after it are held to.
 static inline void end_test(const char *test_name) {
     static uint64_t last_nanoseconds = 0;
     static uint32_t descriptor_count = 0;
+    static uint64_t wait_nanoseconds = 120000000000ull;
     uint64_t start_nanoseconds = time_now_nanoseconds();
     if (last_nanoseconds == 0) {
         // The first count is taken when the number has stayed the same for a fifth of a second.
@@ -38,12 +41,15 @@ static inline void end_test(const char *test_name) {
     } else {
         printf("%-44s %8.0f ms\n", test_name, (double)(start_nanoseconds - last_nanoseconds) / 1e6);
         uint32_t count = test_git_descriptor_count();
-        while (count > descriptor_count && time_now_nanoseconds() - start_nanoseconds < 3000000000ull) {
+        while (count > descriptor_count && time_now_nanoseconds() - start_nanoseconds < wait_nanoseconds) {
             usleep(1000);
             count = test_git_descriptor_count();
         }
         CHECK(count <= descriptor_count);
-        if (count > descriptor_count) printf("  %s left %u descriptors open\n", test_name, count - descriptor_count);
+        if (count > descriptor_count) {
+            printf("  %s left %u descriptors open\n", test_name, count - descriptor_count);
+            wait_nanoseconds = 3000000000ull;
+        }
         descriptor_count = minimum(descriptor_count, count);
     }
     last_nanoseconds = time_now_nanoseconds();

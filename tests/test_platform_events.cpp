@@ -729,8 +729,17 @@ static bool watch_wait_one(uint32_t watch_id, const char *directory) {
     return watch_wait(&expectation, 1);
 }
 
+// Waits until the system has answered every watch, so that what a watch reports for a late answer
+// is not taken for a change.
+static void watch_starts_wait() {
+    uint64_t start = time_now_nanoseconds();
+    while (platform_test_unfinished_watch_start_count() > 0 && seconds_since(start) < 120.0) sleep_nanoseconds(1000000);
+    CHECK(platform_test_unfinished_watch_start_count() == 0);
+}
+
 // Lets the changes made so far arrive, and forgets them.
 static void watch_settle() {
+    watch_starts_wait();
     uint64_t start = time_now_nanoseconds();
     while (seconds_since(start) < 0.7) platform_wait_events(events, EVENT_CAPACITY, 0.1);
 }
@@ -1266,6 +1275,7 @@ static void test_watch_reuse() {
             watch_ids[index] = platform_watch_directory(busy_root);
             CHECK(watch_ids[index] != INVALID_INDEX);
         }
+        watch_starts_wait();
         // Changes all the while. The system groups them over a quarter of a second, so the removals
         // below begin when the first reports are due, a little later in every round.
         uint64_t start = time_now_nanoseconds();
@@ -1275,12 +1285,16 @@ static void test_watch_reuse() {
             file_index += 1;
             sleep_nanoseconds(1000000);
         }
+        // The new watches are silent: one that the system answers late would report its whole
+        // directory, which is what a report of a removed watch looks like under the new one.
+        platform_test_silence_watches(true);
         for (uint32_t index = 0; index < WATCH_COUNT; index += 1) {
             file_write(busy_root, "even", "y");
             platform_unwatch_directory(watch_ids[index]);
             uint32_t watch_id = platform_watch_directory(quiet_root);
             is_id_reused = is_id_reused && watch_id == watch_ids[index];
         }
+        platform_test_silence_watches(false);
         // What the removed watches had collected went with them, and nothing changes below the new ones.
         uint64_t wait_start = time_now_nanoseconds();
         while (seconds_since(wait_start) < 0.35) {
@@ -1296,6 +1310,7 @@ static void test_watch_reuse() {
     }
     // The same without the removals shows that the changes above were being reported.
     uint32_t watch_id = platform_watch_directory(busy_root);
+    watch_settle();
     uint64_t start = time_now_nanoseconds();
     while (reported_count == 0 && seconds_since(start) < PATIENCE_SECONDS) {
         file_write(busy_root, "even", "z");

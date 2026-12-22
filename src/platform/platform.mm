@@ -1,4 +1,6 @@
 #import <Cocoa/Cocoa.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
 
 #include "base/string.h"
 #include "platform/platform_internal.h"
@@ -14,14 +16,15 @@
 //
 // Main loop thread (started by the application): calls every public function except
 // platform_create, platform_run_system_loop and platform_destroy. It owns the renderer (device,
-// pipeline, textures, instance buffers, the last frame) and the FSEvents streams. What it wants
+// pipeline, textures, instance buffers, the last frame). What it wants
 // from AppKit it writes into PlatformShared and hands over as a request; it waits for the requests
 // that return something (clipboard, panels) or must be finished (ending a composition).
 //
 // Drawable thread: calls -[CAMetalLayer nextDrawable] and nothing else (platform_render.mm).
 //
-// Watch queue: a serial dispatch queue on which FSEvents delivers; it only adds changed
-// directories to PlatformShared.watches (platform_watch.mm).
+// Start queue and watch queue: two serial dispatch queues that own the FSEvents streams. The first
+// asks the system to start them; on the second they deliver, which only adds changed directories
+// to PlatformShared.watches, and end (platform_watch.mm).
 //
 // PlatformShared (platform_internal.h) holds everything two threads touch, guarded by its one
 // mutex; its two atomics are the exceptions. platform_wake may be called from any thread.
@@ -414,9 +417,32 @@ static void shared_reset(bool is_headless) {
     pthread_mutex_unlock(&shared->mutex);
 }
 
+// Raises the limit of open files of the process as platform_watch_directory describes.
+static void file_descriptor_limit_raise() {
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
+    rlim_t fallback_limit = minimum<rlim_t>(limit.rlim_max, OPEN_MAX);
+    rlim_t raised_limit = fallback_limit;
+    int process_limit = 0;
+    size_t process_limit_size = sizeof(process_limit);
+    if (sysctlbyname("kern.maxfilesperproc", &process_limit, &process_limit_size, nullptr, 0) == 0 && process_limit > 0) {
+        raised_limit = minimum<rlim_t>(limit.rlim_max, (rlim_t)process_limit);
+    }
+    rlim_t current_limit = limit.rlim_cur;
+    if (raised_limit > current_limit) {
+        limit.rlim_cur = raised_limit;
+        if (setrlimit(RLIMIT_NOFILE, &limit) == 0) return;
+    }
+    if (fallback_limit > current_limit) {
+        limit.rlim_cur = fallback_limit;
+        setrlimit(RLIMIT_NOFILE, &limit);
+    }
+}
+
 bool platform_create(const PlatformOptions *options) {
     PlatformShared *shared = &platform_shared;
     if (shared->is_created) return false;
+    file_descriptor_limit_raise();
     if (options->is_headless) {
         bool is_size_valid = options->headless_width >= 1 && options->headless_width <= PLATFORM_TEXTURE_SIZE_LIMIT &&
                              options->headless_height >= 1 && options->headless_height <= PLATFORM_TEXTURE_SIZE_LIMIT;

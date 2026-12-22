@@ -12,6 +12,47 @@ bool platform_test_push_event(const PlatformEvent *event);
 // way the watch does when the system reports it. Callable from any thread.
 void platform_test_add_watch_change(uint32_t watch_id, String directory, bool is_subtree_changed);
 
+// The five settings below belong to the process, not to a platform: they are callable at any time
+// from the main loop thread and stay as they are across platform_destroy and platform_create.
+
+// Every start of a watch waits `delay_nanoseconds` before it asks the system, as a busy system
+// makes it wait; 0, the default, for none. Starts that are waiting follow the new delay at once,
+// counted from when they began to wait.
+void platform_test_set_watch_start_delay(uint64_t delay_nanoseconds);
+
+// platform_watch_directory waits `wait_nanoseconds` for the system's answer instead of
+// PLATFORM_WATCH_START_WAIT_NANOSECONDS. With UINT64_MAX it waits until the answer, however long
+// that takes and also behind earlier starts: no watch is answered late then, and none reports the
+// change of its whole directory for that. For tests that count what a watch reports.
+void platform_test_set_watch_start_wait(uint64_t wait_nanoseconds);
+
+// Every report of the system to a watch waits `delay_nanoseconds` on the thread it arrives on
+// before it is looked at, so that the reports behind it are still on their way when the test goes
+// on; 0, the default, for none.
+void platform_test_set_watch_report_delay(uint64_t delay_nanoseconds);
+
+// The next `start_count` starts of watches are refused the way the system refuses one, without
+// asking it, and a refused watch asks again after `retry_nanoseconds` instead of
+// PLATFORM_WATCH_RETRY_NANOSECONDS.
+void platform_test_refuse_watch_starts(uint32_t start_count, uint64_t retry_nanoseconds);
+
+// While set, platform_watch_directory hands out ids exactly as always but never asks the system:
+// such a watch reports only what platform_test_add_watch_change adds, for as long as it exists.
+// The default is that the system is asked.
+void platform_test_silence_watches(bool should_silence);
+
+// Whether platform_watch_directory returned the id of this watch before the system had answered,
+// so that the watch reports the change of its whole directory when it has.
+bool platform_test_is_watch_late(uint32_t watch_id);
+
+// The number of starts of watches that asked the system since the platform was created.
+uint64_t platform_test_asked_watch_start_count();
+
+// The number of starts that are not finished, for whatever watch and platform of the process:
+// those that wait for an earlier one or for the system's answer, and those of refused watches
+// that will ask again. At 0 every watch that exists either reports or is silent.
+uint32_t platform_test_unfinished_watch_start_count();
+
 // Names the key with the virtual key code `key_code`, pressed with `modifiers`, the way KeyPress
 // does under the keyboard layout with the input source id `layout_identifier`
 // ("com.apple.keylayout.German"). False when the system has no such layout. Called from the thread
