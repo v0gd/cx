@@ -31,6 +31,17 @@ inline bool test_is_footprint_judged() {
 #endif
 }
 
+// Whether a time tells how much work the code under test does. It does not in a build with
+// ThreadSanitizer, in which every access to memory takes several times as long and a process that
+// ends waits a second first.
+inline bool test_is_time_judged() {
+#if __has_feature(thread_sanitizer)
+    return false;
+#else
+    return true;
+#endif
+}
+
 // A new empty directory below $TMPDIR for the files a test creates: a test directory. The path is
 // allocated in `arena`. Sets GIT_CEILING_DIRECTORIES for this process and the commands it runs, so
 // that a git program started inside a test directory never finds a repository outside of them, and

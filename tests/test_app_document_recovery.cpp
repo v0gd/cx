@@ -422,7 +422,7 @@ static void test_cost_of_recovery_files() {
            (double)start_frame_nanoseconds / 1.0e6);
     CHECK(write_count >= 6);
     CHECK(bytes_per_second <= (double)DOCUMENT_RECOVERY_BYTES_PER_SECOND * 1.05);
-    CHECK(start_frame_nanoseconds < 2000000);
+    CHECK(start_frame_nanoseconds < 2000000 || !test_is_time_judged());
     app_end();
 }
 

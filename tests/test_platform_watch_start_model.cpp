@@ -1358,7 +1358,7 @@ static void test_quit(const char *executable_path) {
         "measure: %u processes quit with starts queued, in progress, refused or reports arriving: the longest took %.1f ms "
         "to end, all took %.1f s\n",
         round_count * (uint32_t)QuitWay::Count, (double)longest_quit_nanoseconds / 1.0e6, seconds_since(start));
-    CHECK(longest_quit_nanoseconds < 2000 * MILLISECOND);
+    CHECK(longest_quit_nanoseconds < 2000 * MILLISECOND || !test_is_time_judged());
 }
 
 static uint64_t part_start_nanoseconds;

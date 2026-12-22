@@ -239,6 +239,13 @@ static void run_trial(const Trial *trial, uint64_t seed) {
             is_project_closed = is_project_closed || (delivery == Delivery::Closed && request == Request::ProjectClose);
         }
         bool is_under_way = strip()->replace_state != FindStripReplaceState::Idle;
+        // A closing that waited is carried out when the replace all has ended. One that has
+        // nothing to ask is over then, before a request of a later frame comes.
+        if (final_request != Request::None && app.closing.kind == ClosingKind::None && !app.should_quit) {
+            is_tab_closed = is_tab_closed || final_request == Request::TabClose;
+            is_project_closed = is_project_closed || final_request == Request::ProjectClose;
+            final_request = Request::None;
+        }
         if (is_under_way && final_request != Request::None) {
             // The closing waits: nothing is asked, nothing is closed, and the status line says what
             // happens then, unless it shows a warning that came meanwhile.

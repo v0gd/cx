@@ -22,7 +22,9 @@ static void begin_empty() {
 
 static uint32_t used_job_count() {
     uint32_t count = 0;
+    pthread_mutex_lock(&app.jobs.queue.mutex);
     for (uint32_t index = 0; index < JOB_LIMIT; index += 1) count += app.jobs.queue.states[index] != JobState::Free ? 1 : 0;
+    pthread_mutex_unlock(&app.jobs.queue.mutex);
     return count;
 }
 

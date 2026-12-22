@@ -38,7 +38,7 @@ endif()
 
 enable_testing()
 
-if(CX_SANITIZE MATCHES "address|thread")
+if(CX_SANITIZE MATCHES "address")
     set(GUARDED_TEST_ENVIRONMENT "CX_GUARD_MEMORY=1")
 else()
     set(GUARDED_TEST_ENVIRONMENT "CX_GUARD_MEMORY=1;DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
@@ -52,8 +52,10 @@ endif()
 # Every tests/test_<name>.cpp and tests/test_<name>_<part>.cpp (or .mm) becomes a test executable
 # of the same name with its own main(), registered with ctest twice: as <name>_<part>, and as
 # <name>_<part>_guarded, which runs it with every arena allocation as its own block under Guard
-# Malloc (see base/memory.h). A build with AddressSanitizer or ThreadSanitizer has its own
-# allocator, with which Guard Malloc does not start: there the sanitizer watches the blocks.
+# Malloc (see base/memory.h). A build with AddressSanitizer has its own allocator, with which Guard
+# Malloc does not start: there the sanitizer watches the blocks. A build with ThreadSanitizer has
+# no second test: its runtime ends a process whose memory leaves the part of the address space it
+# watches ("mmap at bad address"), which the blocks of a large guarded test do.
 # NO_GUARDED_TESTS leaves the second one out, for tests that spend their time inside system
 # frameworks.
 function(cx_module name)
@@ -82,7 +84,7 @@ function(cx_module name)
         target_link_libraries(${test_target} PRIVATE cx_${name})
         add_test(NAME ${test_name} COMMAND ${test_target} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
         set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
-        if(NOT MODULE_NO_GUARDED_TESTS)
+        if(NOT MODULE_NO_GUARDED_TESTS AND NOT CX_SANITIZE MATCHES "thread")
             add_test(NAME ${test_name}_guarded COMMAND ${test_target} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
             set_tests_properties(${test_name}_guarded PROPERTIES TIMEOUT 1800 ENVIRONMENT "${GUARDED_TEST_ENVIRONMENT}")
         endif()
