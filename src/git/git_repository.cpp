@@ -709,7 +709,7 @@ GitResult git_repository_open(GitRepository *repository, String path) {
     repository->object_id_size = GIT_SHA1_SIZE;
 
     GitDiscovery *discovery = (GitDiscovery *)arena_allocate(&repository->scratch, sizeof(GitDiscovery), alignof(GitDiscovery));
-    ASSERT(discovery != nullptr);
+    if (discovery == nullptr) return GitResult::LimitExceeded;
     GitResult result = git_discovery_run(path, discovery);
     if (result == GitResult::Ok) {
         GitPathBuffer info_exclude_path = discovery->common_directory_path;

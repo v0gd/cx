@@ -45,6 +45,14 @@ static void app_documents_start_check(App *app) {
     if (item_count == 0) return;
     uint32_t job_index = job_allocate(app, (uint8_t)JobKind::DocumentCheck);
     if (job_index == INVALID_INDEX) return;
+    // A check that holds the last free job finds a changed file and no job to load it with, and
+    // would be started again at once, round after round: it waits until a second job is free.
+    uint32_t spare_job_index = job_allocate(app, (uint8_t)JobKind::DocumentLoad);
+    if (spare_job_index == INVALID_INDEX) {
+        job_discard(app, job_index);
+        return;
+    }
+    job_discard(app, spare_job_index);
     Job *job = &app->jobs.items[job_index];
     DocumentCheckItem *items = arena_allocate_array<DocumentCheckItem>(&job->arena, item_count);
     bool has_room = items != nullptr;

@@ -438,7 +438,7 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
             uint64_t batch_count = minimum<uint64_t>(draw_list->batches.count, DRAW_BATCH_LIMIT);
             if (!instance_buffer_fill(buffer_index, draw_list->instances.items, instance_count)) instance_count = 0;
             DrawBatch *batches = array_append(&last_batches, batch_count);
-            if (batch_count > 0) memcpy(batches, draw_list->batches.items, batch_count * sizeof(DrawBatch));
+            if (batches != nullptr && batch_count > 0) memcpy(batches, draw_list->batches.items, batch_count * sizeof(DrawBatch));
         }
         last_frame = {true, true, buffer_index, instance_count, background};
 

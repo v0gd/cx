@@ -755,8 +755,9 @@ static void diff_lines_match_lines(DiffLinesState *state, Arena *scratch) {
 // them to cover it when the array is full.
 static void diff_lines_append_hunk(Array<DiffHunk> *hunks, uint64_t first_hunk, uint64_t base_first_line, uint64_t base_line_count,
                                    uint64_t document_first_line, uint64_t document_line_count, bool *is_complete) {
-    if (hunks->count < hunks->capacity) {
-        *array_append(hunks) = {base_first_line, base_line_count, document_first_line, document_line_count};
+    DiffHunk *hunk = array_append(hunks);
+    if (hunk != nullptr) {
+        *hunk = {base_first_line, base_line_count, document_first_line, document_line_count};
         return;
     }
     *is_complete = false;

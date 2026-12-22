@@ -412,7 +412,7 @@ void project_files_handle_job(App *app, uint32_t job_index) {
             StringBuilder message = status_line_begin_message(app, MessageKind::Error);
             string_builder_append(&message, string_literal("cannot list the files of "));
             status_line_append_path(&message, project_path(app, job->project_index));
-            string_builder_append(&message, string_literal(": out of memory"));
+            string_builder_append(&message, string_literal(": not enough memory is set aside for it"));
             status_line_end_message(app, &message);
         }
         return;

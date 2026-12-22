@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "base/base.h"
 
 uint64_t memory_round_up_to_page(uint64_t size);
@@ -20,6 +22,94 @@ void memory_set_writable(uint8_t *memory, uint64_t size, bool is_writable);
 // rewinding frees the blocks. Run under Guard Malloc (DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib)
 // so that touching memory past an allocation, or after it was rewound, faults at that instruction.
 bool memory_is_guarded();
+
+// Hooks for tests: memory that runs out where no data can make it run out. The product never
+// starts a test, and all it pays is the read of memory_test_is_started, joined into the branch
+// that arena_allocate, array_append, array_insert and hash_index_insert take anyway when they have
+// no room: no further branch, no call.
+//
+// While a test is started, every such call that has room is an allocation. The allocations of the
+// thread that called memory_test_start are numbered from 0 in the sequence `own`, those of all
+// other threads together in the sequence `others`: the jobs on worker threads, whose numbers are
+// exact while one job runs at a time. A refused allocation returns its failure value as if there
+// were no room, and changes nothing. Code that uses the result of an allocation without a check
+// faults on a refusal only in a build that is not optimized: an optimizing compiler takes a pointer
+// that is dereferenced for non-null and drops the refusal. So a test that refuses allocations has
+// to run in such a build too.
+//
+// Which containers. Code that has made sure of its room beforehand (an arena created for exactly
+// what it will hold, a count checked before a change that must not stop halfway, a size proved by
+// a static_assert) holds the result of its allocation to an ASSERT, and refusing that one would
+// break an invariant no data can break. So a test names the arenas, arrays and hash indexes
+// whose allocations count (MemoryTest.containers): those that are filled by what the user
+// controls and whose users must take a failure. Allocations from every other container are
+// neither numbered nor refused. With no container named, all of them count.
+//
+// A site is a number, never 0, that is equal for allocations reached through the same
+// MemoryTest.site_depth nearest callers; it holds for one run of the process. The callers are
+// those the build has: one that inlines has fewer functions between an allocation and whoever
+// asked for it, so the same depth reaches further out. Which allocations
+// are refused is said per sequence, in one of two ways: with `refused_site` 0 those numbered
+// [first_refused, first_refused + refused_count) in the sequence; with a site, the allocations
+// made at that site are numbered among themselves and those in that range are refused, which stays
+// exact for one job while other threads allocate as well.
+struct MemoryTestSequence {
+    uint64_t refused_site;
+    uint64_t first_refused;
+    uint64_t refused_count;
+    // Receives the site of every allocation in order while it has room; may be null.
+    uint64_t *sites;
+    uint64_t site_capacity;
+};
+
+constexpr uint32_t MEMORY_TEST_SITE_DEPTH_LIMIT = 16;
+
+struct MemoryTest {
+    MemoryTestSequence own;
+    MemoryTestSequence others;
+    // The Arena, Array and HashIndex structs whose allocations count, ascending by address; valid
+    // while the test is started.
+    const void *const *containers;
+    uint32_t container_count;
+    uint32_t site_depth;          // at most MEMORY_TEST_SITE_DEPTH_LIMIT; with 0 no sites are computed
+    bool should_print_refusals;   // the callers of every refused allocation go to standard error
+};
+
+// What happened in a sequence since memory_test_start, refused allocations included.
+struct MemoryTestCounts {
+    uint64_t allocation_count;
+    uint64_t refused_site_allocation_count;
+    uint64_t refusal_count;
+};
+
+extern std::atomic<bool> memory_test_is_started;
+// Starts counting from 0 with the calling thread as the one of `own`. `test` is copied; its site
+// buffers stay valid for as long as another thread may allocate.
+void memory_test_start(const MemoryTest *test);
+// From now on nothing is counted or refused. An allocation that another thread is making at this
+// moment may still be counted.
+void memory_test_stop();
+// While set, the allocations of the calling thread, which called memory_test_start, are neither
+// counted nor refused: for what the test itself allocates between its calls of the code under test.
+void memory_test_set_own_thread_exempt(bool is_exempt);
+// The counts of the test that was started last, also after it was stopped.
+void memory_test_read_counts(MemoryTestCounts *own, MemoryTestCounts *others);
+// Where the test that was started last refused its first allocation: the return addresses from
+// memory_test_refuses_allocation outwards, at most MEMORY_TEST_REFUSAL_CALLER_LIMIT of them and
+// `callers_capacity`. Returns their count, 0 when nothing was refused. For a test that names the
+// function a refusal was made in; called when no other thread allocates.
+constexpr uint32_t MEMORY_TEST_REFUSAL_CALLER_LIMIT = 16;
+uint32_t memory_test_read_first_refusal(const void **callers, uint32_t callers_capacity);
+// For the four allocating functions only: counts one allocation from `container` and says whether
+// it is refused.
+bool memory_test_refuses_allocation(const void *container);
+
+// Whether an allocation from `container` fails: it has no room, or a test refuses it.
+inline bool memory_is_allocation_refused(const void *container, bool has_no_room) {
+    if (!(has_no_room | memory_test_is_started.load(std::memory_order_relaxed))) [[likely]]
+        return false;
+    return has_no_room || memory_test_refuses_allocation(container);
+}
 
 // A growable array of plain structs whose storage never moves: address space for `capacity` items is
 // reserved at creation, and `capacity` is the hard limit. Appending never moves an item; array_insert
@@ -56,7 +146,7 @@ template <typename T> void array_destroy(Array<T> *array) {
 // Appends `count` zero-filled items and returns the first one, or nullptr (array unchanged) when
 // that would exceed capacity.
 template <typename T> T *array_append(Array<T> *array, uint64_t count = 1) {
-    if (count > array->capacity - array->count) return nullptr;
+    if (memory_is_allocation_refused(array, count > array->capacity - array->count)) return nullptr;
     T *first = array->items + array->count;
     memset((void *)first, 0, count * sizeof(T));
     array->count += count;
@@ -67,7 +157,7 @@ template <typename T> T *array_append(Array<T> *array, uint64_t count = 1) {
 // item, or nullptr (array unchanged) when that would exceed capacity.
 template <typename T> T *array_insert(Array<T> *array, uint64_t index, uint64_t count = 1) {
     ASSERT(index <= array->count);
-    if (count > array->capacity - array->count) return nullptr;
+    if (memory_is_allocation_refused(array, count > array->capacity - array->count)) return nullptr;
     T *first = array->items + index;
     memmove((void *)(first + count), (const void *)first, (array->count - index) * sizeof(T));
     memset((void *)first, 0, count * sizeof(T));

@@ -507,9 +507,14 @@ SessionParseResult session_content_parse(String text, Arena *arena, SessionConte
     uint64_t needed_size =
         sizeof(SessionProject) * SESSION_PROJECT_LIMIT + sizeof(SessionTab) * SESSION_TAB_LIMIT + 2 * text.size + 64;
     if (arena->reserved_size - arena->used_size < needed_size) return SessionParseResult::ArenaFull;
+    uint64_t used_size = arena->used_size;
     content->projects = arena_allocate_array<SessionProject>(arena, SESSION_PROJECT_LIMIT);
     content->tabs = arena_allocate_array<SessionTab>(arena, SESSION_TAB_LIMIT);
-    ASSERT(content->projects != nullptr && content->tabs != nullptr);
+    if (content->projects == nullptr || content->tabs == nullptr) {
+        arena_rewind(arena, used_size);
+        *content = {};
+        return SessionParseResult::ArenaFull;
+    }
 
     SessionParser parser = {};
     parser.kind = SessionBlockKind::Header;

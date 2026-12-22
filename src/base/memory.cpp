@@ -1,6 +1,7 @@
 #include "base/memory.h"
 
 #include <cstdlib>
+#include <execinfo.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -61,6 +62,102 @@ bool memory_is_guarded() {
     return is_guarded;
 }
 
+struct MemoryTestCounters {
+    std::atomic<uint64_t> allocation_count;
+    std::atomic<uint64_t> refused_site_allocation_count;
+    std::atomic<uint64_t> refusal_count;
+};
+
+std::atomic<bool> memory_test_is_started;
+static MemoryTest memory_test;
+static MemoryTestCounters memory_test_counters[2];   // own, others
+static std::atomic<bool> memory_test_has_refusal;
+static void *memory_test_refusal_callers[MEMORY_TEST_REFUSAL_CALLER_LIMIT];
+static std::atomic<uint32_t> memory_test_refusal_caller_count;
+static thread_local bool memory_test_is_own_thread;
+static thread_local bool memory_test_is_own_thread_exempt;
+
+void memory_test_start(const MemoryTest *test) {
+    ASSERT(!memory_test_is_started.load() && test->site_depth <= MEMORY_TEST_SITE_DEPTH_LIMIT);
+    for (MemoryTestCounters &counters : memory_test_counters) {
+        counters.allocation_count.store(0);
+        counters.refused_site_allocation_count.store(0);
+        counters.refusal_count.store(0);
+    }
+    memory_test_has_refusal.store(false);
+    memory_test_refusal_caller_count.store(0);
+    memory_test = *test;
+    memory_test_is_own_thread = true;
+    memory_test_is_own_thread_exempt = false;
+    memory_test_is_started.store(true);
+}
+
+void memory_test_stop() {
+    memory_test_is_started.store(false);
+    memory_test_is_own_thread = false;
+}
+
+void memory_test_set_own_thread_exempt(bool is_exempt) {
+    memory_test_is_own_thread_exempt = is_exempt;
+}
+
+void memory_test_read_counts(MemoryTestCounts *own, MemoryTestCounts *others) {
+    MemoryTestCounts *counts[2] = {own, others};
+    for (uint32_t index = 0; index < 2; index += 1) {
+        counts[index]->allocation_count = memory_test_counters[index].allocation_count.load();
+        counts[index]->refused_site_allocation_count = memory_test_counters[index].refused_site_allocation_count.load();
+        counts[index]->refusal_count = memory_test_counters[index].refusal_count.load();
+    }
+}
+
+uint32_t memory_test_read_first_refusal(const void **callers, uint32_t callers_capacity) {
+    uint32_t count = minimum(memory_test_refusal_caller_count.load(), callers_capacity);
+    for (uint32_t index = 0; index < count; index += 1) callers[index] = memory_test_refusal_callers[index];
+    return count;
+}
+
+__attribute__((noinline)) bool memory_test_refuses_allocation(const void *container) {
+    // A thread that read the flag just before memory_test_stop arrives here once more.
+    if (!memory_test_is_started.load() || memory_test_is_own_thread_exempt) return false;
+    if (memory_test.container_count > 0) {
+        uint32_t first = 0;
+        uint32_t count = memory_test.container_count;
+        while (count > 1) {
+            uint32_t half = count / 2;
+            if ((uint64_t)memory_test.containers[first + half] <= (uint64_t)container) first += half;
+            count -= half;
+        }
+        if (memory_test.containers[first] != container) return false;
+    }
+    const MemoryTestSequence *sequence = memory_test_is_own_thread ? &memory_test.own : &memory_test.others;
+    MemoryTestCounters *counters = &memory_test_counters[memory_test_is_own_thread ? 0 : 1];
+    uint64_t number = counters->allocation_count.fetch_add(1);
+    // The callers behind this function itself.
+    void *callers[MEMORY_TEST_SITE_DEPTH_LIMIT + 1];
+    uint64_t site = 0;
+    if (memory_test.site_depth > 0) {
+        int32_t caller_count = backtrace(callers, (int32_t)memory_test.site_depth + 1);
+        for (int32_t index = 1; index < caller_count; index += 1) site = hash_uint64(site ^ (uint64_t)callers[index]);
+        if (site == 0) site = 1;
+        if (number < sequence->site_capacity) sequence->sites[number] = site;
+    }
+    if (sequence->refused_site != 0) {
+        if (site != sequence->refused_site) return false;
+        number = counters->refused_site_allocation_count.fetch_add(1);
+    }
+    if (number < sequence->first_refused || number - sequence->first_refused >= sequence->refused_count) return false;
+    counters->refusal_count.fetch_add(1);
+    if (!memory_test_has_refusal.exchange(true)) {
+        int32_t caller_count = backtrace(memory_test_refusal_callers, (int32_t)MEMORY_TEST_REFUSAL_CALLER_LIMIT);
+        memory_test_refusal_caller_count.store((uint32_t)caller_count);
+    }
+    if (memory_test.should_print_refusals) {
+        void *all_callers[32];
+        backtrace_symbols_fd(all_callers, backtrace(all_callers, 32), 2);
+    }
+    return true;
+}
+
 constexpr uint64_t ARENA_GUARD_BLOCK_LIMIT = 1 << 24;
 constexpr uint64_t HEAP_ALIGNMENT = 16;
 
@@ -95,8 +192,10 @@ static uint8_t *arena_allocate_guard_block(Arena *arena, uint64_t size, uint64_t
         // Right-aligned in the block: Guard Malloc puts the inaccessible page directly after the block.
         memory = (uint8_t *)((uint64_t)(block + block_size - size) & ~(alignment - 1));
     }
-    ArenaGuardBlock *guard_block = array_append(&arena->guard_blocks);
-    ASSERT(guard_block != nullptr);
+    // Not array_append: this is no allocation that a test counts or refuses.
+    ASSERT(arena->guard_blocks.count < arena->guard_blocks.capacity);
+    ArenaGuardBlock *guard_block = &arena->guard_blocks.items[arena->guard_blocks.count];
+    arena->guard_blocks.count += 1;
     guard_block->block = block;
     guard_block->used_size_before = used_size_before;
     return memory;
@@ -106,7 +205,8 @@ uint8_t *arena_allocate(Arena *arena, uint64_t size, uint64_t alignment) {
     ASSERT(alignment != 0 && (alignment & (alignment - 1)) == 0);
     uint64_t used_size_before = arena->used_size;
     uint64_t start = (arena->used_size + alignment - 1) & ~(alignment - 1);
-    if (start > arena->reserved_size || size > arena->reserved_size - start) return nullptr;
+    if (memory_is_allocation_refused(arena, start > arena->reserved_size || size > arena->reserved_size - start))
+        return nullptr;
     arena->used_size = start + size;
     uint8_t *memory = memory_is_guarded() ? arena_allocate_guard_block(arena, size, alignment, used_size_before)
                                           : arena->memory + start;
@@ -168,7 +268,7 @@ void hash_index_clear(HashIndex *index) {
 
 bool hash_index_insert(HashIndex *index, uint64_t key, uint32_t value) {
     ASSERT(value != INVALID_INDEX);
-    if (index->entry_count >= index->entry_limit) return false;
+    if (memory_is_allocation_refused(index, index->entry_count >= index->entry_limit)) return false;
     uint64_t slot = hash_index_home_slot(index, key);
     while (index->stored_values[slot] != 0) slot = (slot + 1) & (index->slot_count - 1);
     index->keys[slot] = key;

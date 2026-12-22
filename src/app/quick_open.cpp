@@ -260,12 +260,17 @@ static void quick_open_choose_row(App *app, uint32_t row_index) {
     uint64_t used_size = arena->used_size;
     String path = path_join(project_path(app, quick_open->project_index), row_path(quick_open, row_index), arena);
     if (path.data == nullptr) {
-        status_line_set_message(app, MessageKind::Error, string_literal("cannot open the file: out of memory"));
+        status_line_set_message(app, MessageKind::Error,
+                                string_literal("cannot open the file: not enough memory is set aside for it"));
     } else if (app_open_path(app, path)) {
         String resolved_path = {};
         uint32_t tab_index = app_active_tab(app);
         bool is_resolved = quick_open->has_line && file_path_resolve(path, arena, &resolved_path) == FileResult::Ok;
         uint32_t document_index = is_resolved ? app_document_find(app, resolved_path) : INVALID_INDEX;
+        if (quick_open->has_line && !is_resolved) {
+            status_line_set_message(app, MessageKind::Warning,
+                                    string_literal("the line was not gone to: its file was not found again"));
+        }
         if (tab_index != INVALID_INDEX && document_index != INVALID_INDEX &&
             app->tabs[tab_index].document_index == document_index) {
             quick_open_set_target(app, tab_index);
@@ -307,6 +312,10 @@ bool quick_open_open_path_at_place(App *app, String path) {
     uint32_t tab_index = app_active_tab(app);
     bool is_resolved = file_path_resolve(file_path, arena, &resolved_path) == FileResult::Ok;
     uint32_t document_index = is_resolved ? app_document_find(app, resolved_path) : INVALID_INDEX;
+    if (!is_resolved) {
+        status_line_set_message(app, MessageKind::Warning,
+                                string_literal("the line was not gone to: its file was not found again"));
+    }
     if (tab_index != INVALID_INDEX && document_index != INVALID_INDEX &&
         app->tabs[tab_index].document_index == document_index) {
         quick_open->has_target = true;
@@ -586,7 +595,8 @@ void quick_open_handle_job(App *app, uint32_t job_index) {
         quick_open_set_matches(app, &result->search, pattern);
     } else if (result->result == QuickOpenSearchResult::ArenaFull) {
         quick_open->is_choice_waiting = false;
-        status_line_set_message(app, MessageKind::Error, string_literal("cannot search the files: out of memory"));
+        status_line_set_message(app, MessageKind::Error,
+                                string_literal("cannot search the files: not enough memory is set aside for it"));
     } else {
         // Cancelled for a pattern that the text has come back to since.
         quick_open->is_search_wanted = true;

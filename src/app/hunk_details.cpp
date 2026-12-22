@@ -121,6 +121,10 @@ static HunkDetailStep hunk_details_add(HunkDetails *details, const Layout *layou
         return HunkDetailStep::NoRoom;
     }
     HunkDetail *detail = array_insert(&details->details, index);
+    if (detail == nullptr) {
+        arena_rewind(&details->arena, arena_used_size);
+        return HunkDetailStep::NoRoom;
+    }
     detail->hunk = *hunk;
     detail->pairs = pairs;
     detail->pair_diffs = pair_diffs;
