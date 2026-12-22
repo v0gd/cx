@@ -100,8 +100,13 @@ static void check_case(uint32_t mode, ListKind list_kind, bool with_attribute, C
         counts->asked_with_loss += says_loss ? 1 : 0;
         if (app.question.is_open) CHECK(run("answer Replace\nwait"));
     }
-    CHECK(message_is("saved kept.txt") && !app.question.is_open);
-    CHECK(!app_document_is_unsaved(&app, active_document()));
+    // Extended attributes that the list keeps from being read are the one loss no question tells
+    // of: the message of the save does, whether or not the file had any.
+    bool is_warned = list_kind == ListKind::DenyReadAttributes && !says_loss;
+    CHECK(message_is(is_warned ? "saved kept.txt; its extended attributes cannot be read and were not kept"
+                               : "saved kept.txt"));
+    CHECK(app.status_line.message_kind == (is_warned ? MessageKind::Warning : MessageKind::Information));
+    CHECK(!app.question.is_open && !app_document_is_unsaved(&app, active_document()));
     app_end();
 
     // What the file kept. The list is read before the bits are changed, and it may be what keeps
@@ -115,10 +120,9 @@ static void check_case(uint32_t mode, ListKind list_kind, bool with_attribute, C
     CHECK(test_file_equals(path, string_literal("akept\n")));
     // The question said that the file loses both, or it said nothing of the kind: it is true
     // either way, for what the file had. The stated exception (DocumentQuestion::ReadOnlyFile):
-    // extended attributes that the list keeps from being read are lost without a word.
-    bool loses_attribute_unasked = list_kind == ListKind::DenyReadAttributes && !says_loss;
+    // extended attributes that the list keeps from being read are lost, and the message said so.
     CHECK(kept_entry_count == (says_loss ? 0 : entry_count));
-    if (with_attribute) CHECK(kept_attribute == (!says_loss && !loses_attribute_unasked));
+    if (with_attribute) CHECK(kept_attribute == (!says_loss && !is_warned));
     if (test_failure_count != failure_count) {
         fprintf(stderr,
                 "mode %04o, list %u, attribute %d: the process may %sread and may %swrite; the question %s; the file kept "

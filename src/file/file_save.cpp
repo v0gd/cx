@@ -346,14 +346,17 @@ static void temporary_file_remove(FileOperations *operations, int32_t directory_
     file_operation_unlink(operations, directory_descriptor, temporary_name);
 }
 
-static void attributes_keep(FileOperations *operations, int32_t old_descriptor, int32_t temporary_descriptor) {
+// False when the system denied reading the names or a value: the temporary file has not all of them.
+static bool attributes_keep(FileOperations *operations, int32_t old_descriptor, int32_t temporary_descriptor) {
     int64_t names_size = file_operation_list_attributes(operations, old_descriptor, nullptr, 0);
-    if (names_size <= 0 || (uint64_t)names_size > FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT) return;
+    if (names_size < 0 && error_is_denial(errno)) return false;
+    if (names_size <= 0 || (uint64_t)names_size > FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT) return true;
 
     // Room for the names, the zero byte that ends them whatever the file system returned, and one value.
     Arena arena = arena_create(2 * FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT + 1);
     char *names = (char *)arena_allocate(&arena, (uint64_t)names_size + 1, 1);
     names_size = file_operation_list_attributes(operations, old_descriptor, names, (uint64_t)names_size);
+    bool is_denied = names_size < 0 && error_is_denial(errno);
     uint64_t arena_used_size = arena.used_size;
     for (int64_t name_offset = 0; name_offset < names_size;) {
         const char *name = names + name_offset;
@@ -363,15 +366,20 @@ static void attributes_keep(FileOperations *operations, int32_t old_descriptor, 
             continue;
         }
         int64_t value_size = file_operation_read_attribute(operations, old_descriptor, name, nullptr, 0);
+        if (value_size < 0 && error_is_denial(errno)) is_denied = true;
         if (value_size < 0 || (uint64_t)value_size > FILE_EXTENDED_ATTRIBUTE_SIZE_LIMIT) continue;
         uint8_t *value = arena_allocate(&arena, (uint64_t)value_size, 1);
         ASSERT(value != nullptr);
         value_size = file_operation_read_attribute(operations, old_descriptor, name, value, (uint64_t)value_size);
-        if (value_size >= 0)
+        if (value_size >= 0) {
             file_operation_set_attribute(operations, temporary_descriptor, name, value, (uint64_t)value_size);
+        } else if (error_is_denial(errno)) {
+            is_denied = true;
+        }
         arena_rewind(&arena, arena_used_size);
     }
     arena_destroy(&arena);
+    return !is_denied;
 }
 
 static void access_control_list_keep(FileOperations *operations, int32_t old_descriptor, int32_t temporary_descriptor) {
@@ -393,8 +401,9 @@ static void access_control_list_keep(FileOperations *operations, int32_t old_des
     acl_free(empty_list);
 }
 
-// Step 4. Nothing here can fail the save.
-static void metadata_keep(FileOperations *operations, const FileTarget *target, int32_t temporary_descriptor) {
+// Step 4. Nothing here can fail the save. False when the system denied reading extended attributes
+// of the old file through its descriptor.
+static bool metadata_keep(FileOperations *operations, const FileTarget *target, int32_t temporary_descriptor) {
     const struct stat *old_status = &target->old_status;
     int32_t old_descriptor = target->old_descriptor;
     uint32_t old_mode = old_status->st_mode & PERMISSION_BITS;
@@ -406,7 +415,7 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
                                 file_operation_set_mode(operations, old_descriptor, old_mode | S_IRUSR) == 0;
     // The permission bits and the access control list of the old file may forbid writing extended
     // attributes, so those come first.
-    if (old_descriptor >= 0) attributes_keep(operations, old_descriptor, temporary_descriptor);
+    bool has_read_attributes = old_descriptor < 0 || attributes_keep(operations, old_descriptor, temporary_descriptor);
     if (has_changed_old_mode) file_operation_set_mode(operations, old_descriptor, old_mode);
     struct stat status;
     bool has_status = file_operation_read_status(operations, temporary_descriptor, &status) == 0;
@@ -429,6 +438,7 @@ static void metadata_keep(FileOperations *operations, const FileTarget *target, 
     if (flags != 0) file_operation_set_flags(operations, temporary_descriptor, flags);
     file_operation_set_creation_time(operations, temporary_descriptor, old_status->st_birthtimespec);
     if (old_descriptor >= 0) access_control_list_keep(operations, old_descriptor, temporary_descriptor);
+    return has_read_attributes;
 }
 
 // Everything one file_save call works with.
@@ -573,7 +583,10 @@ static FileResult save_replace(Save *save, bool *is_refused) {
         result = encoded_text_verify(operations, &save->text, temporary_descriptor, save->buffer, save->read_buffer,
                                      save->control, true);
     }
-    if (result == FileResult::Ok && target->has_old_file) metadata_keep(operations, target, temporary_descriptor);
+    bool has_read_attributes = true;
+    if (result == FileResult::Ok && target->has_old_file) {
+        has_read_attributes = metadata_keep(operations, target, temporary_descriptor);
+    }
 
     struct stat status;
     if (result == FileResult::Ok && file_operation_read_status(operations, temporary_descriptor, &status) != 0) {
@@ -608,6 +621,7 @@ static FileResult save_replace(Save *save, bool *is_refused) {
     save->outcome->identity = file_identity_from_status(&status);
     save->outcome->has_changed_owner =
         target->has_old_file && (status.st_uid != target->old_status.st_uid || status.st_gid != target->old_status.st_gid);
+    save->outcome->has_unread_extended_attributes = !has_read_attributes;
     file_operation_sync_directory(operations, target->directory_descriptor);
     file_descriptor_close(temporary_descriptor);
     return FileResult::Ok;

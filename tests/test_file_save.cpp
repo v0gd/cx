@@ -47,7 +47,7 @@ static uint32_t process_file_mode_mask() {
 
 static bool outcome_is_empty(const FileSaveOutcome *outcome) {
     return !outcome->identity.is_present && outcome->identity.inode == 0 && outcome->identity.size == 0 &&
-           !outcome->has_changed_owner;
+           !outcome->has_changed_owner && !outcome->has_unread_extended_attributes;
 }
 
 static void test_save_new_file() {

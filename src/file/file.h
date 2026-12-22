@@ -179,6 +179,9 @@ struct FileSaveOutcome {
     // number a file by its directory entry); never stat() of the path.
     FileIdentity identity;
     bool has_changed_owner;   // the owner or group of the old file could not be kept
+    // The system denied reading extended attributes of the old file, which the process had open:
+    // the file has none of them, or not all.
+    bool has_unread_extended_attributes;
 };
 
 // Writes the snapshot to request->path (symbolic links are followed: the link stays, its target is
@@ -221,11 +224,11 @@ struct FileSaveOutcome {
 //      only its owner may do) while its extended attributes are read, and gets its own bits back
 //      before the save goes on. Its extended attributes are not kept when that permission cannot
 //      be added or does not let them be read, as when an entry of the list denies just that
-//      (readextattr). An old file that the process may open neither for reading nor for writing
-//      hands on
-//      neither extended attributes nor its access control list, and the new file keeps the entries
-//      its directory lets it inherit: permission bits are never changed through a name, which
-//      could lead to another file by then.
+//      (readextattr): the save goes on and has_unread_extended_attributes is set. An old file that
+//      the process may open neither for reading nor for writing hands on neither extended
+//      attributes nor its access control list, and the new file keeps the entries its directory
+//      lets it inherit: permission bits are never changed through a name, which could lead to
+//      another file by then.
 //   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
 //      put in place with renamex_np(RENAME_EXCL) on a volume with VOL_CAP_INT_RENAME_EXCL; EEXIST
 //      gives ChangedOnDisk. Otherwise stat() once more (ChangedOnDisk when the file is not

@@ -51,8 +51,8 @@ enum struct DocumentQuestion : uint8_t {
     // either, the question says that it would lose its extended attributes and its access control
     // list (file/file.h, file_save), and a file it may read keeps both. The one loss that no
     // question tells of, asked or not: extended attributes that an entry of the list keeps from
-    // being read apart from the content (readextattr) are not kept
-    // (tests/test_app_question_read_only.cpp).
+    // being read apart from the content (readextattr) are not kept, which the message of the save
+    // says afterwards as a warning (tests/test_app_question_read_only.cpp).
     ReadOnlyFile,
     InPlaceRewrite,      // a save can only rewrite the file in place: rewrite in place, cancel
     RewriteIncomplete,   // a notice with one button that names the recovery file

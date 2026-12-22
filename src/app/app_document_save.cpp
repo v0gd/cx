@@ -244,9 +244,17 @@ void app_document_handle_save_job(App *app, uint32_t job_index) {
     if (file_result == FileResult::Ok) {
         app_document_clear_save_allowances(entry);
         bool has_changed_owner = result->outcome.has_changed_owner;
-        app_document_report(app, has_changed_owner ? MessageKind::Warning : MessageKind::Information,
-                            string_literal("saved "), document_index,
-                            has_changed_owner ? string_literal("; its owner or group could not be kept") : String{});
+        bool has_unread_attributes = result->outcome.has_unread_extended_attributes;
+        String loss = {};
+        if (has_changed_owner && has_unread_attributes) {
+            loss = string_literal("; its owner or group and its extended attributes could not be kept");
+        } else if (has_changed_owner) {
+            loss = string_literal("; its owner or group could not be kept");
+        } else if (has_unread_attributes) {
+            loss = string_literal("; its extended attributes cannot be read and were not kept");
+        }
+        app_document_report(app, loss.size > 0 ? MessageKind::Warning : MessageKind::Information, string_literal("saved "),
+                            document_index, loss);
         app_document_reload_for_room(app, document_index);
         return;
     }
