@@ -342,20 +342,11 @@ static void test_key_table() {
     CHECK(string_equals(command_name(Command::ShowChanges), string_literal("show changes")));
 }
 
-// The commands of later parts do nothing yet.
+// A key that no command is bound to does nothing. Every command has its part now, so no command
+// is left that does nothing.
 static void test_commands_without_effect() {
     String paths[] = {join(alpha, "one.cpp")};
     app_begin(1000, 400, 1.0f, paths, 1);
-    const char *later[] = {"Command+F", "Command+G", "Shift+Command+G", "Option+Command+F", "Control+G"};
-    status_line_set_message(&app, MessageKind::Error, string_literal("an error"));
-    for (const char *key : later) {
-        StringBuilder step = string_builder_create(64, &files.arena);
-        string_builder_append(&step, string_literal("key "));
-        string_builder_append(&step, string_from_c_string(key));
-        string_builder_append_byte(&step, 0);
-        CHECK(run((const char *)step.data));
-        CHECK(message_is(""));
-    }
     CHECK(run("key Control+S\nkey F12\nwait") && message_is("") && app.focus == Focus::EditorArea);
     app_end();
 }

@@ -487,6 +487,7 @@ static void app_draw(App *app) {
     status_line_draw(app, app->layout.status_line);
     quick_open_draw(app, app->layout.window);
     project_git_draw(app, app->layout.window);
+    find_strip_draw_popup(app, app->layout.window);
     question_draw(app, app->layout.window);
 
     ui_end_frame(&app->ui);

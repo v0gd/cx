@@ -35,6 +35,9 @@ struct Tab {
     ProjectGitTab git;
     // The main caret moved in this frame: before the tab is drawn it is brought into the viewport.
     bool should_scroll_to_caret;
+    // The main caret was put somewhere by line: before the tab is drawn its row goes to the middle
+    // of the viewport.
+    bool should_center_caret;
 };
 
 struct Project {

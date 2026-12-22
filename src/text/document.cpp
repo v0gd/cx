@@ -1184,6 +1184,14 @@ DocumentUndoResult document_redo(Document *document, uint64_t edit_limit, uint64
     return is_group_left ? DocumentUndoResult::Unfinished : DocumentUndoResult::Finished;
 }
 
+void document_discard_redo(Document *document) {
+    if (document->is_undo_unfinished || document->is_redo_unfinished) return;
+    uint64_t kept_record_count = document->applied_undo_record_count;
+    if (kept_record_count == document->undo_records.count) return;
+    document->undo_pieces.count = document->undo_records.items[kept_record_count].first_undo_piece;
+    document->undo_records.count = kept_record_count;
+}
+
 bool document_changes_since(const Document *document, uint64_t after_change_sequence, const DocumentChange **changes,
                             uint64_t *change_count) {
     *changes = nullptr;

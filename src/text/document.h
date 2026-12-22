@@ -245,6 +245,10 @@ enum struct DocumentUndoResult : uint8_t {
 // `edit_limit` divides: about 20 ms for the one edit that replaced DOCUMENT_PIECE_LIMIT pieces.
 DocumentUndoResult document_undo(Document *document, uint64_t edit_limit, uint64_t *undo_group);
 DocumentUndoResult document_redo(Document *document, uint64_t edit_limit, uint64_t *undo_group);
+// Discards the records that could be redone, as the next edit would: for a caller that took its
+// own edits back with document_undo because they must not come again. Does nothing while an undo
+// or redo is unfinished. O(1).
+void document_discard_redo(Document *document);
 
 // The changes with change_sequence > `after_change_sequence`, oldest first, valid until the next
 // change. Returns false when some of them have left the log or `after_change_sequence` is not

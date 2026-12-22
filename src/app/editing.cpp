@@ -313,7 +313,16 @@ void editing_draw(App *app, uint32_t tab_index, Rectangle rectangle) {
         view_scroll_to_caret(&tab->view, &target.layout, target.geometry.viewport_row_count,
                              target.geometry.viewport_cell_count);
     }
+    if (tab->should_center_caret && target.geometry.viewport_row_count > 0) {
+        View *view = &tab->view;
+        view->scroll = {};
+        view->scroll.top_offset = view->selections.items[view->main_selection_index].caret_offset;
+        view_scroll_by(view, &target.layout, -(float)(target.geometry.viewport_row_count / 2), 0.0f,
+                       target.geometry.viewport_row_count, target.geometry.viewport_cell_count);
+        view_scroll_to_caret(view, &target.layout, target.geometry.viewport_row_count, target.geometry.viewport_cell_count);
+    }
     tab->should_scroll_to_caret = false;
+    tab->should_center_caret = false;
     uint64_t now = app_time_nanoseconds(app);
     target.area.nanoseconds_since_previous_frame = now - minimum(now, app->editing.editor_area_drawn_nanoseconds);
     app->editing.editor_area_drawn_nanoseconds = now;

@@ -982,6 +982,45 @@ static void test_store_offsets_coincide() {
     text_test_destroy(&test);
 }
 
+// Edits that were taken back and discarded cannot be redone, and the history in front of them is
+// as it was.
+static void test_discard_redo() {
+    Document document;
+    CHECK(document_create(&document, string_literal("abcdefgh"), 0, nullptr));
+    uint64_t group = 0;
+    DocumentEdit first = {1, 1, string_literal("XY")};
+    DocumentEdit second[2] = {{0, 1, string_literal("Q")}, {5, 2, {}}};
+    CHECK(document_apply_edits(&document, &first, 1, 1) && document_apply_edits(&document, second, 2, 2));
+    check_content(&document, string_literal("QXYcdgh"));
+    document_discard_redo(&document);
+    CHECK(document.undo_records.count == 3 && document.applied_undo_record_count == 3);
+    uint64_t state_id = document.state_id;
+    // In the middle of a group nothing is discarded.
+    CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::Unfinished);
+    document_discard_redo(&document);
+    CHECK(document.undo_records.count == 3);
+    CHECK(document_undo(&document, 1, &group) == DocumentUndoResult::Finished && group == 2);
+    check_content(&document, string_literal("aXYcdefgh"));
+    uint64_t undo_piece_count = document.undo_records.items[1].first_undo_piece;
+    document_discard_redo(&document);
+    CHECK(document.undo_records.count == 1 && document.undo_pieces.count == undo_piece_count);
+    CHECK(document_redo(&document, 10, &group) == DocumentUndoResult::NothingToDo && document.state_id != state_id);
+    check_content(&document, string_literal("aXYcdefgh"));
+    // The history goes on from there.
+    DocumentEdit third = {8, 1, string_literal("Z")};
+    CHECK(document_apply_edits(&document, &third, 1, 3));
+    check_content(&document, string_literal("aXYcdefgZ"));
+    CHECK(document_undo(&document, 10, &group) == DocumentUndoResult::Finished && group == 3);
+    CHECK(document_undo(&document, 10, &group) == DocumentUndoResult::Finished && group == 1);
+    check_content(&document, string_literal("abcdefgh"));
+    CHECK(document_redo(&document, 10, &group) == DocumentUndoResult::Finished);
+    CHECK(document_redo(&document, 10, &group) == DocumentUndoResult::Finished);
+    check_content(&document, string_literal("aXYcdefgZ"));
+    document_discard_redo(&document);
+    CHECK(document.undo_records.count == 2);
+    document_destroy(&document);
+}
+
 static bool memory_is_writable(const uint8_t *address) {
     mach_vm_address_t region_address = (mach_vm_address_t)address;
     mach_vm_size_t region_size = 0;
@@ -1305,6 +1344,7 @@ int32_t main() {
     test_replace_whole_content();
     report_duration("test_replace_whole_content", &time_before);
     test_store_offsets_coincide();
+    test_discard_redo();
     test_added_pages_are_read_only();
     report_duration("test_added_pages_are_read_only", &time_before);
     test_snapshots_on_other_threads();
