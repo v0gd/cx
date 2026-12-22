@@ -393,7 +393,8 @@ static void test_unwritable_state_directory() {
                              string_literal("file line 0\nfile line 1\ntyped file line 2\n")));
     FileIdentity later_identity = test_identity(session_file());
     CHECK(test_identity_is_exactly(&identity, &later_identity));
-    CHECK(test_directory_entry_count(state_directory) == 1);
+    // The session file, and the recovery directory, which was there before and holds the typed text.
+    CHECK(test_directory_entry_count(state_directory) == 2);
 
     CHECK(chmod(test_c_string(state_directory), 0700) == 0);
     CHECK(run("key Command+Z\nkey Down\nwait"));

@@ -64,6 +64,7 @@ static bool app_document_start_save(App *app, uint32_t document_index) {
     request->expected_identity = is_save_as ? FileIdentity{} : entry->identity;
     request->should_overwrite_changed_file = is_save_as || entry->should_overwrite_changed_file;
     request->should_replace_read_only_file = entry->should_replace_read_only_file;
+    request->recovery_owner_id = app->session.document_recovery.owner.id;
     request->should_rewrite_in_place = entry->should_rewrite_in_place;
     job->document_index = document_index;
     entry->save_job_index = job_index;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/document_recovery.h"
 #include "app/job_kind.h"
 #include "base/base.h"
 #include "base/memory.h"
@@ -127,6 +128,8 @@ struct Job;
 //
 // At a start, restoring or not, one job lists the unfinished rewrites and removes the private
 // copies that an earlier run left behind; a failure of either is a message in the status line.
+// The content file of a rewrite whose path file is missing is never removed: it is set aside
+// with the recovery files that cannot be read (below).
 // For each unfinished rewrite, at most SESSION_RECOVERY_LIMIT per start, a question
 // (QuestionOwner::Session) offers to open the file and its recovery file side by side as two
 // tabs, to discard the recovery file (file_recovery_discard, in a job), or to decide later, which
@@ -134,6 +137,39 @@ struct Job;
 // that has no answer yet: the open question is closed and no further one is asked while the
 // application is about to quit, and when the quit is cancelled the asking goes on. Nothing is
 // ever written to the user's file.
+//
+// Before that job a first one opens the owner of this editor's recovery files
+// (file_recovery_owner_open, which app/document_recovery.h keeps): a handful of system calls,
+// whatever the recovery directory holds, so that a save has its record (file_save) from the
+// first frames on and not only when everything below was read. The job of the start then turns
+// what killed saves left into recovery files or removes it (file_save_recover_leftovers) and
+// lists the recovery files of unsaved documents that editors left which run no more
+// (file_document_recovery_list, which makes them this editor's, so that no other start is
+// offered them while this one runs). All of that is the job's: it reads at most
+// FILE_RECOVERY_DIRECTORY_ENTRY_LIMIT names and FILE_DOCUMENT_RECOVERY_LIST_READ_SIZE_LIMIT
+// bytes, whatever the recovery directory holds, and the main loop thread copies at most
+// SESSION_DOCUMENT_RECOVERY_LIMIT records: a start is not held up by any of it, and the
+// questions come when the job has ended. Nothing is applied unasked: after the questions about
+// rewrites, one question per recovery file, at most SESSION_DOCUMENT_RECOVERY_LIMIT per start
+// (a message says when there are more: the next start asks about the rest), names the file, the
+// size of the text and its age, and offers:
+//   - "Restore": a job loads the recovery file. When the file at its path is the one the text
+//     was written against (FileIdentity) and its document, opened as app_open_path opens it, has
+//     no other unsaved text, the document gets the text as one edit and one undo group: it is
+//     unsaved by the ordinary rule, undo goes back to the text of the file, and a save asks
+//     whatever "Changes on disk" asks. When the file changed, is gone, is no file any more or
+//     cannot be loaded, when the document has other unsaved text by now, and when the text is
+//     larger than SESSION_RESTORE_EDIT_SIZE_LIMIT (one edit holds no more: the limit of a
+//     paste), the text opens as an unsaved document without a file in a tab of the file's
+//     project, and the status line says why. The text of a document without a file is restored
+//     as one. The recovery file stays, as the one of that document, until the document is saved
+//     or discarded, so that a second kill loses nothing.
+//   - "Discard": the recovery file is removed at once and never offered again.
+//   - "Later", Escape, and a quit request: everything stays for the next start to ask again.
+// A recovery file that does not read back as the text its record describes is never shown as
+// text: it is moved to FileDocumentRecoveryList.unused_directory, never removed unasked, and the
+// status line says so, with the directory. One restore runs at a time; the next question waits
+// for it.
 //
 // State: Session, one for the application (App.session). Only this part writes it. Of the core's
 // state it opens projects and tabs through the functions of app/project.h, sets the selections
@@ -171,6 +207,11 @@ constexpr uint64_t SESSION_RESTORE_FRAME_NANOSECONDS = 2000000;
 constexpr uint64_t SESSION_END_WAIT_NANOSECONDS = 1000000000;
 // Unfinished rewrites that one start offers; further ones are offered by the next start.
 constexpr uint32_t SESSION_RECOVERY_LIMIT = 16;
+// Recovery files of unsaved documents that one start asks about.
+constexpr uint32_t SESSION_DOCUMENT_RECOVERY_LIMIT = 16;
+// The largest recovered text that a document takes as one edit: what a paste may be
+// (EDITING_CLIPBOARD_SIZE_LIMIT), and with the same cost on the main loop thread.
+constexpr uint64_t SESSION_RESTORE_EDIT_SIZE_LIMIT = 8ull << 20;
 
 struct SessionSelection {
     uint64_t anchor_line;
@@ -244,8 +285,11 @@ SessionParseResult session_content_parse(String text, Arena *arena, SessionConte
 
 enum struct SessionJobKind : uint8_t {
     Write = JOB_KIND_SESSION_FIRST,   // session_content_format and file_write_all of the session file
-    Start,                            // file_recovery_list and file_private_copy_remove_leftovers
+    Owner,                            // file_recovery_owner_open: the first job of a start
+    Start,                            // what a start reads and removes in the state and cache directories
     DiscardRecovery,                  // file_recovery_discard
+    DocumentRecovery,                 // app/document_recovery.h
+    LoadDocumentRecovery,             // file_document_recovery_load, document_create, file_identity_read
 };
 
 struct SessionJobParameters {
@@ -255,6 +299,9 @@ struct SessionJobParameters {
     String written_text;
     bool should_set_file_aside;
     String recovery_path;   // DiscardRecovery: in the job's arena
+    FileRecoveryOwner owner;   // Start: the owner of this editor; id 0 when none could be opened
+    DocumentRecoveryJobParameters document_recovery;
+    FileDocumentRecovery loaded_recovery;   // LoadDocumentRecovery: its strings are in the job's arena
 };
 
 struct SessionJobResult {
@@ -270,6 +317,22 @@ struct SessionJobResult {
     FileRecovery *recoveries;          // in the job's arena
     uint32_t recovery_count;           // one more than SESSION_RECOVERY_LIMIT when there are more
     FileResult leftover_result;
+    // Owner: the owner that was opened. Start: the one it was given, or the one that the listing
+    // opened when it was given none.
+    FileRecoveryOwner owner;
+    FileResult save_result;
+    FileSaveLeftovers save_leftovers;
+    FileResult document_recovery_result;
+    FileDocumentRecoveryList document_recoveries;   // in the job's arena
+    DocumentRecoveryJobResult document_recovery;
+    // LoadDocumentRecovery. After Ok the result owns the content and the document made from it,
+    // which the handler takes or destroys. `file_identity` is what is at the path of the
+    // recovery file's document now; not present for a document without a file.
+    FileResult load_result;
+    FileContent loaded_content;
+    Document loaded_document;
+    IndentationStyle loaded_indentation;
+    FileIdentity file_identity;
 };
 
 // What the session knows about the tab at the same index of App.tabs.
@@ -287,8 +350,16 @@ struct SessionRecovery {
     String recovery_path;
 };
 
+// What happens to the recovery file the user chose "Restore" for.
+enum struct SessionRestoreStep : uint8_t {
+    None,
+    Loading,   // the job reads the recovery file
+    Opening,   // the file of the document is being loaded, to take the text as an edit
+};
+
 struct Session {
     bool is_created;
+    bool is_abandoned;                   // session_abandon was called
     // The session differs from what was written, or may: it is written at write_due_nanoseconds.
     bool is_write_requested;
     uint64_t write_due_nanoseconds;
@@ -348,6 +419,25 @@ struct Session {
     uint32_t next_recovery; // the one to ask about next
     bool is_recovery_asked; // the question about recoveries[next_recovery] is open
     bool has_more_recoveries;
+    uint32_t start_job_index;            // INVALID_INDEX once the job of the start was taken
+
+    // The recovery files of unsaved documents that an earlier editor left: asked about after the
+    // rewrites, with next_recovery counting on from recovery_count. Strings in recovery_arena.
+    FileDocumentRecovery document_recoveries[SESSION_DOCUMENT_RECOVERY_LIMIT];
+    uint32_t document_recovery_count;
+    bool has_more_document_recoveries;
+    String unused_directory;             // where recovery files that cannot be read are set aside
+    // The restore that runs; the next question waits for it.
+    SessionRestoreStep restore_step;
+    uint32_t restore_recovery_index;     // in document_recoveries
+    uint32_t restore_job_index;          // Loading
+    uint32_t restore_document_index;     // Opening: the document of the file
+    bool has_restore_text;               // the two below are owned here
+    FileContent restore_text_content;    // the text of the recovery file and the document made from it
+    Document restore_text_document;
+    IndentationStyle restore_indentation;
+
+    DocumentRecovery document_recovery;
 };
 
 // Called once when the application starts, before the paths of the command line are opened, so
@@ -360,6 +450,10 @@ struct Session {
 // with a session that is one change older. A failure of this last write has nobody to tell.
 void session_create(App *app);
 void session_destroy(App *app);
+// For tests, which have no other way to end an application as a kill ends it: from now on the
+// session writes nothing, session_destroy leaves the state directory as it is, and the lock on
+// the recovery files is given up at once, as it is when a process dies.
+void session_abandon(App *app);
 // Something the session keeps has changed, or may have: the session is written
 // SESSION_WRITE_DELAY_NANOSECONDS later. The core calls this for every key, text, press, release
 // and scroll, for a pointer move while the left button is held, whenever a project or a tab is

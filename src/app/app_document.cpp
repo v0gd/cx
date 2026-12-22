@@ -111,6 +111,18 @@ uint32_t app_document_create_untitled(App *app) {
     return document_index;
 }
 
+uint32_t app_document_create_unsaved(App *app, Document *document, FileContent *content, IndentationStyle indentation) {
+    uint32_t document_index = app_document_create_untitled(app);
+    if (document_index == INVALID_INDEX) return INVALID_INDEX;
+    AppDocument *entry = &app->documents[document_index];
+    syntax_states_destroy(&entry->syntax_states);
+    app_document_dispose(app, &entry->document, &entry->content);
+    app_document_install(app, document_index, document, content, indentation);
+    // 0 is the state of no document: nothing the user does makes this one saved but a save.
+    entry->saved_state_id = 0;
+    return document_index;
+}
+
 uint32_t app_document_open(App *app, String resolved_path) {
     uint32_t document_index = app_document_find(app, resolved_path);
     if (document_index != INVALID_INDEX) return document_index;

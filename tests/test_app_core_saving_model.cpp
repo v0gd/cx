@@ -307,9 +307,18 @@ static void model_check() {
         if (size <= 0 || strcmp(target, model.link_target) != 0) fail("the symbolic link is not what it was");
     }
     if (test_directory_entry_count(model.directory) != expected_entry_count) fail("the directory holds something else");
-    String recovery_directory = test_user_path(&files, "state/recovery");
-    uint32_t recovery_count = test_directory_entry_count(recovery_directory);
-    if (recovery_count != UINT32_MAX && recovery_count != 0) fail("a recovery file was left");
+    // Of a rewrite or a save, that is: the lock file of the editor that runs and the recovery
+    // files of its unsaved documents (file/file.h) are there while it runs.
+    DIR *recovery_directory = opendir(test_c_string(test_user_path(&files, "state/recovery")));
+    for (struct dirent *entry = recovery_directory != nullptr ? readdir(recovery_directory) : nullptr; entry != nullptr;
+         entry = readdir(recovery_directory)) {
+        String name = {(const uint8_t *)entry->d_name, entry->d_namlen};
+        bool is_expected = string_equals(name, string_literal(".")) || string_equals(name, string_literal("..")) ||
+                           string_ends_with(name, string_literal(".owner")) ||
+                           string_ends_with(name, string_literal(".unsaved"));
+        if (!is_expected) fail("a recovery file was left");
+    }
+    if (recovery_directory != nullptr) closedir(recovery_directory);
 
     if (app.question.is_open || app.question.has_answer) fail("a question is open");
     if (app_wait_timeout_seconds(&app) >= 0.0 || app.jobs.started_count != 0) fail("the application is not idle");

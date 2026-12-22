@@ -159,6 +159,12 @@ checkout or a fetch made elsewhere shows up by itself.
 - A file that changes on disk is loaded again when its document has no unsaved changes. A document
   with unsaved changes is kept, and saving it then asks: overwrite, reload or cancel.
 - Closing a tab or quitting with unsaved documents asks first.
+- While a document is unsaved, a recovery file in `~/Library/Application Support/cx` holds its
+  text, written one second after the last edit and at the latest four seconds after the first, so
+  a kill, a crash or a power loss costs at most a few seconds of typing. The next start asks about
+  each recovery file it finds (restore, discard or later) and never writes to a file on its own;
+  restored text is an unsaved edit that undo takes back. A document above 64 MB gets no recovery
+  file, and the status line says so once, a second after the keys stop.
 - A large file is edited through a private copy in `~/Library/Caches/cx`, so another program that
   rewrites the file cannot change the text under the editor.
 - Session state is in `~/Library/Application Support/cx`.

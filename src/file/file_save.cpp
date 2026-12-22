@@ -299,16 +299,26 @@ static void temporary_name_format(const char *name, char *temporary_name) {
     temporary_name[builder.size] = 0;
 }
 
-static FileResult temporary_file_create(FileOperations *operations, const FileTarget *target, char *temporary_name,
-                                        int32_t *temporary_descriptor) {
+static FileResult temporary_file_create(FileOperations *operations, const FileTarget *target, FileSaveRecord *record,
+                                        char *temporary_name, int32_t *temporary_descriptor) {
     // The umask applies to a new file. A file that replaces another gets the permission bits of
     // that one, and until then nobody else has any business with it.
     uint32_t mode = target->has_old_file ? 0600 : 0666;
     for (uint32_t attempt_index = 0; attempt_index < TEMPORARY_NAME_ATTEMPT_LIMIT; attempt_index += 1) {
         temporary_name_format(target->name, temporary_name);
+        if (record != nullptr && record->descriptor >= 0) {
+            // The record names only a name that nothing has: what has it afterwards, this save made.
+            struct stat status;
+            if (fstatat(target->directory_descriptor, temporary_name, &status, AT_SYMLINK_NOFOLLOW) == 0) continue;
+            file_save_record_write(record, FileSaveRecordState::Intent, temporary_name, nullptr, 0);
+        }
         int32_t descriptor = file_operation_open(operations, target->directory_descriptor, temporary_name,
                                                  O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
         if (descriptor >= 0) {
+            struct stat status;
+            if (record != nullptr && record->descriptor >= 0 && fstat(descriptor, &status) == 0) {
+                file_save_record_write(record, FileSaveRecordState::Created, temporary_name, &status, 0);
+            }
             *temporary_descriptor = descriptor;
             return FileResult::Ok;
         }
@@ -523,8 +533,12 @@ static FileResult save_replace(Save *save, bool *is_refused) {
 
     char temporary_name[NAME_MAX + 1];
     int32_t temporary_descriptor = -1;
-    FileResult result = temporary_file_create(operations, target, temporary_name, &temporary_descriptor);
+    FileSaveRecord record;
+    file_save_record_begin(&record, save->request->recovery_owner_id, target->directory_descriptor, save->request->path,
+                           &save->request->expected_identity);
+    FileResult result = temporary_file_create(operations, target, &record, temporary_name, &temporary_descriptor);
     if (result != FileResult::Ok) {
+        file_save_record_end(&record);
         *is_refused = result == FileResult::AccessDenied && target->has_old_file;
         return result;
     }
@@ -549,6 +563,9 @@ static FileResult save_replace(Save *save, bool *is_refused) {
         result = file_result_from_errno(errno);
     }
     if (result == FileResult::Ok && (uint64_t)status.st_size != save->text.size) result = FileResult::VerifyFailed;
+    if (result == FileResult::Ok) {
+        file_save_record_write(&record, FileSaveRecordState::Complete, temporary_name, &status, save->text.size);
+    }
     uint32_t volume_interfaces = 0;
     if (result == FileResult::Ok) {
         volume_interfaces = file_operation_read_volume_interfaces(operations, target->directory_descriptor);
@@ -562,8 +579,10 @@ static FileResult save_replace(Save *save, bool *is_refused) {
     if (result != FileResult::Ok) {
         temporary_file_remove(operations, target->directory_descriptor, temporary_name, temporary_descriptor);
         file_descriptor_close(temporary_descriptor);
+        file_save_record_end(&record);
         return result;
     }
+    file_save_record_end(&record);
 
     // FAT and exFAT number an empty file by the place of its directory entry: under its own name it
     // has another inode number than it had under the temporary one.
@@ -776,7 +795,7 @@ static FileResult write_all_run(FileOperations *operations, String path, String 
 
     char temporary_name[NAME_MAX + 1];
     int32_t temporary_descriptor = -1;
-    result = temporary_file_create(operations, target, temporary_name, &temporary_descriptor);
+    result = temporary_file_create(operations, target, nullptr, temporary_name, &temporary_descriptor);
     if (result != FileResult::Ok) return result;
 
     uint8_t *buffer = memory_reserve(FILE_TRANSFER_SIZE);

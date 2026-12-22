@@ -11,7 +11,6 @@
 #include "base/string.h"
 #include "file/file_internal.h"
 
-static const char RECOVERY_DIRECTORY_NAME[] = "recovery";
 static const char CONTENT_SUFFIX[] = ".content";
 static const char PATH_SUFFIX[] = ".path";
 static const char PARTIAL_PATH_SUFFIX[] = ".path.partial";
@@ -35,10 +34,6 @@ static bool recovery_name_parse(String name, String suffix, uint64_t *id) {
         if (!((digit >= '0' && digit <= '9') || (digit >= 'A' && digit <= 'F'))) return false;
     }
     return string_parse_hexadecimal_uint64(string_slice(name, 0, RECOVERY_ID_DIGIT_COUNT), id);
-}
-
-static bool recovery_directory_format(char *path) {
-    return file_user_directory_format(UserDirectory::State, string_literal(RECOVERY_DIRECTORY_NAME), path);
 }
 
 static bool error_is_missing_lock(int32_t error) {
@@ -116,7 +111,7 @@ FileResult file_recovery_files_create(FileOperations *operations, FileRecoveryFi
     files->directory_descriptor = -1;
     files->content_descriptor = -1;
     char directory_path[PATH_MAX];
-    if (!recovery_directory_format(directory_path)) return FileResult::SystemError;
+    if (!file_recovery_directory_format(directory_path)) return FileResult::SystemError;
     files->directory_descriptor = file_operation_open_directory(operations, AT_FDCWD, directory_path, 0700);
     if (files->directory_descriptor < 0) return file_result_from_errno(errno);
     FileResult result = recovery_content_create(operations, files);
@@ -197,38 +192,47 @@ static int64_t recovery_path_record_read(int32_t directory_descriptor, uint64_t 
     return record_size;
 }
 
-// What an in-place rewrite that died in step b or d left behind cannot be offered and is removed.
-// A content file goes only while this process holds its lock, so that no running rewrite loses it.
+// The record of a path that an in-place rewrite which died in step b or d left behind without its
+// content file cannot be offered and is removed.
 static void recovery_entry_sweep(int32_t directory_descriptor, const char *entry_name) {
     String name = string_from_c_string(entry_name);
     uint64_t id;
     char other_name[FILE_RECOVERY_NAME_CAPACITY];
     struct stat status;
-    if (recovery_name_parse(name, string_literal(PATH_SUFFIX), &id) ||
-        recovery_name_parse(name, string_literal(PARTIAL_PATH_SUFFIX), &id)) {
-        recovery_name_format(id, string_literal(CONTENT_SUFFIX), other_name);
-        if (fstatat(directory_descriptor, other_name, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT) {
-            unlinkat(directory_descriptor, entry_name, 0);
-        }
+    if (!recovery_name_parse(name, string_literal(PATH_SUFFIX), &id) &&
+        !recovery_name_parse(name, string_literal(PARTIAL_PATH_SUFFIX), &id)) {
         return;
     }
-    if (!recovery_name_parse(name, string_literal(CONTENT_SUFFIX), &id)) return;
-    bool is_locked;
-    int32_t content_descriptor = recovery_content_open(directory_descriptor, entry_name, &is_locked);
-    recovery_name_format(id, string_literal(PATH_SUFFIX), other_name);
-    if (is_locked && fstatat(directory_descriptor, other_name, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT) {
-        recovery_name_format(id, string_literal(PARTIAL_PATH_SUFFIX), other_name);
-        unlinkat(directory_descriptor, other_name, 0);
+    recovery_name_format(id, string_literal(CONTENT_SUFFIX), other_name);
+    if (fstatat(directory_descriptor, other_name, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT) {
         unlinkat(directory_descriptor, entry_name, 0);
     }
+}
+
+bool file_recovery_content_set_aside(int32_t directory_descriptor, const char *content_name) {
+    uint64_t id;
+    if (!recovery_name_parse(string_from_c_string(content_name), string_literal(CONTENT_SUFFIX), &id)) return false;
+    char other_name[FILE_RECOVERY_NAME_CAPACITY];
+    struct stat status;
+    bool is_locked;
+    // The file goes only while this process holds its lock, so that no running rewrite loses it.
+    int32_t content_descriptor = recovery_content_open(directory_descriptor, content_name, &is_locked);
+    recovery_name_format(id, string_literal(PATH_SUFFIX), other_name);
+    bool is_set_aside = false;
+    if (is_locked && fstatat(directory_descriptor, other_name, &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT) {
+        is_set_aside = file_recovery_set_aside(directory_descriptor, content_name);
+        recovery_name_format(id, string_literal(PARTIAL_PATH_SUFFIX), other_name);
+        if (is_set_aside) unlinkat(directory_descriptor, other_name, 0);
+    }
     file_descriptor_close(content_descriptor);
+    return is_set_aside;
 }
 
 FileResult file_recovery_list(uint32_t recovery_limit, Arena *arena, FileRecovery **recoveries, uint32_t *recovery_count) {
     *recoveries = nullptr;
     *recovery_count = 0;
     char directory_path[PATH_MAX];
-    if (!recovery_directory_format(directory_path)) return FileResult::SystemError;
+    if (!file_recovery_directory_format(directory_path)) return FileResult::SystemError;
     int32_t directory_descriptor = file_operation_open(nullptr, AT_FDCWD, directory_path, O_RDONLY | O_DIRECTORY, 0);
     if (directory_descriptor < 0) return errno == ENOENT ? FileResult::Ok : file_result_from_errno(errno);
     DIR *directory = fdopendir(directory_descriptor);
@@ -297,7 +301,7 @@ FileResult file_recovery_list(uint32_t recovery_limit, Arena *arena, FileRecover
 
 void file_recovery_discard(String recovery_path) {
     char directory_path[PATH_MAX];
-    if (!recovery_directory_format(directory_path)) return;
+    if (!file_recovery_directory_format(directory_path)) return;
     // Only what file_recovery_list hands out is removed: a content file in the recovery directory.
     String directory = string_from_c_string(directory_path);
     if (!path_is_inside(directory, recovery_path) || recovery_path.size <= directory.size + 1) return;

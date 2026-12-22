@@ -170,6 +170,18 @@ String app_document_name(const App *app, uint32_t document_index);
 // indentation of the settings. INVALID_INDEX with a message when APP_DOCUMENT_LIMIT documents are
 // open. The caller gives it a tab (tab_open_document) or closes it again.
 uint32_t app_document_create_untitled(App *app);
+// A new document without a file for text that no file holds (session.h, "Recovery files"): it
+// takes `document` and `content`, which the caller made as a load job makes them, and is unsaved
+// until it is saved somewhere. INVALID_INDEX with a message as app_document_create_untitled; the
+// two stay the caller's then.
+uint32_t app_document_create_unsaved(App *app, Document *document, FileContent *content, IndentationStyle indentation);
+// Destroys a Document and its FileContent that nobody uses any more, and leaves both zero-filled.
+// A job does it, because unmapping costs time in proportion to the size (about 10 ms for a file
+// of 1 GB). While no job is free the two wait in App.waiting_disposals, and
+// app_documents_update_reload gives them the first job that is. Only when
+// APP_WAITING_DISPOSAL_LIMIT wait already, and while the application ends, are they destroyed here,
+// on the main loop thread.
+void app_document_dispose(App *app, Document *document, FileContent *content);
 // The entry that holds `resolved_path`, or INVALID_INDEX. O(APP_DOCUMENT_LIMIT).
 uint32_t app_document_find(const App *app, String resolved_path);
 // The entry of `resolved_path`, which is created and starts loading when there is none.

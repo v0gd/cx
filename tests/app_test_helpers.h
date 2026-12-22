@@ -60,6 +60,10 @@ static inline void app_forget_last_run() {
     if (file_recovery_list(256, &files.arena, &recoveries, &recovery_count) == FileResult::Ok) {
         for (uint32_t index = 0; index < recovery_count; index += 1) file_recovery_discard(recoveries[index].recovery_path);
     }
+    // And no recovery file of an unsaved document, no record of a save.
+    String recovery_directory = test_user_path(&files, "state/recovery");
+    struct stat recovery_status;
+    if (lstat(test_c_string(recovery_directory), &recovery_status) == 0) test_directory_remove(recovery_directory);
     arena_rewind(&files.arena, used_size);
 }
 

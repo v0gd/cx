@@ -13,13 +13,6 @@ StringBuilder app_document_begin_message(App *app, MessageKind kind, uint32_t do
 void app_document_report(App *app, MessageKind kind, String prefix, uint32_t document_index, String suffix);
 // Frees the entry when it is closing and no job reads it any more.
 void app_document_finish_closing(App *app, uint32_t document_index);
-// Destroys a Document and its FileContent that nobody uses any more, and leaves both zero-filled.
-// A job does it, because unmapping costs time in proportion to the size (about 10 ms for a file
-// of 1 GB). While no job is free the two wait in App.waiting_disposals, and
-// app_documents_update_reload gives them the first job that is. Only when
-// APP_WAITING_DISPOSAL_LIMIT wait already, and while the application ends, are they destroyed here,
-// on the main loop thread.
-void app_document_dispose(App *app, Document *document, FileContent *content);
 // Makes `document` and `content` the document of the entry: what the file is like, language,
 // syntax states, indentation. The entry held none, or its old one was moved out.
 void app_document_install(App *app, uint32_t document_index, Document *document, FileContent *content,

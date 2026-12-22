@@ -34,9 +34,21 @@ static bool make_unfinished_rewrite(String path, String content) {
     return result == FileResult::InPlaceRewriteIncomplete;
 }
 
+// The entries of the recovery directory, apart from the lock file that an editor holds there
+// while it runs (FileRecoveryOwner).
 static uint32_t recovery_file_count() {
-    uint32_t count = test_directory_entry_count(test_user_path(&files, "state/recovery"));
-    return count == UINT32_MAX ? 0 : count;
+    DirectoryEntry *entries = nullptr;
+    uint32_t entry_count = 0;
+    bool is_truncated = false;
+    uint64_t used_size = files.arena.used_size;
+    FileResult result =
+        directory_list(test_user_path(&files, "state/recovery"), 4096, &files.arena, &entries, &entry_count, &is_truncated);
+    uint32_t count = 0;
+    for (uint32_t index = 0; result == FileResult::Ok && index < entry_count; index += 1) {
+        count += string_ends_with(entries[index].name, string_literal(".owner")) ? 0 : 1;
+    }
+    arena_rewind(&files.arena, used_size);
+    return count;
 }
 
 static bool asks_about(const char *name) {
@@ -153,7 +165,8 @@ static String asked_recovery_path() {
     return app.session.recoveries[app.question.topic].recovery_path;
 }
 
-// The names in the directory of the recovery files, sorted, each followed by a newline.
+// The names in the directory of the recovery files, sorted, each followed by a newline; without
+// the lock file of an editor that runs.
 static String recovery_directory_names() {
     DirectoryEntry *entries = nullptr;
     uint32_t entry_count = 0;
@@ -170,6 +183,7 @@ static String recovery_directory_names() {
         DirectoryEntry entry = entries[smallest];
         entries[smallest] = entries[index];
         entries[index] = entry;
+        if (string_ends_with(entry.name, string_literal(".owner"))) continue;
         string_builder_append(&names, entry.name);
         string_builder_append_byte(&names, '\n');
     }

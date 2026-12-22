@@ -1790,7 +1790,9 @@ static void test_recovery_list_and_discard() {
     CHECK(test_file_equals(other_file.path, other_file.old_text) && test_file_equals(file.path, new_text));
 
     // What a rewrite leaves when it dies while it makes or removes its recovery files is removed
-    // by listing. What might still be somebody's content is not.
+    // by listing, apart from content: a content file without a record of its path holds text of
+    // the user, and stays until the listing of a start sets it aside (file_document_recovery_list,
+    // test_file_document_recovery). What might still be somebody's content stays as well.
     String record = file.path;
     CHECK(test_file_write(recovery_entry_path(&files, "00000000000000A1.content"), new_text));
     CHECK(test_file_write(recovery_entry_path(&files, "00000000000000A2.path"), record));
@@ -1824,9 +1826,9 @@ static void test_recovery_list_and_discard() {
     CHECK(early_descriptor >= 0);
 
     CHECK(recovery_list(&files, &recoveries) == 0);
-    const char *removed_names[] = {"00000000000000A1.content", "00000000000000A2.path", "00000000000000A3.path.partial",
-                                   "00000000000000A4.content", "00000000000000A4.path.partial"};
-    const char *kept_names[] = {"notes.txt",                    "0123456789abcdef.content", "00000000000000A5.content",
+    const char *removed_names[] = {"00000000000000A2.path", "00000000000000A3.path.partial"};
+    const char *kept_names[] = {"00000000000000A1.content",     "00000000000000A4.content", "00000000000000A4.path.partial",
+                                "notes.txt",                    "0123456789abcdef.content", "00000000000000A5.content",
                                 "00000000000000A5.path",        "00000000000000A6.content", "00000000000000A6.path",
                                 "00000000000000A7.content.bak", "A8.content",               "00000000000000A9.pathology",
                                 "00000000000000AA.content",     "00000000000000AA.path",    "00000000000000AB.content",
@@ -1853,7 +1855,7 @@ static void test_recovery_list_and_discard() {
     close(early_descriptor);
     CHECK(recovery_list(&files, &recoveries) == 1);
     CHECK(string_equals(recoveries[0].recovery_path, locked_path) && string_equals(recoveries[0].path, file.path));
-    CHECK(!test_path_exists(early_path));
+    CHECK(test_path_exists(early_path));
     file_recovery_discard(locked_path);
     CHECK(!test_path_exists(locked_path) && !test_path_exists(recovery_entry_path(&files, "00000000000000AC.path")));
     CHECK(recovery_list(&files, &recoveries) == 0);
@@ -2239,8 +2241,10 @@ static SceneFindings consistency_scene_look(const ConsistencyScene *scene) {
     return findings;
 }
 
-// Lists the recoveries: each one holds exactly the new content for the document of the scene, and
-// once they are listed the recovery directory holds them and nothing else.
+// Lists the recoveries as a start does: each one holds exactly the new content for the document
+// of the scene, and once they are listed the recovery directory holds them and nothing else but
+// the directory of what was set aside: the content of a rewrite that died before the record of
+// its path was complete, which is never removed.
 static uint32_t consistency_scene_check_recoveries(const ConsistencyScene *scene) {
     FileRecovery *recoveries = nullptr;
     uint32_t recovery_count = recovery_list(scene->files, &recoveries);
@@ -2249,8 +2253,16 @@ static uint32_t consistency_scene_check_recoveries(const ConsistencyScene *scene
         CHECK(string_equals(recoveries[index].path, scene->path));
         CHECK(test_file_equals(recoveries[index].recovery_path, scene->new_bytes));
     }
+    FileRecoveryOwner lister = {};
+    FileDocumentRecoveryList list = {};
+    CHECK(file_document_recovery_list(&lister, 16, &scene->files->arena, &list, nullptr) == FileResult::Ok);
+    CHECK(list.recovery_count == 0 && list.set_aside_count <= 1 && list.set_aside_failure_count == 0);
+    file_recovery_owner_close(&lister);
+    String unused_directory = path_join(scene->recovery_directory, string_literal("unused"), &scene->files->arena);
+    uint32_t unused_count = test_path_exists(unused_directory) ? 1 : 0;
+    if (list.set_aside_count > 0) CHECK(unused_count == 1 && recovery_count == 0);
     uint32_t entry_count = test_directory_entry_count(scene->recovery_directory);
-    CHECK(entry_count == 2 * recovery_count || (recovery_count == 0 && entry_count == UINT32_MAX));
+    CHECK(entry_count == 2 * recovery_count + unused_count || (recovery_count == 0 && entry_count == UINT32_MAX));
     return recovery_count;
 }
 

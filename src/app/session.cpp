@@ -389,10 +389,16 @@ static void session_handle_write(App *app, uint32_t job_index) {
 void session_execute_job(Job *job) {
     if (job->kind == (uint8_t)SessionJobKind::Write) {
         session_execute_write(job);
+    } else if (job->kind == (uint8_t)SessionJobKind::Owner) {
+        session_execute_owner(job);
     } else if (job->kind == (uint8_t)SessionJobKind::Start) {
         session_execute_start(job);
     } else if (job->kind == (uint8_t)SessionJobKind::DiscardRecovery) {
         file_recovery_discard(job->session_parameters.recovery_path);
+    } else if (job->kind == (uint8_t)SessionJobKind::DocumentRecovery) {
+        document_recovery_execute_job(job);
+    } else if (job->kind == (uint8_t)SessionJobKind::LoadDocumentRecovery) {
+        session_execute_load_recovery(job);
     }
 }
 
@@ -400,11 +406,15 @@ void session_handle_job(App *app, uint32_t job_index) {
     uint8_t kind = app->jobs.items[job_index].kind;
     // Only what was read at the start is drawn; a write that has something to say asks for its own draw.
     if (kind != (uint8_t)SessionJobKind::Start) job_set_unchanged(app, job_index);
-    if (!app->session.is_created) return;
+    if (kind == (uint8_t)SessionJobKind::DocumentRecovery) document_recovery_handle_job(app, job_index);
     if (kind == (uint8_t)SessionJobKind::Write) {
-        session_handle_write(app, job_index);
+        if (app->session.is_created) session_handle_write(app, job_index);
+    } else if (kind == (uint8_t)SessionJobKind::Owner) {
+        session_handle_owner(app, job_index);
     } else if (kind == (uint8_t)SessionJobKind::Start) {
         session_handle_start(app, job_index);
+    } else if (kind == (uint8_t)SessionJobKind::LoadDocumentRecovery) {
+        session_handle_load_recovery(app, job_index);
     }
 }
 
@@ -424,7 +434,8 @@ void session_update(App *app) {
     }
     session_update_restore(app);
     session_update_recoveries(app);
-    if (!session->is_write_requested || session->write_job_index != INVALID_INDEX) return;
+    document_recovery_update(app);
+    if (!session->is_write_requested || session->write_job_index != INVALID_INDEX || session->is_abandoned) return;
     if (app_time_nanoseconds(app) >= session->write_due_nanoseconds) {
         session_start_write(app);
     } else if (!app->is_headless) {
@@ -445,18 +456,27 @@ void session_create(App *app) {
     SessionTabState *states = array_append(&session->tab_states, APP_TAB_LIMIT);
     ASSERT(states != nullptr);
     session->write_job_index = INVALID_INDEX;
+    session->start_job_index = INVALID_INDEX;
+    session->restore_job_index = INVALID_INDEX;
+    session->restore_document_index = INVALID_INDEX;
     session->followed_tab_index = INVALID_INDEX;
     session->restore_first_slot = INVALID_INDEX;
     session->restore_first_tab_index = INVALID_INDEX;
     session->restore_step_nanoseconds = app->is_headless ? UINT64_MAX : SESSION_RESTORE_FRAME_NANOSECONDS;
     session->is_created = true;
+    document_recovery_create(app);
     session_begin_start(app);
     if (app->settings.should_restore_session) session_restore(app);
 }
 
+void session_abandon(App *app) {
+    app->session.is_abandoned = true;
+    document_recovery_abandon(app);
+}
+
 void session_destroy(App *app) {
     Session *session = &app->session;
-    if (session->is_created) {
+    if (session->is_created && !session->is_abandoned) {
         // The text is made first: taking jobs below frees the documents that were still loading.
         String text = {};
         uint32_t left_out_tab_count = 0;
@@ -477,6 +497,10 @@ void session_destroy(App *app) {
             if (session->should_set_file_aside) session_set_file_aside(path, &session->scratch);
             session_file_write(path, text, &session->scratch);
         }
+    }
+    if (session->is_created) {
+        document_recovery_destroy(app);
+        session_destroy_restore(app);
     }
     array_destroy(&session->tab_states);
     arena_destroy(&session->recovery_arena);

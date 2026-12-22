@@ -260,8 +260,15 @@ static void test_state_directory_in_the_way() {
         CHECK(app.status_line.message_kind == MessageKind::Error);
         CHECK(run("key Down\ntext typed \nwait") && message_is(""));
         session_pass_delay();
-        CHECK(message_is("") && string_starts_with(document_bytes(&app.documents[active_document()].document, &files.arena),
-                                                   string_literal("file line 0\nfile line 1\nfile line 2\ntyped file")));
+        // The session says nothing twice. The typed text has no recovery file either, which is
+        // another warning, said once as well (app/document_recovery.h).
+        CHECK(message_starts_with("file.txt has no recovery file ("));
+        CHECK(string_starts_with(document_bytes(&app.documents[active_document()].document, &files.arena),
+                                 string_literal("file line 0\nfile line 1\nfile line 2\ntyped file")));
+        CHECK(run("text more \nwait") && message_is(""));
+        session_pass_delay();
+        CHECK(message_is(""));
+        CHECK(run("key Command+Z\nwait"));
         CHECK(run("key Command+Z\nwait"));
         app_end();
         if (round == 0) CHECK(test_file_equals(state_directory, string_literal("not a directory\n")));

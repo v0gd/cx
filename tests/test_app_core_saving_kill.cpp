@@ -10,7 +10,10 @@
 // script that inserts a line at the start of the file and saves, again and again, and gets SIGKILL
 // at a random moment. Whenever that is, the file holds one of the contents that were saved,
 // complete; beside it lies at most the temporary file of the save that was cut off; and nothing
-// was written anywhere but the directory of the file and CX_USER_DIRECTORY.
+// was written anywhere but the directory of the file and CX_USER_DIRECTORY. The start after the
+// kill (what its job does: file_save_recover_leftovers, file_document_recovery_list) leaves no
+// temporary file: one that held all that was being saved is offered as a recovery file, with one
+// of the saved contents, and any other is removed.
 //
 // In the second half of the rounds the file has a second name, so that every save is a rewrite in
 // place (file/file.h). That is the one way a file may be left damaged, and then a recovery file
@@ -127,9 +130,27 @@ static bool is_hexadecimal(const char *text, uint32_t count) {
     return true;
 }
 
+// Which of the saved contents `bytes` are, or INVALID_INDEX.
+static uint32_t saved_content_index_of_bytes(String bytes) {
+    for (uint32_t index = 0; index <= SAVE_COUNT; index += 1) {
+        if (inserted_sizes[index] + base_content.size != bytes.size) continue;
+        bool is_equal = memcmp(bytes.data, inserted_content.data, inserted_sizes[index]) == 0 &&
+                        memcmp(bytes.data + inserted_sizes[index], base_content.data, base_content.size) == 0;
+        return is_equal ? index : INVALID_INDEX;
+    }
+    return INVALID_INDEX;
+}
+
+static uint32_t temporary_file_count() {
+    String name = {};
+    return test_directory_find(&files, work_directory, ".cx-save-", &name);
+}
+
 struct RoundResult {
     uint32_t content_index;       // of the file, or INVALID_INDEX for a file that is damaged
     uint32_t temporary_count;     // temporary files of file_save left in the directory
+    uint32_t offered_count;       // of those, what the next start offered as a recovery file
+    uint32_t record_count;        // records of saves in the recovery directory
     uint32_t recovery_count;      // content files left in the recovery directory
     bool has_saved_recovery;      // one of them holds a saved content
     bool is_clean;                // nothing lies anywhere that file/file.h does not name
@@ -151,6 +172,8 @@ static RoundResult inspect_and_clean(bool has_second_name) {
                             is_hexadecimal(name + 9, 8) && strcmp(name + 17, "-file.txt") == 0;
         if (is_temporary) {
             result.temporary_count += 1;
+            // Left for the start below, unless every save is a rewrite in place, which makes none.
+            if (!has_second_name) continue;
         } else {
             result.is_clean = false;
             fprintf(stderr, "left in the directory of the file: %s\n", name);
@@ -175,6 +198,15 @@ static RoundResult inspect_and_clean(bool has_second_name) {
         // The record of the path is written under the name "<id>.path.partial" first (file/file_internal.h).
         bool is_path = (name_size > 5 && strcmp(name + name_size - 5, ".path") == 0) ||
                        (name_size > 13 && strcmp(name + name_size - 13, ".path.partial") == 0);
+        // The lock file of the editor that was killed, and the record of the save it was in
+        // (file/file.h): the start below takes both away.
+        bool is_owner = name_size == 16 + 6 && is_hexadecimal(name, 16) && strcmp(name + 16, ".owner") == 0;
+        bool is_save_record = name_size == 16 + 1 + 16 + 5 && is_hexadecimal(name, 16) && name[16] == '-' &&
+                              is_hexadecimal(name + 17, 16) && strcmp(name + 33, ".save") == 0;
+        if (is_owner || is_save_record) {
+            result.record_count += is_save_record ? 1 : 0;
+            continue;
+        }
         if (is_content) {
             result.recovery_count += 1;
             String path = path_join(recovery_directory, string_from_c_string(name), &files.arena);
@@ -186,6 +218,38 @@ static RoundResult inspect_and_clean(bool has_second_name) {
         CHECK(unlinkat(dirfd(recoveries), name, 0) == 0);
     }
     if (recoveries != nullptr) closedir(recoveries);
+    CHECK(result.record_count <= 1);
+
+    // The next start. A temporary file without a record is one that a save made before the editor
+    // had its lock, which the first frames of a start are: it stays, as it always did.
+    FileSaveLeftovers leftovers = {};
+    FileDocumentRecoveryList list = {};
+    FileRecoveryOwner owner = {};
+    CHECK(file_recovery_owner_open(&owner) == FileResult::Ok);
+    CHECK(file_save_recover_leftovers(&files.arena, &leftovers, nullptr) == FileResult::Ok);
+    CHECK(file_document_recovery_list(&owner, 16, &files.arena, &list, nullptr) == FileResult::Ok);
+    CHECK(leftovers.kept_count == 0 && list.set_aside_count == 0 && list.recovery_count == leftovers.offered_count);
+    CHECK(temporary_file_count() == (result.record_count == 0 ? result.temporary_count : 0u) || has_second_name);
+    CHECK(saved_content_index(file_path) == result.content_index);
+    for (uint32_t index = 0; index < list.recovery_count; index += 1) {
+        FileContent content = {};
+        CHECK(string_equals(list.recoveries[index].path, file_path));
+        CHECK(file_document_recovery_load(&list.recoveries[index], &content, nullptr) == FileResult::Ok);
+        CHECK(saved_content_index_of_bytes(content.text.bytes) != INVALID_INDEX);
+        file_content_destroy(&content);
+        CHECK(file_document_recovery_discard(&list.recoveries[index]) == FileResult::Ok);
+        result.offered_count += 1;
+    }
+    file_recovery_owner_close(&owner);
+    if (!has_second_name) {
+        CHECK(!test_path_exists(recovery_directory));
+        String name = {};
+        while (test_directory_find(&files, work_directory, ".cx-save-", &name) > 0) {
+            CHECK(unlink(test_c_string(path_join(work_directory, name, &files.arena))) == 0);
+        }
+    } else {
+        test_directory_remove(recovery_directory);
+    }
     return result;
 }
 
@@ -193,6 +257,8 @@ static void run_rounds(uint64_t seed, uint32_t round_count, uint32_t delay_limit
     String script_path = create_script(is_rewrite_in_place);
     uint32_t saved_round_count = 0;
     uint32_t temporary_round_count = 0;
+    uint32_t offered_round_count = 0;
+    uint32_t unrecorded_round_count = 0;
     uint32_t damaged_round_count = 0;
     uint32_t recovery_round_count = 0;
     uint32_t highest_content_index = 0;
@@ -239,13 +305,17 @@ static void run_rounds(uint64_t seed, uint32_t round_count, uint32_t delay_limit
             highest_content_index = maximum(highest_content_index, result.content_index);
         }
         temporary_round_count += result.temporary_count;
+        offered_round_count += result.offered_count;
+        unrecorded_round_count += result.temporary_count > 0 && result.record_count == 0 ? 1 : 0;
         recovery_round_count += result.recovery_count > 0 ? 1 : 0;
         arena_rewind(&files.arena, used_size);
     }
     printf("%s: %u rounds, killed within %u ms: %u after at least one save (at most %u saves), %u with a temporary file "
-           "left, %u with a recovery file left, %u of those with the file damaged\n",
+           "left, of which the next start offered %u as recovery files, left %u that no record named and removed the "
+           "others, %u with a recovery file of a rewrite left, %u of those with the file damaged\n",
            is_rewrite_in_place ? "rewrite in place" : "replace", round_count, delay_limit_milliseconds, saved_round_count,
-           highest_content_index, temporary_round_count, recovery_round_count, damaged_round_count);
+           highest_content_index, temporary_round_count, offered_round_count, unrecorded_round_count, recovery_round_count,
+           damaged_round_count);
     // The rounds are worth something only when the signal came while the program was saving.
     if (round_count >= 20) CHECK(saved_round_count > 0);
 }
