@@ -128,9 +128,9 @@ static void test_input_method() {
     CHECK(composition_sizes_are(0, 0, 0) && strip()->is_open);
     CHECK(app.ui.text_input_rectangle.height > 0.0f &&
           rectangles_are_equal(app.text_input_rectangle, app.ui.text_input_rectangle));
-    // Quick open gives the keys to the editor area when it closes; the strip stays open.
-    CHECK(run("key Escape\nwait") && !app.quick_open.is_open && app.focus == Focus::EditorArea && strip()->is_open);
-    CHECK(input_rectangle_is_of_editor() && string_equals(pattern_text(), string_literal("ni")));
+    // Quick open gives the keys back to the strip when it closes without a file opened.
+    CHECK(run("key Escape\nwait") && !app.quick_open.is_open && app.focus == Focus::FindStrip && strip()->is_open);
+    CHECK(input_rectangle_is("find pattern", 2.0f) && string_equals(pattern_text(), string_literal("ni")));
 
     // The go to line popup, from the strip: its field has the input method, and Escape gives it back.
     CHECK(run("key Command+F\nkey Right\nwait") && input_rectangle_is("find pattern", 2.0f));
@@ -212,7 +212,7 @@ static void test_every_key() {
     CHECK(run("key Down\nkey Shift+Right\nkey Shift+Right\nwait") && selection_is(9, 11));
     CHECK(platform_write_clipboard_text(string_literal("7")) == ClipboardResult::Ok);
 
-    // The go to line popup takes every key: only Return and Escape close it.
+    // The go to line popup takes every key: only Return, Escape and the key of its command close it.
     for (uint32_t key_index = 1; key_index < (uint32_t)Key::Count; key_index += 1) {
         for (uint8_t modifiers = 0; modifiers < 16; modifiers += 1) {
             Key key = (Key)key_index;
@@ -228,8 +228,9 @@ static void test_every_key() {
                 CHECK(run("key Up\nkey Home\nkey Shift+Right\nkey Shift+Right\nwait") && selection_is(9, 11));
             } else {
                 CHECK(editor_states_are_equal(&before, &after));
-                CHECK(strip()->is_line_popup_open == (key != Key::Escape));
-                CHECK(app.focus == (key == Key::Escape ? Focus::EditorArea : Focus::FindStrip));
+                bool is_closing = key == Key::Escape || (key == Key::G && modifiers == MODIFIER_CONTROL);
+                CHECK(strip()->is_line_popup_open == !is_closing);
+                CHECK(app.focus == (is_closing ? Focus::EditorArea : Focus::FindStrip));
                 CHECK(!strip()->is_open && !app.quick_open.is_open && !app.question.is_open && app.project_count == 1);
                 CHECK(!app_document_is_unsaved(&app, active_document()) && message_is(""));
             }
