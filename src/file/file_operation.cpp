@@ -32,6 +32,9 @@ FileResult file_result_from_errno(int32_t error) {
     case ENOSPC:
     case EDQUOT:
         return FileResult::NoSpace;
+    case EMFILE:
+    case ENFILE:
+        return FileResult::TooManyOpenFiles;
     default:
         return FileResult::SystemError;
     }

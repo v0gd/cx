@@ -27,16 +27,20 @@ void app_documents_handle_directory_change(App *app, const PlatformEvent *event)
     }
 }
 
-static bool app_document_can_be_checked(const AppDocument *entry) {
+static bool app_document_can_be_checked(const App *app, uint32_t document_index) {
+    const AppDocument *entry = &app->documents[document_index];
+    bool is_asked_about = entry->pending_question != DocumentQuestion::None ||
+                          (app->question.is_open && app->asked_document_index == document_index);
     return entry->is_used && entry->is_loaded && !entry->is_closing && entry->path_size > 0 &&
-           entry->load_job_index == INVALID_INDEX && entry->save_job_index == INVALID_INDEX && !entry->has_reloaded_document;
+           entry->load_job_index == INVALID_INDEX && entry->save_job_index == INVALID_INDEX &&
+           !entry->has_reloaded_document && !is_asked_about;
 }
 
 static void app_documents_start_check(App *app) {
     uint32_t item_count = 0;
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         const AppDocument *entry = &app->documents[index];
-        if (entry->should_check_file && app_document_can_be_checked(entry)) item_count += 1;
+        if (entry->should_check_file && app_document_can_be_checked(app, index)) item_count += 1;
     }
     if (item_count == 0) return;
     uint32_t job_index = job_allocate(app, (uint8_t)JobKind::DocumentCheck);
@@ -47,7 +51,7 @@ static void app_documents_start_check(App *app) {
     item_count = 0;
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT && has_room; index += 1) {
         const AppDocument *entry = &app->documents[index];
-        if (!entry->should_check_file || !app_document_can_be_checked(entry)) continue;
+        if (!entry->should_check_file || !app_document_can_be_checked(app, index)) continue;
         items[item_count].document_index = index;
         items[item_count].expected_identity = entry->identity;
         items[item_count].path = string_copy(app_document_path(app, index), &job->arena);
@@ -156,7 +160,8 @@ void app_document_handle_check_job(App *app, uint32_t job_index) {
         // made what the job saw out of date.
         if (!entry->is_used || !entry->is_loaded || entry->is_closing) continue;
         if (!string_equals(app_document_path(app, item->document_index), item->path)) continue;
-        if (!app_document_can_be_checked(entry) || !file_identity_equals(&entry->identity, &item->expected_identity)) {
+        if (!app_document_can_be_checked(app, item->document_index) ||
+            !file_identity_equals(&entry->identity, &item->expected_identity)) {
             entry->should_check_file = true;
             continue;
         }

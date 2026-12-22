@@ -35,6 +35,7 @@ enum struct FileResult : uint8_t {
     NeedsInPlaceRewrite,        // the file can only be saved by an in-place rewrite, which was not requested
     InPlaceRewriteIncomplete,   // the file is neither the old nor the new one; a recovery file holds the new content
     Cancelled,
+    TooManyOpenFiles,           // the process or the system has no file descriptor left
 };
 // After every result except Ok and InPlaceRewriteIncomplete the old file is intact.
 

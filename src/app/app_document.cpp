@@ -23,6 +23,7 @@ void file_result_append_message(StringBuilder *message, FileResult result) {
     case FileResult::NeedsInPlaceRewrite: text = string_literal("the file can only be rewritten in place"); break;
     case FileResult::InPlaceRewriteIncomplete: text = string_literal("the rewrite in place did not finish"); break;
     case FileResult::Cancelled: text = string_literal("cancelled"); break;
+    case FileResult::TooManyOpenFiles: text = string_literal("too many files are open; close a project first"); break;
     }
     string_builder_append(message, text);
 }

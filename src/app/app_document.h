@@ -247,7 +247,8 @@ bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds);
 //     saved, which writes the file again without a question, or the file is back.
 //   - What is there cannot be read (a directory, a file without permission): the status line says
 //     so once for what was found, and the document stays what it is until something else is found.
-// A document that is being saved or loaded is looked at again when that has finished. A document
+// A document that is being saved or loaded, or that a question is open or waits about, is looked
+// at when that has ended: what the user is asked about stays what it is until the answer. A document
 // whose file lies in the directory of no project (after a save as) has no watch: it is looked at
 // when the window gets the focus and by its saves only.
 constexpr uint32_t APP_RELOAD_SELECTION_LIMIT = 64;
