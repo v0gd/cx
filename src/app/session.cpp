@@ -248,7 +248,11 @@ bool session_take_load_failure(App *app, uint32_t document_index) {
         if (!session->tab_states.items[tab_index].is_restored) return false;
         has_tab = true;
     }
-    if (has_tab) session->restore_unloadable_file_count += 1;
+    if (has_tab) {
+        session->restore_unloadable_file_count += 1;
+        session_keep_reported_name(session->restore_unloadable_file_name, &session->restore_unloadable_file_name_size,
+                                   app_document_path(app, document_index));
+    }
     return has_tab;
 }
 

@@ -314,6 +314,35 @@ static inline void wanted_write() {
     write_session_text(text);
 }
 
+static inline bool text_matches_naming(String text, String expected, const String *paths, uint32_t path_count) {
+    String placeholder = string_literal("<name>");
+    uint64_t offset = string_find(expected, placeholder, 0);
+    if (offset == INVALID_OFFSET) return string_equals(text, expected);
+    if (text.size < offset || !string_equals({text.data, offset}, {expected.data, offset})) return false;
+    String text_rest = {text.data + offset, text.size - offset};
+    String expected_rest = {expected.data + offset + placeholder.size, expected.size - offset - placeholder.size};
+    for (uint32_t index = 0; index < path_count; index += 1) {
+        String name = path_file_name(paths[index]);
+        if (text_rest.size < name.size || !string_equals({text_rest.data, name.size}, name)) continue;
+        if (text_matches_naming({text_rest.data + name.size, text_rest.size - name.size}, expected_rest, paths, path_count))
+            return true;
+    }
+    return false;
+}
+
+// The message of the status line is `expected`, which has "<name>" where the message names a file:
+// there stands the file name of one of `paths`. Which file a restore finds first is a matter of
+// the order in which it opens tabs and in which loads end.
+static inline bool message_is_naming(const char *expected, const String *paths, uint32_t path_count) {
+    String message = status_line_message(&app);
+    bool is_expected = text_matches_naming(message, string_from_c_string(expected), paths, path_count);
+    if (!is_expected) {
+        fprintf(stderr, "the status line says: %.*s\n   and not, for a file of %u: %s\n", (int)message.size,
+                (const char *)message.data, path_count, expected);
+    }
+    return is_expected;
+}
+
 static inline uint32_t project_tab_count(uint32_t position) {
     return app.projects[app.project_order[position]].tab_count;
 }

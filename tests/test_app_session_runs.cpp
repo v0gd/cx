@@ -262,7 +262,8 @@ static void test_restore_changed_files() {
     CHECK(unlink(test_c_string(lost)) == 0 && rmdir(test_c_string(third_directory)) == 0);
 
     app_begin_again(1400, 600, 2.0f, nullptr, 0);
-    CHECK(message_is("restored without: 1 project gone, 2 files gone"));
+    const String gone_paths[] = {removed, replaced};
+    CHECK(message_is_naming("restored without: 1 project gone, 2 files gone (<name> and 1 more)", gone_paths, 2));
     Model restored;
     model_take(&restored);
     CHECK(restored.project_count == 2 && restored.tab_count == 3);
@@ -284,7 +285,8 @@ static void test_restore_changed_files() {
     // others stay.
     CHECK(chmod(test_c_string(shorter), 0) == 0);
     app_begin_again(1000, 600, 2.0f, nullptr, 0);
-    CHECK(message_is("restored without: 1 file that cannot be loaded"));
+    CHECK(message_is("restored without: 1 file that cannot be loaded (shorter.txt)") ||
+          message_is_naming("restored without: 1 file that cannot be loaded (<name>)", &shorter, 1));
     model_take(&restored);
     CHECK(restored.project_count == 2 && restored.tab_count == 2 && string_equals(restored.tabs[0].path, shrinking));
     CHECK(app.session.restore_pending_position_count == 0);

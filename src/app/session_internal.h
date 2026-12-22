@@ -23,6 +23,9 @@ void session_update_restore(App *app);
 // `tab_position`. A tab waits to be opened while its number is at least Session.restore_next_tab.
 uint32_t session_restore_tab_position(const Session *session, uint32_t order_position);
 uint32_t session_restore_order_position(const Session *session, uint32_t tab_position);
+// Keeps the name of the file `path` for the message of the restore when `name` holds none yet
+// (Session.restore_missing_file_name, restore_unloadable_file_name).
+void session_keep_reported_name(uint8_t *name, uint32_t *name_size, String path);
 
 // The two jobs of a start (app/session.h): session_begin_start starts the first, whose result
 // starts the second.

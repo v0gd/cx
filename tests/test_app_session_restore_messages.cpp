@@ -120,8 +120,12 @@ static String expected_restore_message(uint32_t troubles) {
     uint32_t gone_file_count =
         (has(troubles, Trouble::GoneFile) ? 1u : 0u) + (has(troubles, Trouble::DirectoryInPlace) ? 1u : 0u);
     append_count(&parts, gone_file_count, " file gone", " files gone");
+    // Every troubled file has the same name in a directory of its own.
+    if (gone_file_count == 1) string_builder_append(&parts, string_literal(" (troubled.txt)"));
+    if (gone_file_count == 2) string_builder_append(&parts, string_literal(" (troubled.txt and 1 more)"));
     append_count(&parts, has(troubles, Trouble::LockedFile) ? 1 : 0, " file that cannot be loaded",
                  " files that cannot be loaded");
+    if (has(troubles, Trouble::LockedFile)) string_builder_append(&parts, string_literal(" (troubled.txt)"));
     // A directory that cannot be listed may hold a repository that nobody can look at.
     uint32_t diff_count =
         (has(troubles, Trouble::UnreadableRepository) ? 1u : 0u) + (has(troubles, Trouble::UnreadableDirectory) ? 1u : 0u);

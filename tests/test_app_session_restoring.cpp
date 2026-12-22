@@ -498,7 +498,7 @@ static void test_changes_without_an_event() {
     wanted_write();
     CHECK(chmod(test_c_string(unreadable_path), 0) == 0);
     app_begin_again(900, 400, 2.0f, nullptr, 0);
-    CHECK(message_is("restored without: 1 file that cannot be loaded") && project_tab_count(0) == 1);
+    CHECK(message_is("restored without: 1 file that cannot be loaded (unreadable.txt)") && project_tab_count(0) == 1);
     CHECK(app.session.is_write_requested);
     session_pass_delay();
     CHECK(session_read(&content) && content.tab_count == 1 && string_equals(content.tabs[0].path, path));

@@ -373,7 +373,12 @@ static void test_active_tab_is_gone() {
         CHECK(app.session.is_restore_running && active_tab_is_first());
         run_one_frame();
         CHECK(active_tab_is_first());
-        restore_and_compare("restored without: 1 file gone");
+        StringBuilder message = string_builder_create(512, &files.arena);
+        string_builder_append(&message, string_literal("restored without: 1 file gone ("));
+        string_builder_append(&message, path_file_name(path));
+        string_builder_append(&message, string_literal(")"));
+        string_builder_append_byte(&message, 0);
+        restore_and_compare((const char *)message.data);
         app_end();
         CHECK(session_file_is_wanted());
         if (kind == 1) CHECK(rmdir(test_c_string(path)) == 0);
@@ -418,7 +423,8 @@ static void test_active_tab_cannot_be_loaded() {
         }
         app_run_until_idle(&app);
         CHECK(!app.session.is_restore_running && wrong_frame_count == 0);
-        CHECK(application_has(&wanted, false) && message_is("restored without: 1 file that cannot be loaded"));
+        CHECK(application_has(&wanted, false) &&
+              message_is_naming("restored without: 1 file that cannot be loaded (<name>)", &path, 1));
         if (has_prediction) CHECK(application_is(&predicted));
         app_end();
         SessionContent content = {};

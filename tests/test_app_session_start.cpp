@@ -101,6 +101,7 @@ static void test_unfinished_rewrite() {
     CHECK(string_equals({file_entry->path, file_entry->path_size}, damaged) && file_entry->is_loaded);
     CHECK(string_ends_with({recovery_entry->path, recovery_entry->path_size}, string_literal(".content")));
     CHECK(recovery_entry->is_loaded && project->active_tab_position == 2);
+    String recovery_path = string_copy({recovery_entry->path, recovery_entry->path_size}, &files.arena);
     CHECK(string_equals(document_bytes(&file_entry->document, &files.arena), damaged_bytes));
     CHECK(string_equals(document_bytes(&recovery_entry->document, &files.arena), new_content));
     CHECK(message_is("the recovery file is kept: the next start asks again whether to discard it"));
@@ -117,7 +118,7 @@ static void test_unfinished_rewrite() {
 
     // Nothing is unfinished any more; the tab of the recovery file has lost its file.
     app_begin_again(1200, 700, 2.0f, nullptr, 0);
-    CHECK(!app.question.is_open && message_is("restored without: 1 file gone"));
+    CHECK(!app.question.is_open && message_is_naming("restored without: 1 file gone (<name>)", &recovery_path, 1));
     CHECK(app.projects[app.active_project_index].tab_count == 2);
     app_end();
 }

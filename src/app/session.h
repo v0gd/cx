@@ -94,7 +94,9 @@ struct Job;
 // What a restore has to say it says in one message, "restored without: …", which counts them, the
 // blocks that could not be read, the tabs that a limit of the application refused, the files of
 // its tabs that could not be loaded (session_take_load_failure) and the projects that have no
-// diff because their repository or their base cannot be read. What project_add and tab_open said
+// diff because their repository or their base cannot be read. Of the files that are gone and of
+// those that could not be loaded it names the first that was found, by its name without the
+// directory: "2 files gone (notes.txt and 1 more)". What project_add and tab_open said
 // about each of those is taken back, and the message is written when the tabs are opened and no
 // job runs any more: behind what the jobs of the restored projects said meanwhile, each about its
 // own project, so that the one message is what the status line shows when the restore is over,
@@ -200,6 +202,8 @@ constexpr uint64_t SESSION_PART_TEXT_SIZE_LIMIT = 16 * 1024;
 constexpr uint32_t SESSION_SIDE_PANEL_CELL_LIMIT = 1024;
 constexpr uint64_t SESSION_WRITE_DELAY_NANOSECONDS = 1000000000;
 constexpr uint32_t SESSION_JOB_RESERVE_COUNT = 64;
+// A file name the system allows fits; a longer one is counted and not named.
+constexpr uint32_t SESSION_REPORTED_NAME_SIZE_LIMIT = 256;
 constexpr uint32_t SESSION_RESTORE_TABS_PER_FRAME = 8;
 constexpr uint64_t SESSION_RESTORE_START_NANOSECONDS = 50000000;
 constexpr uint64_t SESSION_RESTORE_FRAME_NANOSECONDS = 2000000;
@@ -408,6 +412,11 @@ struct Session {
     uint32_t restore_refused_tab_count;      // tabs that a limit of the application refused
     uint32_t restore_left_out_block_count;
     uint32_t restore_unloadable_file_count;  // session_take_load_failure
+    // The names of the first file that was gone and of the first that could not be loaded.
+    uint8_t restore_missing_file_name[SESSION_REPORTED_NAME_SIZE_LIMIT];
+    uint32_t restore_missing_file_name_size;
+    uint8_t restore_unloadable_file_name[SESSION_REPORTED_NAME_SIZE_LIMIT];
+    uint32_t restore_unloadable_file_name_size;
     // The tabs are opened: the one message of the restore is written when no job runs any more
     // and no error is shown.
     bool is_restore_message_due;

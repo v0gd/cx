@@ -61,6 +61,26 @@ static void session_append_count(StringBuilder *message, uint32_t *part_count, u
     string_builder_append(message, count == 1 ? singular : plural);
 }
 
+void session_keep_reported_name(uint8_t *name, uint32_t *name_size, String path) {
+    String file_name = path_file_name(path);
+    if (*name_size > 0 || file_name.size > SESSION_REPORTED_NAME_SIZE_LIMIT) return;
+    memcpy(name, file_name.data, file_name.size);
+    *name_size = (uint32_t)file_name.size;
+}
+
+// " (<name>)" behind the count of one file, " (<name> and <count - 1> more)" behind that of several.
+static void session_append_reported_name(StringBuilder *message, uint32_t count, String name) {
+    if (count == 0 || name.size == 0) return;
+    string_builder_append(message, string_literal(" ("));
+    status_line_append_path(message, name);
+    if (count > 1) {
+        string_builder_append(message, string_literal(" and "));
+        string_builder_append_uint64(message, count - 1);
+        string_builder_append(message, string_literal(" more"));
+    }
+    string_builder_append(message, string_literal(")"));
+}
+
 uint32_t session_restore_tab_position(const Session *session, uint32_t order_position) {
     if (session->restore_first_slot == INVALID_INDEX) return order_position;
     const SessionProject *first = &session->restore_content.projects[session->restore_first_slot];
@@ -122,6 +142,8 @@ static void session_report_restore(App *app) {
                          string_literal(" projects gone"));
     session_append_count(&message, &part_count, session->restore_missing_file_count, string_literal(" file gone"),
                          string_literal(" files gone"));
+    session_append_reported_name(&message, session->restore_missing_file_count,
+                                 {session->restore_missing_file_name, session->restore_missing_file_name_size});
     session_append_count(&message, &part_count, session->restore_refused_tab_count, string_literal(" tab without room"),
                          string_literal(" tabs without room"));
     session_append_count(&message, &part_count, session->restore_left_out_block_count,
@@ -129,6 +151,8 @@ static void session_report_restore(App *app) {
                          string_literal(" damaged parts of the session file"));
     session_append_count(&message, &part_count, session->restore_unloadable_file_count,
                          string_literal(" file that cannot be loaded"), string_literal(" files that cannot be loaded"));
+    session_append_reported_name(&message, session->restore_unloadable_file_count,
+                                 {session->restore_unloadable_file_name, session->restore_unloadable_file_name_size});
     if (diff_count > 0) {
         if (part_count > 0) string_builder_append(&message, string_literal(", "));
         string_builder_append(&message, diff_count == 1 ? string_literal("the diff of ") : string_literal("the diffs of "));
@@ -233,6 +257,8 @@ static void session_restore_tabs(App *app, uint32_t tab_limit, uint64_t time_lim
             opened_count += 1;
         } else {
             session->restore_missing_file_count += 1;
+            session_keep_reported_name(session->restore_missing_file_name, &session->restore_missing_file_name_size,
+                                       content->tabs[tab_position].path);
         }
         arena_rewind(&session->scratch, used_size);
     }

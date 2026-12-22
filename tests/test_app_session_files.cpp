@@ -162,7 +162,22 @@ static void test_paths_that_are_no_files() {
     CHECK(app.projects[app.project_order[0]].active_tab_position == 1);
     // The two devices, the pipe and the file that may not be read were opened as tabs and closed
     // again when they could not be loaded: the one message of the restore counts them.
-    CHECK(message_is("restored without: 4 projects gone, 8 files gone, 4 files that cannot be loaded"));
+    const String named_paths[] = {
+        loop,
+        dangling,
+        directory,
+        other_directory,
+        join(file, "below a file"),
+        join(directory, "never existed.txt"),
+        link_to_directory,
+        fifo,
+        unreadable,
+        string_literal("/dev/null"),
+        string_literal("/dev/zero"),
+    };
+    CHECK(message_is_naming("restored without: 4 projects gone, 8 files gone (<name> and 7 more), 4 files that cannot be "
+                            "loaded (<name> and 3 more)",
+                            named_paths, sizeof(named_paths) / sizeof(named_paths[0])));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
     CHECK(used_document_count() == 2 && app.jobs.started_count == 0);
     app_end();
@@ -183,7 +198,7 @@ static void test_paths_that_are_no_files() {
     wanted_add_project(loop);
     wanted_write();
     app_begin_again(1400, 500, 2.0f, nullptr, 0);
-    CHECK(message_is("restored without: 2 projects gone, 4 files gone"));
+    CHECK(message_is_naming("restored without: 2 projects gone, 4 files gone (<name> and 3 more)", named_paths, 4));
     CHECK(app.project_count == 1 && project_tab_count(0) == 1);
     app_end();
 }

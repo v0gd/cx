@@ -113,7 +113,8 @@ static void test_restore_says_one_message() {
 
     String names[2] = {string_literal("unreadable: "), string_literal("bytes: ")};
     restore_and_watch_messages(nullptr, 0, names, 2);
-    CHECK(message_is("restored without: 1 project gone, 1 file gone, 1 file that cannot be loaded, the diff of 1 project"));
+    CHECK(message_is("restored without: 1 project gone, 1 file gone (gone.txt), 1 file that cannot be loaded (locked.txt), "
+                     "the diff of 1 project"));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
     CHECK(app.project_count == 5 && string_equals(project_path(&app, app.active_project_index), shown_directory));
     CHECK(project_tab_count(1) == 1 && project_tab_count(2) == 1 && project_tab_count(3) == 0 && project_tab_count(4) == 1);
@@ -134,7 +135,7 @@ static void test_restore_says_one_message() {
     CHECK(message_starts_with("cannot load ") && message_names(locked_path));
     CHECK(app.status_line.message_kind == MessageKind::Error && app.session.restore_unloadable_file_count == 0);
     CHECK(app.session.is_restore_message_due);
-    CHECK(run("key Right\nwait") && message_is("restored without: 1 file gone"));
+    CHECK(run("key Right\nwait") && message_is("restored without: 1 file gone (gone.txt)"));
     CHECK(app.status_line.message_kind == MessageKind::Warning && !app.session.is_restore_message_due);
     CHECK(run("key Right\nwait") && message_is(""));
     app_end();
