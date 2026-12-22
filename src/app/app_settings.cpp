@@ -179,8 +179,11 @@ void app_read_settings(App *app) {
         return;
     }
     if (is_read_before) return;
+    uint32_t sequence_before = app->status_line.message_sequence;
     status_line_set_message(app, MessageKind::Warning, {report.text, report.text_size});
-    app->settings_message_sequence = app->status_line.message_sequence;
+    // Under an error that is shown the report is dropped: then no message is this read's.
+    uint32_t sequence = app->status_line.message_sequence;
+    app->settings_message_sequence = sequence != sequence_before ? sequence : 0;
 }
 
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event) {

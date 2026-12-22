@@ -81,6 +81,16 @@ static void test_settings_read_again() {
     send_settings_change();
     CHECK(message_is("something else went wrong") && app.settings.tab_width == 5);
     status_line_set_message(&app, MessageKind::Information, string_literal(""));
+    // An error that is shown keeps its place when a read has problems to report, and it stays
+    // when the next read finds none: the report was dropped, so the message is nobody's to remove.
+    status_line_set_message(&app, MessageKind::Error, string_literal("something failed"));
+    write_settings(string_literal("tab_width = 5\nfnot_size = 12\n"));
+    send_settings_change();
+    CHECK(message_is("something failed") && app.status_line.message_kind == MessageKind::Error);
+    write_settings(string_literal("tab_width = 6\n"));
+    send_settings_change();
+    CHECK(message_is("something failed") && app.settings.tab_width == 6);
+    status_line_set_message(&app, MessageKind::Information, string_literal(""));
 
     // Another theme and other colors need no new atlas; another size, family or row height does.
     write_settings(string_literal("theme = light\n"));
