@@ -96,6 +96,7 @@ static uint64_t last_render_end_nanoseconds;
 static bool has_headless_frame;
 static bool is_window_shown;
 static uint64_t encode_nanoseconds;
+static PlatformTestFrameTimes frame_times;
 
 static void *drawable_thread_run(void *) {
     PlatformShared *shared = &platform_shared;
@@ -226,6 +227,7 @@ void platform_renderer_destroy() {
     last_render_end_nanoseconds = 0;
     has_headless_frame = false;
     is_window_shown = false;
+    frame_times = {};
 }
 
 static bool command_buffer_is_completed(id<MTLCommandBuffer> command_buffer) {
@@ -456,14 +458,21 @@ void platform_render(const DrawList *draw_list, GlyphAtlas *atlas, Color backgro
         while (!should_draw && platform_condition_wait(deadline_nanoseconds)) {
         }
         pthread_mutex_unlock(&shared->mutex);
+        uint64_t take_start_nanoseconds = time_now_nanoseconds();
         id<CAMetalDrawable> drawable = should_draw ? drawable_take(deadline_nanoseconds) : nil;
+        frame_times = {};
+        frame_times.drawable_wait_nanoseconds = time_now_nanoseconds() - take_start_nanoseconds;
         if (drawable != nil) {
             frame_encode(drawable.texture, drawable);
-            encode_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+            uint64_t present_nanoseconds = time_now_nanoseconds();
+            encode_nanoseconds = present_nanoseconds - start_nanoseconds;
+            frame_times.is_presented = true;
+            frame_times.present_nanoseconds = present_nanoseconds;
             last_frame.is_pending = false;
             // The next drawable is free when the display has taken this frame. Should it not come
             // in time, the next call waits for it.
             drawable_request(deadline_nanoseconds + shared->refresh_interval_nanoseconds.load() / 4);
+            frame_times.next_drawable_wait_nanoseconds = time_now_nanoseconds() - present_nanoseconds;
         }
         pthread_mutex_lock(&shared->mutex);
         // A window that is not on a display yet is given drawables without any wait for a refresh,
@@ -527,6 +536,10 @@ uint64_t platform_test_render_encode_nanoseconds() {
 
 uint64_t platform_test_drawn_frame_count() {
     return frame_count;
+}
+
+void platform_test_read_frame_times(PlatformTestFrameTimes *times) {
+    *times = frame_times;
 }
 
 bool platform_save_frame(String png_path) {

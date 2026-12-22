@@ -852,21 +852,128 @@ static NSEvent *test_scroll_event(const PlatformTestInput *input) {
     return event;
 }
 
+// The character AppKit gives the event of a key that types nothing, and the flags it adds; 0 for
+// any other key.
+static uint32_t function_key_character(uint16_t key_code, NSEventModifierFlags *flags) {
+    static const uint16_t FUNCTION_KEY_CODES[12] = {kVK_F1, kVK_F2, kVK_F3, kVK_F4,  kVK_F5,  kVK_F6,
+                                                    kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12};
+    for (uint32_t index = 0; index < 12; index += 1) {
+        if (key_code != FUNCTION_KEY_CODES[index]) continue;
+        *flags |= NSEventModifierFlagFunction;
+        return NSF1FunctionKey + index;
+    }
+    uint32_t character = 0;
+    switch (key_code) {
+    case kVK_LeftArrow: character = NSLeftArrowFunctionKey; break;
+    case kVK_RightArrow: character = NSRightArrowFunctionKey; break;
+    case kVK_UpArrow: character = NSUpArrowFunctionKey; break;
+    case kVK_DownArrow: character = NSDownArrowFunctionKey; break;
+    case kVK_Home: character = NSHomeFunctionKey; break;
+    case kVK_End: character = NSEndFunctionKey; break;
+    case kVK_PageUp: character = NSPageUpFunctionKey; break;
+    case kVK_PageDown: character = NSPageDownFunctionKey; break;
+    case kVK_ForwardDelete: character = NSDeleteFunctionKey; break;
+    case kVK_Delete: return NSDeleteCharacter;
+    case kVK_Return: return NSCarriageReturnCharacter;
+    case kVK_ANSI_KeypadEnter: return NSEnterCharacter;
+    case kVK_Tab: return (*flags & NSEventModifierFlagShift) != 0 ? NSBackTabCharacter : NSTabCharacter;
+    case kVK_Escape: return 0x1B;
+    default: return 0;
+    }
+    *flags |= NSEventModifierFlagFunction;
+    bool is_arrow =
+        key_code == kVK_LeftArrow || key_code == kVK_RightArrow || key_code == kVK_UpArrow || key_code == kVK_DownArrow;
+    if (is_arrow) *flags |= NSEventModifierFlagNumericPad;
+    return character;
+}
+
+// What the layout types for a key with the modifiers of `modifier_key_state`: nothing for a dead key.
+static NSString *layout_text(const UCKeyboardLayout *layout, uint16_t key_code, uint32_t modifier_key_state) {
+    if (layout == nullptr) return @"";
+    UInt32 dead_key_state = 0;
+    UniChar characters[8] = {};
+    UniCharCount character_count = 0;
+    OSStatus status = UCKeyTranslate(layout, key_code, kUCKeyActionDown, modifier_key_state, LMGetKbdType(), 0,
+                                     &dead_key_state, 8, &character_count, characters);
+    return status == noErr ? [NSString stringWithCharacters:characters length:character_count] : @"";
+}
+
+static NSEvent *test_keyboard_event(const PlatformTestInput *input) {
+    NSEventModifierFlags flags = flags_from_modifiers(input->modifiers);
+    NSString *characters = @"";
+    NSString *unmodified_characters = @"";
+    unichar function_character = (unichar)function_key_character(input->key_code, &flags);
+    if (function_character != 0) {
+        characters = [NSString stringWithCharacters:&function_character length:1];
+        unmodified_characters = characters;
+    } else {
+        TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
+        CFDataRef layout_data =
+            source != nullptr ? (CFDataRef)TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) : nullptr;
+        const UCKeyboardLayout *layout =
+            layout_data != nullptr ? (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data) : nullptr;
+        uint32_t modifier_key_state = 0;
+        if ((input->modifiers & MODIFIER_SHIFT) != 0) modifier_key_state |= shiftKey >> 8;
+        if ((input->modifiers & MODIFIER_CONTROL) != 0) modifier_key_state |= controlKey >> 8;
+        if ((input->modifiers & MODIFIER_OPTION) != 0) modifier_key_state |= optionKey >> 8;
+        if ((input->modifiers & MODIFIER_COMMAND) != 0) modifier_key_state |= cmdKey >> 8;
+        characters = layout_text(layout, input->key_code, modifier_key_state);
+        unmodified_characters = layout_text(layout, input->key_code, modifier_key_state & LAYOUT_STATE_SHIFT);
+        if (source != nullptr) CFRelease(source);
+    }
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                            location:NSZeroPoint
+                       modifierFlags:flags
+                           timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:window.windowNumber
+                             context:nil
+                          characters:characters
+         charactersIgnoringModifiers:unmodified_characters
+                           isARepeat:input->is_repeat
+                             keyCode:input->key_code];
+}
+
+void platform_window_read_test_window(PlatformTestWindow *test_window) {
+    if (window == nil) return;
+    test_window->is_shown = window.isVisible && (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    String title = string_from_c_string(window.title.UTF8String);
+    test_window->title_size = (uint32_t)minimum<uint64_t>(title.size, sizeof(test_window->title));
+    memcpy(test_window->title, title.data, test_window->title_size);
+    test_window->is_low_power_mode = NSProcessInfo.processInfo.isLowPowerModeEnabled;
+    NSScreen *screen = window.screen;
+    if (screen == nil) return;
+    test_window->has_display = true;
+    test_window->display_id = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    test_window->is_display_asleep = CGDisplayIsAsleep(test_window->display_id);
+    test_window->frames_per_second = (uint32_t)maximum<int64_t>(screen.maximumFramesPerSecond, 0);
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(test_window->display_id);
+    if (mode != nullptr) {
+        test_window->mode_frames_per_second = CGDisplayModeGetRefreshRate(mode);
+        CGDisplayModeRelease(mode);
+    }
+    String display_name = string_from_c_string(screen.localizedName.UTF8String);
+    test_window->display_name_size = (uint8_t)platform_text_cut_size(display_name, sizeof(test_window->display_name));
+    memcpy(test_window->display_name, display_name.data, test_window->display_name_size);
+}
+
 void platform_window_send_test_input(const PlatformTestInput *input) {
     if (window == nil) return;
     NSString *text = string_from_text(input->text);
     switch (input->kind) {
-    case PlatformTestInputKind::KeyPress: {
-        NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                          location:NSZeroPoint
-                                     modifierFlags:flags_from_modifiers(input->modifiers)
-                                         timestamp:NSProcessInfo.processInfo.systemUptime
-                                      windowNumber:window.windowNumber
-                                           context:nil
-                                        characters:text
-                       charactersIgnoringModifiers:text
-                                         isARepeat:input->is_repeat
-                                           keyCode:input->key_code];
+    case PlatformTestInputKind::KeyPress:
+    case PlatformTestInputKind::KeyboardPress: {
+        NSEvent *event = input->kind == PlatformTestInputKind::KeyboardPress
+                             ? test_keyboard_event(input)
+                             : [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                      location:NSZeroPoint
+                                                 modifierFlags:flags_from_modifiers(input->modifiers)
+                                                     timestamp:NSProcessInfo.processInfo.systemUptime
+                                                  windowNumber:window.windowNumber
+                                                       context:nil
+                                                    characters:text
+                                   charactersIgnoringModifiers:text
+                                                     isARepeat:input->is_repeat
+                                                       keyCode:input->key_code];
         // The order in which the application object offers a key press.
         if (![view performKeyEquivalent:event] && ![NSApp.mainMenu performKeyEquivalent:event]) [view keyDown:event];
         break;
@@ -939,5 +1046,6 @@ void platform_window_send_test_input(const PlatformTestInput *input) {
         is_visibility_assumed = input->kind == PlatformTestInputKind::VisibilityAssume;
         window_visibility_update();
         break;
+    case PlatformTestInputKind::Nothing: break;
     }
 }

@@ -20,10 +20,11 @@ void platform_test_add_watch_change(uint32_t watch_id, String directory, bool is
 // counted from when they began to wait.
 void platform_test_set_watch_start_delay(uint64_t delay_nanoseconds);
 
-// platform_watch_directory waits `wait_nanoseconds` for the system's answer instead of
-// PLATFORM_WATCH_START_WAIT_NANOSECONDS. With UINT64_MAX it waits until the answer, however long
-// that takes and also behind earlier starts: no watch is answered late then, and none reports the
-// change of its whole directory for that. For tests that count what a watch reports.
+// The calls of platform_watch_directory wait `wait_nanoseconds` for the system's answers instead
+// of PLATFORM_WATCH_START_WAIT_NANOSECONDS. With UINT64_MAX every call waits until the answer,
+// however long that takes and also behind earlier starts: no watch is answered late then, and
+// only a refused one reports the change of its whole directory when it is started. For tests that
+// count what a watch reports.
 void platform_test_set_watch_start_wait(uint64_t wait_nanoseconds);
 
 // Every report of the system to a watch waits `delay_nanoseconds` on the thread it arrives on
@@ -32,8 +33,8 @@ void platform_test_set_watch_start_wait(uint64_t wait_nanoseconds);
 void platform_test_set_watch_report_delay(uint64_t delay_nanoseconds);
 
 // The next `start_count` starts of watches are refused the way the system refuses one, without
-// asking it, and a refused watch asks again after `retry_nanoseconds` instead of
-// PLATFORM_WATCH_RETRY_NANOSECONDS.
+// counting the file descriptors and without asking it, and a refused watch asks again after
+// `retry_nanoseconds` instead of PLATFORM_WATCH_RETRY_NANOSECONDS.
 void platform_test_refuse_watch_starts(uint32_t start_count, uint64_t retry_nanoseconds);
 
 // While set, platform_watch_directory hands out ids exactly as always but never asks the system:
@@ -41,8 +42,8 @@ void platform_test_refuse_watch_starts(uint32_t start_count, uint64_t retry_nano
 // The default is that the system is asked.
 void platform_test_silence_watches(bool should_silence);
 
-// Whether platform_watch_directory returned the id of this watch before the system had answered,
-// so that the watch reports the change of its whole directory when it has.
+// Whether platform_watch_directory returned the id of this watch before the watch was started,
+// so that the watch reports the change of its whole directory when it is.
 bool platform_test_is_watch_late(uint32_t watch_id);
 
 // Whether a start has begun and is not finished: it waits for the delay of the tests or for the
@@ -52,6 +53,10 @@ bool platform_test_is_watch_start_in_progress();
 
 // The number of starts of watches that asked the system since the platform was created.
 uint64_t platform_test_asked_watch_start_count();
+
+// The number of calls of platform_watch_directory since the platform was created that waited for
+// the answer of the system until the wait of their frame was used up. A frame has at most one.
+uint64_t platform_test_unanswered_watch_wait_count();
 
 // The number of starts that are not finished, for whatever watch and platform of the process:
 // those that wait for an earlier one or for the system's answer, and those of refused watches
@@ -77,9 +82,14 @@ enum struct PlatformTestInputKind : uint8_t {
     WindowSize,         // x, y: the new size of the window's content in points
     WindowHide,         // the window leaves the screen
     WindowShow,         // and returns to it
-    QuitEvent,          // the Apple event with which the Dock, a logout, a restart and a shutdown ask the application to quit
-    VisibilityAssume,   // from now on the window counts as visible while it is on the screen, whatever covers it
-    VisibilityObserve,  // from now on it is visible when the system says so, as without the tests
+    QuitEvent, // the Apple event with which the Dock, a logout, a restart and a shutdown ask the application to quit
+    VisibilityAssume, // from now on the window counts as visible while it is on the screen, whatever covers it
+    VisibilityObserve, // from now on it is visible when the system says so, as without the tests
+    // key_code, modifiers, is_repeat: a key press as a keyboard delivers it. The event gets the
+    // characters the current keyboard layout gives the key with these modifiers, nothing for a
+    // dead key, and for a key that types nothing the character and the flags AppKit has for it.
+    KeyboardPress,
+    Nothing, // the call returns when the first thread has done all it was asked before
 };
 
 struct PlatformTestInput {
@@ -116,5 +126,58 @@ void platform_test_use_private_clipboard(String other_text);
 
 // Windowed mode only. Builds the NSEvent, or makes the call, that the system would deliver for
 // `input` and hands it to the responder method of the window's view on the first thread; returns
-// when the view has handled it. Called from the main loop thread.
+// when the view has handled it. A key press is offered in the order in which the application
+// object offers one: to the view as a key equivalent, to the menu, and then to the view as a key
+// press. Called from the main loop thread.
 void platform_test_send_input(const PlatformTestInput *input);
+
+// What a key equivalent of the application's menu does with the key press it takes.
+enum struct PlatformTestMenuEffect : uint8_t {
+    KeyPress, // the application gets the KeyPress of the key equivalent: the items of the Edit menu
+    QuitRequest,
+    System, // the system acts and the application is not told: hide, minimize, full screen
+};
+
+struct PlatformTestMenuKey {
+    Key key; // what a KeyPress calls the key that types the key equivalent
+    uint8_t modifiers;
+    PlatformTestMenuEffect effect;
+    uint8_t title[47]; // of the menu item, cut between code points
+    uint8_t title_size;
+};
+
+// Lists the key equivalents of the application's menu, which is made for it as platform_create
+// makes it; no platform is needed. Returns their number, which is larger than `capacity` when not
+// all were listed. Called from the thread the process started on.
+uint32_t platform_test_menu_keys(PlatformTestMenuKey *menu_keys, uint32_t capacity);
+
+// What AppKit says about the window and the display it is on.
+struct PlatformTestWindow {
+    bool is_shown; // the system shows a part of the window, whatever VisibilityAssume says
+    bool has_display; // the window is on a display
+    bool is_display_asleep;
+    uint32_t display_id;
+    uint32_t
+        frames_per_second; // the display's highest refresh rate, which gives the platform its refresh interval; 0 for none
+    double mode_frames_per_second; // the refresh rate of the display's current mode; 0 when the system names none
+    bool is_low_power_mode; // of the machine: the system may then refresh a display less often than its mode says
+    uint8_t display_name[63]; // cut between code points
+    uint8_t display_name_size;
+    uint8_t title[PLATFORM_TITLE_SIZE_LIMIT];
+    uint32_t title_size;
+};
+
+// Windowed mode only. Asks the first thread; everything is zero when the system loop has ended.
+// Called from the main loop thread.
+void platform_test_read_window(PlatformTestWindow *test_window);
+
+// The last platform_render in a window.
+struct PlatformTestFrameTimes {
+    bool is_presented; // the frame was drawn into a drawable and the display was given it
+    uint64_t present_nanoseconds; // when (time_now_nanoseconds), if it was
+    uint64_t drawable_wait_nanoseconds; // the wait for that drawable, at most to the deadline of one refresh interval
+    uint64_t
+        next_drawable_wait_nanoseconds; // the wait behind the frame for the drawable of the next one: the display paces it
+};
+
+void platform_test_read_frame_times(PlatformTestFrameTimes *frame_times);

@@ -58,6 +58,7 @@ enum struct FirstThreadRequestKind : uint8_t {
     EndTextComposition,
     SendTestInput,        // test_input
     UsePrivateClipboard,  // text: what the pasteboard starts with
+    ReadTestWindow,       // test_window
 };
 
 struct FirstThreadRequest {
@@ -71,6 +72,7 @@ struct FirstThreadRequest {
     bool *result_flag;
     ClipboardResult *clipboard_result;
     const PlatformTestInput *test_input;
+    PlatformTestWindow *test_window;
 };
 
 // Everything more than one thread touches. `mutex` guards all of it except the atomics.
@@ -113,6 +115,8 @@ struct PlatformShared {
     Watch watches[PLATFORM_WATCH_LIMIT];
     uint8_t *watch_text;           // PLATFORM_WATCH_TEXT_SIZE bytes per watch
     uint32_t pending_change_count; // over all watches
+    // What the calls of platform_watch_directory have waited since the last platform_wait_events.
+    uint64_t watch_start_waited_nanoseconds;
 
     WindowState window_state;
     uint32_t drawable_width;       // what the first thread set as the size of new drawables
@@ -199,6 +203,9 @@ uint64_t platform_text_cut_size(String text, uint64_t size);
 // rule 1 applied.
 Key platform_key_name(uint16_t key_code, uint32_t plain_character, uint32_t shift_character, uint32_t command_character,
                       uint8_t *modifiers);
+// The key whose character `character` is, in either case of a letter; Key::None for any other
+// character.
+Key platform_key_from_character(uint32_t character);
 
 // platform_render.mm
 // `metal_layer` is the CAMetalLayer of the window's view; null in headless mode.
@@ -234,3 +241,4 @@ void platform_window_destroy();
 void platform_window_apply_changes();
 void platform_window_end_text_composition();
 void platform_window_send_test_input(const PlatformTestInput *input);
+void platform_window_read_test_window(PlatformTestWindow *test_window);

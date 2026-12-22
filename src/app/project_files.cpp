@@ -300,7 +300,8 @@ void project_files_update(App *app) {
     for (uint32_t project_index = 0; project_index < APP_PROJECT_LIMIT; project_index += 1) {
         ProjectFiles *files = &app->projects[project_index].files;
         if (!app->projects[project_index].is_used || !files->is_created) continue;
-        bool is_watched = app->projects[project_index].watch_id != INVALID_INDEX;
+        bool is_watched =
+            app->projects[project_index].watch_id != INVALID_INDEX && !app->projects[project_index].is_watch_refused;
         bool has_gained_focus = is_focused && !files->was_window_focused;
         files->was_window_focused = is_focused;
         // The timer renews itself, so a headless run does not arm it (app_request_frame_at).

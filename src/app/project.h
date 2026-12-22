@@ -51,6 +51,11 @@ struct Project {
     // the project; INVALID_INDEX when the platform gave none. Every part that wants to know what
     // changed below the directory compares the watch_id of DirectoryChange events with this.
     uint32_t watch_id;
+    // The watch reports nothing because the platform refused it (platform_watch_is_refused): until
+    // it is started the directory counts as one without a watch. Kept by projects_update_watches.
+    bool is_watch_refused;
+    // StatusLine.message_sequence of the message that said so; 0 when none did.
+    uint32_t watch_message_sequence;
     uint32_t tab_indices[PROJECT_TAB_LIMIT];
     uint32_t tab_count;
     uint32_t active_tab_position;        // in tab_indices; meaningless while tab_count is 0
@@ -68,6 +73,10 @@ uint32_t project_find_containing(const App *app, String resolved_path);
 // The project of the directory `resolved_directory`, which is added behind the others when it is
 // not open yet; it becomes the active project. INVALID_INDEX with a message at APP_PROJECT_LIMIT.
 uint32_t project_add(App *app, String resolved_directory);
+// Asks the platform which watches of projects are refused. The status line says once for each such
+// project that changes in its directory are not reported, and when its watch is started after all
+// the message is taken back while it is still shown, in favour of a project that is still without.
+void projects_update_watches(App *app);
 // Closes the tabs of the project and removes it. False when it is not closed yet: one of its tabs
 // shows a document that no other project shows and that is unsaved or has a replace all under
 // way, so the closing waits or the user is asked first (save, discard, cancel; app/closing.h) and

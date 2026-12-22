@@ -487,6 +487,9 @@ struct ProjectGit {
     bool has_watches;             // the watches were made for the repository that is open
     bool has_project_watch;       // Project.watch_id named a watch when they were made
     bool has_reported_watch;      // the status line was told that a directory cannot be watched
+    // StatusLine.message_sequence of that message when a refused watch was its reason
+    // (platform_watch_is_refused), to take it back when the watch is started; 0 otherwise.
+    uint32_t watch_message_sequence;
 
     // The changed files. The list that is shown, in ProjectGitTables.changed_lists; INVALID_INDEX
     // while there is none: no repository, no base, or the first run has not finished.

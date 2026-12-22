@@ -40,6 +40,7 @@ void platform_queue_destroy() {
     shared->queue_text_end = 0;
     shared->watch_delivered_text_size = 0;
     shared->pending_change_count = 0;
+    shared->watch_start_waited_nanoseconds = 0;
     memset(shared->has_overflow_events, 0, sizeof(shared->has_overflow_events));
     memset(shared->watches, 0, sizeof(shared->watches));
     pthread_mutex_unlock(&shared->mutex);
@@ -342,6 +343,7 @@ uint32_t platform_wait_events(PlatformEvent *events, uint32_t event_capacity, do
         return 0;
     }
     while (!shared->is_launched) platform_condition_wait(UINT64_MAX);
+    shared->watch_start_waited_nanoseconds = 0;
     for (;;) {
         if (platform_renderer_has_work()) {
             pthread_mutex_unlock(&shared->mutex);

@@ -115,6 +115,11 @@ struct App {
     bool has_read_settings;
     uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
     bool should_read_settings;        // the watch reported a change: the next update reads the settings again
+    // The watch reports nothing because the platform refused it (app_update_settings_watch), and
+    // StatusLine.message_sequence of the message that said so; 0 when none did.
+    bool is_settings_watch_refused;
+    uint32_t settings_watch_message_sequence;
+    bool was_window_focused_for_settings;
     // StatusLine.message_sequence of the message in which app_read_settings last reported problems;
     // 0 when it found none. A read that finds none removes that message when it is still shown.
     uint32_t settings_message_sequence;
@@ -228,8 +233,9 @@ struct App {
 //                  waits for the next frame, so that the press is applied first.
 //   2. jobs      jobs_take_finished: every finished job goes to the handler of its part
 //                (app/job.h), which applies the result and frees the job.
-//   3. update    is_input_held is cleared, then: the settings when their directory changed
-//                (app_read_settings), the answer to the core's question and its next question
+//   3. update    is_input_held is cleared, then: the watches that the platform refused
+//                (app_update_settings_watch, projects_update_watches), the settings when their
+//                directory changed (app_read_settings), the answer to the core's question and its next question
 //                (app_documents_update_questions), the closing that waits for answers and saves
 //                (closing_update), editing_update (an unfinished undo), the files of documents
 //                and their reloads (app_documents_update_reload), then project_files,
@@ -318,6 +324,11 @@ void app_destroy(App *app);
 // SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
 void app_read_settings(App *app);
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event);
+// Asks the platform whether the watch on the settings directory is refused
+// (platform_watch_is_refused). While it is, the settings are read whenever the window gets the
+// focus, and the status line says so once; when the watch is started after all, that message is
+// taken back while it is still shown.
+void app_update_settings_watch(App *app);
 // Opens the settings file in a tab; a missing one is created from settings_default_text first
 // (one small file written and forced to storage on the main loop thread). A directory in its
 // place is not opened as a project: the status line says that it is one.

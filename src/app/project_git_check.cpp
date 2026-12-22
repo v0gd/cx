@@ -39,6 +39,37 @@ static void project_git_remove_watches(App *app, uint32_t project_index) {
     git->has_watches = false;
 }
 
+static void project_git_report_watch(App *app, uint32_t project_index) {
+    StringBuilder message = project_git_begin_message(app, project_index, MessageKind::Information);
+    string_builder_append(&message, string_literal("the git directory cannot be watched: what git commands change is "
+                                                   "noticed every few seconds and when the window gets the focus"));
+    status_line_end_message(app, &message);
+}
+
+// A watch that the platform refused reports nothing until it is started: the status line is told
+// once as for a directory without a watch, and that message is taken back when every watch reports.
+static void project_git_update_refused_watches(App *app, uint32_t project_index) {
+    ProjectGit *git = &app->projects[project_index].git;
+    bool is_refused = false;
+    for (uint32_t index = 0; index < PROJECT_GIT_WATCH_LIMIT; index += 1) {
+        is_refused = is_refused || (git->has_watches && platform_watch_is_refused(git->watch_ids[index]));
+    }
+    if (is_refused && !git->has_reported_watch) {
+        git->has_reported_watch = true;
+        uint32_t sequence_before = app->status_line.message_sequence;
+        project_git_report_watch(app, project_index);
+        // The same when the status line shows something heavier and dropped the message.
+        git->watch_message_sequence =
+            app->status_line.message_sequence != sequence_before ? app->status_line.message_sequence : 0;
+    }
+    if (!is_refused && git->watch_message_sequence != 0) {
+        if (git->watch_message_sequence == app->status_line.message_sequence) {
+            status_line_set_message(app, MessageKind::Information, {});
+        }
+        git->watch_message_sequence = 0;
+    }
+}
+
 // Watches the git directory and the common directory where no watch covers them yet. Without a
 // watch the timer alone notices what git does, which the status line is told once.
 static void project_git_make_watches(App *app, uint32_t project_index) {
@@ -62,10 +93,7 @@ static void project_git_make_watches(App *app, uint32_t project_index) {
     }
     if (is_unwatched && !git->has_reported_watch) {
         git->has_reported_watch = true;
-        StringBuilder message = project_git_begin_message(app, project_index, MessageKind::Information);
-        string_builder_append(&message, string_literal("the git directory cannot be watched: what git commands change is "
-                                                       "noticed every few seconds and when the window gets the focus"));
-        status_line_end_message(app, &message);
+        project_git_report_watch(app, project_index);
     }
 }
 
@@ -104,6 +132,7 @@ void project_git_check_update_project(App *app, uint32_t project_index) {
     if (git->repository_state != ProjectGitRepositoryState::Open) return;
     bool has_project_watch = project->watch_id != INVALID_INDEX;
     if (!git->has_watches || git->has_project_watch != has_project_watch) project_git_make_watches(app, project_index);
+    project_git_update_refused_watches(app, project_index);
     bool is_base_settled =
         git->base_state == ProjectGitBaseState::Resolved || git->base_state == ProjectGitBaseState::Failed;
     // No frame is asked for when no job is free: the frame that takes one comes here again.

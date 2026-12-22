@@ -80,6 +80,41 @@ uint32_t project_add(App *app, String resolved_directory) {
     return free_index;
 }
 
+static void project_report_refused_watch(App *app, uint32_t project_index) {
+    uint32_t sequence_before = app->status_line.message_sequence;
+    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+    string_builder_append(&message, string_literal("changes in "));
+    status_line_append_path(&message, project_path(app, project_index));
+    string_builder_append(&message, string_literal(" are not reported: its files are listed again every few seconds"));
+    status_line_end_message(app, &message);
+    // The same when the status line shows something heavier and dropped the message.
+    uint32_t sequence = app->status_line.message_sequence;
+    app->projects[project_index].watch_message_sequence = sequence != sequence_before ? sequence : 0;
+}
+
+void projects_update_watches(App *app) {
+    uint32_t refused_project_index = INVALID_INDEX;
+    bool is_message_taken_back = false;
+    for (uint32_t position = 0; position < app->project_count; position += 1) {
+        uint32_t project_index = app->project_order[position];
+        Project *project = &app->projects[project_index];
+        bool is_refused = platform_watch_is_refused(project->watch_id);
+        if (is_refused && !project->is_watch_refused) project_report_refused_watch(app, project_index);
+        if (!is_refused && project->is_watch_refused) {
+            if (project->watch_message_sequence == app->status_line.message_sequence) {
+                status_line_set_message(app, MessageKind::Information, {});
+                is_message_taken_back = true;
+            }
+            project->watch_message_sequence = 0;
+        }
+        project->is_watch_refused = is_refused;
+        if (is_refused) refused_project_index = project_index;
+    }
+    if (is_message_taken_back && refused_project_index != INVALID_INDEX) {
+        project_report_refused_watch(app, refused_project_index);
+    }
+}
+
 static uint32_t project_tab_position(const Project *project, uint32_t tab_index) {
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         if (project->tab_indices[position] == tab_index) return position;

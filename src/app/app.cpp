@@ -565,6 +565,8 @@ static void app_update_caret(App *app) {
 }
 
 static void app_update(App *app, uint64_t frame_start_nanoseconds) {
+    app_update_settings_watch(app);
+    projects_update_watches(app);
     if (app->should_read_settings) {
         app->should_read_settings = false;
         app_read_settings(app);

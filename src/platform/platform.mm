@@ -243,6 +243,7 @@ static void first_thread_request_execute(const FirstThreadRequest *request) {
         break;
     case FirstThreadRequestKind::EndTextComposition: platform_window_end_text_composition(); break;
     case FirstThreadRequestKind::SendTestInput: platform_window_send_test_input(request->test_input); break;
+    case FirstThreadRequestKind::ReadTestWindow: platform_window_read_test_window(request->test_window); break;
     case FirstThreadRequestKind::UsePrivateClipboard:
         if (is_clipboard_private) [clipboard_pasteboard releaseGlobally];
         clipboard_pasteboard = [NSPasteboard pasteboardWithUniqueName];
@@ -390,7 +391,8 @@ static NSMenuItem *menu_add_item(NSMenu *menu, NSString *title, SEL action, NSSt
     return item;
 }
 
-static void menu_bar_create() {
+// The menu bar with its menus in the order application, Edit, Window.
+static NSMenu *menu_bar_make() {
     NSMenu *menu_bar = [[NSMenu alloc] initWithTitle:@""];
     NSMenu *application_menu = menu_add_submenu(menu_bar, @"cx");
     menu_add_item(application_menu, @"About cx", @selector(orderFrontStandardAboutPanel:), @"", 0);
@@ -416,8 +418,51 @@ static void menu_bar_create() {
     menu_add_item(window_menu, @"Zoom", @selector(performZoom:), @"", 0);
     menu_add_item(window_menu, @"Enter Full Screen", @selector(toggleFullScreen:), @"f",
                   NSEventModifierFlagControl | NSEventModifierFlagCommand);
+    return menu_bar;
+}
+
+static void menu_bar_create() {
+    NSMenu *menu_bar = menu_bar_make();
     NSApp.mainMenu = menu_bar;
-    NSApp.windowsMenu = window_menu;
+    NSApp.windowsMenu = menu_bar.itemArray.lastObject.submenu;
+}
+
+uint32_t platform_test_menu_keys(PlatformTestMenuKey *menu_keys, uint32_t capacity) {
+    uint32_t count = 0;
+    @autoreleasepool {
+        for (NSMenuItem *menu in menu_bar_make().itemArray) {
+            for (NSMenuItem *item in menu.submenu.itemArray) {
+                NSString *key_equivalent = item.keyEquivalent;
+                if (key_equivalent.length == 0) continue;
+                if (count < capacity) {
+                    PlatformTestMenuKey *menu_key = &menu_keys[count];
+                    *menu_key = {};
+                    uint32_t character = [key_equivalent characterAtIndex:0];
+                    NSEventModifierFlags flags = item.keyEquivalentModifierMask;
+                    menu_key->key = key_equivalent.length == 1 ? platform_key_from_character(character) : Key::None;
+                    // An uppercase letter as key equivalent asks for Shift.
+                    if ((flags & NSEventModifierFlagShift) != 0 || (character >= 'A' && character <= 'Z'))
+                        menu_key->modifiers |= MODIFIER_SHIFT;
+                    if ((flags & NSEventModifierFlagControl) != 0) menu_key->modifiers |= MODIFIER_CONTROL;
+                    if ((flags & NSEventModifierFlagOption) != 0) menu_key->modifiers |= MODIFIER_OPTION;
+                    if ((flags & NSEventModifierFlagCommand) != 0) menu_key->modifiers |= MODIFIER_COMMAND;
+                    SEL action = item.action;
+                    bool is_edit_action = action == @selector(undo:) || action == @selector(redo:) ||
+                                          action == @selector(cut:) || action == @selector(copy:) ||
+                                          action == @selector(paste:) || action == @selector(selectAll:);
+                    menu_key->effect = is_edit_action
+                                           ? PlatformTestMenuEffect::KeyPress
+                                           : (action == @selector(requestQuit:) ? PlatformTestMenuEffect::QuitRequest
+                                                                                : PlatformTestMenuEffect::System);
+                    String title = string_from_c_string(item.title.UTF8String);
+                    menu_key->title_size = (uint8_t)platform_text_cut_size(title, sizeof(menu_key->title));
+                    memcpy(menu_key->title, title.data, menu_key->title_size);
+                }
+                count += 1;
+            }
+        }
+    }
+    return count;
 }
 
 static void shared_reset(bool is_headless) {
@@ -693,6 +738,14 @@ void platform_test_send_input(const PlatformTestInput *input) {
     FirstThreadRequest request = {};
     request.kind = FirstThreadRequestKind::SendTestInput;
     request.test_input = input;
+    platform_first_thread_request(&request, true);
+}
+
+void platform_test_read_window(PlatformTestWindow *test_window) {
+    *test_window = {};
+    FirstThreadRequest request = {};
+    request.kind = FirstThreadRequestKind::ReadTestWindow;
+    request.test_window = test_window;
     platform_first_thread_request(&request, true);
 }
 

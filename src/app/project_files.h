@@ -64,9 +64,9 @@ constexpr uint64_t PROJECT_FILE_CHANGED_TEXT_SIZE_LIMIT = 32768;
 // waited for the second, so that a directory that changes without pause is still listed.
 constexpr uint64_t PROJECT_FILE_QUIET_NANOSECONDS = 200000000;
 constexpr uint64_t PROJECT_FILE_WAIT_NANOSECONDS_LIMIT = 2000000000;
-// A project whose directory has no watch (Project.watch_id is INVALID_INDEX) is listed again when
-// the window gets the focus and then this often while it has it; the status line says so once,
-// when the project is added.
+// A project whose directory has no watch (Project.watch_id is INVALID_INDEX, or
+// Project.is_watch_refused) is listed again when the window gets the focus and then this often
+// while it has it; the status line says so once.
 constexpr uint64_t PROJECT_FILE_REFRESH_NANOSECONDS = 5000000000;
 // Indexes that exist at one time: for each project the one in use and the one being built, and
 // those that jobs of other parts still read. A build that finds none free waits.

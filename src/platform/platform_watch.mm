@@ -1,4 +1,6 @@
 #import <CoreServices/CoreServices.h>
+#include <libproc.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 #include "base/string.h"
@@ -13,9 +15,9 @@
 // that calls platform_destroy, which in a window is the first thread, after the main loop thread
 // has ended.
 //
-// Start queue (serial): watch_start_run makes the stream of one watch and asks the system to start
-// it, which is a request to the file event daemon that takes many seconds while the daemon is busy.
-// A start in progress holds up only the starts behind it.
+// Start queue (serial): watch_start_run counts the free file descriptors, makes the stream of one
+// watch and asks the system to start it, which is a request to the file event daemon that takes
+// many seconds while the daemon is busy. A start in progress holds up only the starts behind it.
 //
 // Watch queue (serial): the streams report here (watch_stream_receive) and end here
 // (watch_stream_end_started, watch_stream_end_unstarted), so a stream ends when its last report
@@ -50,14 +52,17 @@ enum struct WatchState : uint8_t {
     Silent,     // platform_test_silence_watches: the system is never asked
     Queued,     // its start has not begun
     Starting,   // the start queue asks the system
-    Refused,    // the system refused: the call that still waits frees the id; after it, the start is repeated
+    Refused,    // the start is repeated when its time has come
     Started,
 };
 
 struct WatchStream {
     WatchState state;
-    // platform_watch_directory returned before the system answered.
+    // platform_watch_directory returned before the watch was started, or the watch was refused:
+    // it reports the change of its whole directory when it is started.
     bool is_late;
+    // The last answer was a refusal; stays set while the start is repeated.
+    bool is_refused;
     uint64_t key;
     FSEventStreamRef stream;   // while Started
     uint64_t root_size;
@@ -80,14 +85,16 @@ static uint32_t watch_unfinished_start_count;
 // The start queue waits for the delay of the tests or for the system's answer.
 static bool is_watch_start_in_progress;
 static uint64_t watch_asked_start_count;
+static uint64_t watch_unanswered_wait_count;
 static uint64_t watch_start_wait_nanoseconds = PLATFORM_WATCH_START_WAIT_NANOSECONDS;
 static uint64_t watch_start_delay_nanoseconds;
 static uint64_t watch_report_delay_nanoseconds;
-static uint32_t watch_refused_start_count;
+static uint32_t watch_starts_to_refuse_count;
 static uint64_t watch_retry_nanoseconds = PLATFORM_WATCH_RETRY_NANOSECONDS;
 static bool are_watches_silent;
 // The start queue waits on it for the delay of the tests.
 static pthread_cond_t watch_start_condition = PTHREAD_COND_INITIALIZER;
+static struct proc_fdinfo watch_descriptor_infos[PLATFORM_WATCH_COUNTED_DESCRIPTOR_LIMIT];
 
 constexpr double WATCH_GROUPING_SECONDS = 0.25;
 // Paths handed over per acquisition of the mutex, so that a large batch never holds up the first
@@ -175,6 +182,30 @@ static FSEventStreamRef watch_stream_start(uint64_t key, String root, bool shoul
     return nullptr;
 }
 
+// The number of file descriptors the process can still open. Called on the start queue only,
+// which owns watch_descriptor_infos.
+static uint64_t watch_free_descriptor_count() {
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return 0;
+    int32_t size = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, watch_descriptor_infos, sizeof(watch_descriptor_infos));
+    if (size <= 0) return 0;
+    uint64_t descriptor_count = (uint64_t)size / sizeof(struct proc_fdinfo);
+    // The list may be cut off.
+    if (descriptor_count >= PLATFORM_WATCH_COUNTED_DESCRIPTOR_LIMIT) return 0;
+    uint64_t used_count = 0;
+    for (uint64_t index = 0; index < descriptor_count; index += 1) {
+        // A descriptor at or above a limit that was lowered since takes no place below it.
+        if ((uint64_t)watch_descriptor_infos[index].proc_fd < limit.rlim_cur) used_count += 1;
+    }
+    return limit.rlim_cur - minimum<uint64_t>(limit.rlim_cur, used_count);
+}
+
+static bool watch_descriptor_reserve_is_kept(String root) {
+    uint64_t directory_count = 1;
+    for (uint64_t index = 1; index < root.size; index += 1) directory_count += root.data[index - 1] == '/' ? 1 : 0;
+    return watch_free_descriptor_count() >= directory_count + 3 + PLATFORM_WATCH_DESCRIPTOR_RESERVE;
+}
+
 static void watch_start_repeat(void *context);
 
 static void watch_start_run(void *context) {
@@ -200,15 +231,21 @@ static void watch_start_run(void *context) {
             struct timespec relative_time = {(time_t)(remaining / 1000000000ull), (long)(remaining % 1000000000ull)};
             pthread_cond_timedwait_relative_np(&watch_start_condition, &shared->mutex, &relative_time);
         }
-        should_ask_system = watch_refused_start_count == 0;
-        if (!should_ask_system) watch_refused_start_count -= 1;
-        // Counted even when the watch was removed during the delay: the system is asked all the same,
-        // as it is when a watch is removed while the system takes its time.
-        if (should_ask_system && key / WATCH_KEY_ID_COUNT > watch_destroyed_key_count) watch_asked_start_count += 1;
+        should_ask_system = watch_starts_to_refuse_count == 0;
+        if (!should_ask_system) watch_starts_to_refuse_count -= 1;
     }
     pthread_mutex_unlock(&shared->mutex);
 
-    FSEventStreamRef stream = is_wanted ? watch_stream_start(key, root, should_ask_system) : nullptr;
+    // A stream holds its file descriptors from the moment it is made: without the reserve none is.
+    bool is_reserve_kept = is_wanted && (!should_ask_system || watch_descriptor_reserve_is_kept(root));
+    if (is_reserve_kept && should_ask_system) {
+        pthread_mutex_lock(&shared->mutex);
+        // Counted even when the watch was removed during the delay: the system is asked all the same,
+        // as it is when a watch is removed while the system takes its time.
+        if (key / WATCH_KEY_ID_COUNT > watch_destroyed_key_count) watch_asked_start_count += 1;
+        pthread_mutex_unlock(&shared->mutex);
+    }
+    FSEventStreamRef stream = is_reserve_kept ? watch_stream_start(key, root, should_ask_system) : nullptr;
 
     pthread_mutex_lock(&shared->mutex);
     bool is_current = is_wanted && watch_stream->key == key;
@@ -218,9 +255,14 @@ static void watch_start_run(void *context) {
         watch_stream->stream = stream;
         stream = nullptr;
         if (watch_stream->is_late) platform_watch_add_change((uint32_t)(key % WATCH_KEY_ID_COUNT), {}, true);
+        watch_stream->is_refused = false;
     } else if (is_current) {
         watch_stream->state = WatchState::Refused;
-        should_repeat = watch_stream->is_late;
+        // The call has returned: whoever asks in every frame gets a frame to ask in.
+        if (watch_stream->is_late && !watch_stream->is_refused) shared->is_wake_pending.store(true);
+        watch_stream->is_refused = true;
+        watch_stream->is_late = true;
+        should_repeat = true;
     }
     is_watch_start_in_progress = false;
     watch_queued_start_count -= 1;
@@ -252,6 +294,7 @@ static FSEventStreamRef watch_remove(uint32_t watch_id) {
     FSEventStreamRef stream = watch_stream->stream;
     watch_stream->state = WatchState::Free;
     watch_stream->is_late = false;
+    watch_stream->is_refused = false;
     watch_stream->key = 0;
     watch_stream->stream = nullptr;
     watch_stream->root_size = 0;
@@ -296,6 +339,7 @@ uint32_t platform_watch_directory(String path) {
     uint64_t key = watch_key_count * WATCH_KEY_ID_COUNT + watch_id;
     watch_stream->key = key;
     watch_stream->is_late = false;
+    watch_stream->is_refused = false;
     watch_stream->stream = nullptr;
     memcpy(watch_stream->root, root, path.size + 1);
     watch_stream->root_size = path.size;
@@ -316,19 +360,33 @@ uint32_t platform_watch_directory(String path) {
     dispatch_async_f(watch_start_queue, (void *)(uintptr_t)key, watch_start_run);
 
     pthread_mutex_lock(&shared->mutex);
+    uint64_t wait_start_nanoseconds = time_now_nanoseconds();
     uint64_t deadline_nanoseconds = UINT64_MAX;
-    if (watch_start_wait_nanoseconds != UINT64_MAX) deadline_nanoseconds = time_now_nanoseconds() + watch_start_wait_nanoseconds;
-    while (should_wait && (watch_stream->state == WatchState::Queued || watch_stream->state == WatchState::Starting)) {
+    if (watch_start_wait_nanoseconds != UINT64_MAX) {
+        uint64_t waited_nanoseconds = minimum(shared->watch_start_waited_nanoseconds, watch_start_wait_nanoseconds);
+        if (waited_nanoseconds == watch_start_wait_nanoseconds) should_wait = false;
+        deadline_nanoseconds = wait_start_nanoseconds + watch_start_wait_nanoseconds - waited_nanoseconds;
+    }
+    bool has_waited = false;
+    while (should_wait && !watch_stream->is_refused &&
+           (watch_stream->state == WatchState::Queued || watch_stream->state == WatchState::Starting)) {
         should_wait = platform_condition_wait(deadline_nanoseconds);
+        has_waited = true;
     }
-    if (watch_stream->state == WatchState::Refused) {
-        watch_remove(watch_id);
-        watch_id = INVALID_INDEX;
-    } else if (watch_stream->state != WatchState::Started) {
-        watch_stream->is_late = true;
-    }
+    if (has_waited) shared->watch_start_waited_nanoseconds += time_now_nanoseconds() - wait_start_nanoseconds;
+    if (has_waited && !should_wait) watch_unanswered_wait_count += 1;
+    if (watch_stream->state != WatchState::Started) watch_stream->is_late = true;
     pthread_mutex_unlock(&shared->mutex);
     return watch_id;
+}
+
+bool platform_watch_is_refused(uint32_t watch_id) {
+    PlatformShared *shared = &platform_shared;
+    if (watch_id >= PLATFORM_WATCH_LIMIT) return false;
+    pthread_mutex_lock(&shared->mutex);
+    bool is_refused = watch_streams[watch_id].is_refused;
+    pthread_mutex_unlock(&shared->mutex);
+    return is_refused;
 }
 
 void platform_unwatch_directory(uint32_t watch_id) {
@@ -349,6 +407,7 @@ void platform_watches_destroy() {
     }
     watch_destroyed_key_count = watch_key_count;
     watch_asked_start_count = 0;
+    watch_unanswered_wait_count = 0;
     pthread_mutex_unlock(&shared->mutex);
     for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
         if (streams[watch_id] != nullptr) dispatch_async_f(watch_queue, streams[watch_id], watch_stream_end_started);
@@ -380,7 +439,7 @@ void platform_test_set_watch_report_delay(uint64_t delay_nanoseconds) {
 void platform_test_refuse_watch_starts(uint32_t start_count, uint64_t retry_nanoseconds) {
     PlatformShared *shared = &platform_shared;
     pthread_mutex_lock(&shared->mutex);
-    watch_refused_start_count = start_count;
+    watch_starts_to_refuse_count = start_count;
     watch_retry_nanoseconds = retry_nanoseconds;
     pthread_mutex_unlock(&shared->mutex);
 }
@@ -412,6 +471,14 @@ uint64_t platform_test_asked_watch_start_count() {
     PlatformShared *shared = &platform_shared;
     pthread_mutex_lock(&shared->mutex);
     uint64_t count = watch_asked_start_count;
+    pthread_mutex_unlock(&shared->mutex);
+    return count;
+}
+
+uint64_t platform_test_unanswered_watch_wait_count() {
+    PlatformShared *shared = &platform_shared;
+    pthread_mutex_lock(&shared->mutex);
+    uint64_t count = watch_unanswered_wait_count;
     pthread_mutex_unlock(&shared->mutex);
     return count;
 }

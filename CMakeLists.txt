@@ -98,6 +98,12 @@ cx_module(platform DEPENDS base render NO_GUARDED_TESTS
               "-framework CoreServices" "-framework ImageIO" "-framework UniformTypeIdentifiers")
 cx_module(app DEPENDS base text file syntax diff git render view platform)
 
+# The keys of a real window are checked against the key table of the application, which brings
+# the platform with it.
+if(TARGET test_platform_window_keys AND TARGET cx_app)
+    set_target_properties(test_platform_window_keys PROPERTIES LINK_LIBRARIES cx_app)
+endif()
+
 # The tests that ask the system for watches. Every other test has silent watches
 # (platform_test_silence_watches) and reports changes itself. The system's file event daemon serves
 # all processes of the machine one after the other, and tests that wait for its reports side by

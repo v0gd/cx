@@ -40,7 +40,9 @@ struct App;
 // A run is deterministic: the caret stays in its visible phase, the glyph atlas has no
 // rasterization budget, and time is a counter that every frame advances by
 // APP_HEADLESS_FRAME_NANOSECONDS and `wait` advances to whatever is due next. What jobs do between
-// two `wait` steps is not: a script waits before it looks.
+// two `wait` steps is not: a script waits before it looks. Neither is what the watches report, which
+// a headless run asks the system for like any other: a `wait` that has a job to wait for takes the
+// DirectoryChange events that have arrived by then, and no other step takes any.
 
 constexpr uint64_t SCRIPT_SIZE_LIMIT = 16ull << 20;
 constexpr uint32_t SCRIPT_CHOSEN_PATH_SIZE_LIMIT = 4096;

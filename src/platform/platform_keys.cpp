@@ -74,7 +74,7 @@ static Key key_from_code(uint16_t key_code) {
     }
 }
 
-static Key key_from_character(uint32_t character) {
+Key platform_key_from_character(uint32_t character) {
     if (character >= 'a' && character <= 'z') return (Key)((uint32_t)Key::A + (character - 'a'));
     if (character >= 'A' && character <= 'Z') return (Key)((uint32_t)Key::A + (character - 'A'));
     if (character >= '0' && character <= '9') return (Key)((uint32_t)Key::Digit0 + (character - '0'));
@@ -104,13 +104,13 @@ Key platform_key_name(uint16_t key_code, uint32_t plain_character, uint32_t shif
     Key key = key_from_code(key_code);
     if (key != Key::None) return key;
     if ((*modifiers & MODIFIER_SHIFT) != 0 && shift_character != plain_character) {
-        key = key_from_character(shift_character);
+        key = platform_key_from_character(shift_character);
         if (key != Key::None && !key_is_letter(key)) {
             *modifiers = (uint8_t)(*modifiers & ~MODIFIER_SHIFT);
             return key;
         }
     }
-    key = key_from_character(command_character);
+    key = platform_key_from_character(command_character);
     if (key != Key::None) return key;
     return key_code < sizeof(ANSI_KEYS) / sizeof(ANSI_KEYS[0]) ? ANSI_KEYS[key_code] : Key::None;
 }

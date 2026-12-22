@@ -139,15 +139,16 @@ enum struct PlatformEventKind : uint8_t {
     // the watched directory ("src/text"; empty for the watched directory itself). The caller lists
     // it or checks its files.
     // is_subtree_changed: everything at or below `text` must be rechecked, because details were
-    // lost, the watched directory itself was moved or removed, or the system answered the watch
-    // after platform_watch_directory had returned.
+    // lost, the watched directory itself was moved or removed, or the watch was started after
+    // platform_watch_directory had returned.
     // A directory is reported once per call of platform_wait_events. At most
     // PLATFORM_WATCH_CHANGE_LIMIT directories are held per watch; beyond that they collapse into
     // one event with empty text and is_subtree_changed. A directory whose `text` would be longer
     // than PLATFORM_WATCH_PATH_SIZE_LIMIT bytes is reported as its nearest ancestor that fits, with
     // is_subtree_changed.
     DirectoryChange,
-    // Another thread called platform_wake.
+    // Another thread called platform_wake, or a watch was refused for the first time after
+    // platform_watch_directory had returned (platform_watch_is_refused).
     Wake,
 };
 
@@ -325,35 +326,58 @@ bool platform_choose_save_path(String suggested_directory, String suggested_name
 constexpr uint32_t PLATFORM_WATCH_LIMIT = 64;
 constexpr uint32_t PLATFORM_WATCH_CHANGE_LIMIT = 256;
 constexpr uint64_t PLATFORM_WATCH_PATH_SIZE_LIMIT = 1024;
-// The longest that platform_watch_directory waits for the system's answer: four times what the
-// answer takes while the system is idle (half a millisecond).
+// The longest that the calls of platform_watch_directory between two calls of
+// platform_wait_events wait for the system's answers together: four times what one answer takes
+// while the system is idle (half a millisecond).
 constexpr uint64_t PLATFORM_WATCH_START_WAIT_NANOSECONDS = 2000000;
-// After this time a watch that the system refused asks again.
+// After this time a watch that was refused asks again.
 constexpr uint64_t PLATFORM_WATCH_RETRY_NANOSECONDS = 5000000000;
+// The file descriptors that a start of a watch leaves free for everything else. What src/file
+// holds at once is 7 for a save in place (the directory, the file twice, the file being written,
+// the recovery directory and two files in it), 4 for the load of a large file and 3 for a recovery
+// file: 14 together. The reserve is that more than four times, for the jobs that run beside them.
+constexpr uint32_t PLATFORM_WATCH_DESCRIPTOR_RESERVE = 64;
+// A process that holds this many file descriptors or more counts as having none free.
+constexpr uint32_t PLATFORM_WATCH_COUNTED_DESCRIPTOR_LIMIT = 16384;
 
 // Starts reporting changes at or below the directory `path` (resolved, see file_path_resolve) as
 // DirectoryChange events, grouped over about a quarter of a second. Returns the watch id, or
-// INVALID_INDEX when PLATFORM_WATCH_LIMIT watches exist or the directory cannot be watched.
+// INVALID_INDEX when PLATFORM_WATCH_LIMIT watches exist or `path` can never be watched: it is no
+// absolute path of a directory, is not valid UTF-8 or has 4096 bytes or more.
 //
 // The system is asked on a thread of the platform, one watch after the other, and takes many
-// seconds to answer while it is busy. The call reads the status of `path` and then waits for the
-// answer for at most PLATFORM_WATCH_START_WAIT_NANOSECONDS (the thread wakes up to a millisecond
-// after that), and not at all while an earlier watch still waits for its answer.
-// - Answered within the wait: the watch reports every change after the call, and the answer is
-//   not reported. When the system refuses, INVALID_INDEX is returned.
-// - Answered later: the id is returned all the same. When the system has answered, the watch
-//   reports one DirectoryChange with empty text and is_subtree_changed, which stands for whatever
-//   changed since the call, and from then on every change. When the system refuses, the watch
-//   stays, reports nothing, and asks again every PLATFORM_WATCH_RETRY_NANOSECONDS for as long as
-//   it exists; the first answer that is no refusal is reported in the same way.
-// So a caller that reads the directory after the call misses no change in either case: whatever
+// seconds to answer while it is busy. The call reads the status of `path`, which is its one step
+// that waits for as long as a volume does not answer, and then waits for the system's answer: the
+// calls between two calls of platform_wait_events wait PLATFORM_WATCH_START_WAIT_NANOSECONDS
+// together (the thread wakes up to a millisecond after that), and a call does not wait at all
+// while an earlier watch still waits for its answer. So the calls of one frame cost at most about
+// 3 ms together and a few microseconds each, however many they are.
+// - Started within the wait: the watch reports every change after the call, and the answer is
+//   not reported.
+// - Started later: the watch then reports one DirectoryChange with empty text and
+//   is_subtree_changed, which stands for whatever changed since the call, and from then on every
+//   change.
+// - Refused, within the wait or later: the watch stays, reports nothing and asks again every
+//   PLATFORM_WATCH_RETRY_NANOSECONDS for as long as it exists (platform_watch_is_refused). When
+//   it is started after all, it reports like one that is started later. A watch is refused when
+//   the system refuses it, and when starting it would leave the process fewer than
+//   PLATFORM_WATCH_DESCRIPTOR_RESERVE free file descriptors, so that watches never take the
+//   descriptors that a save needs.
+// So a caller that reads the directory after the call misses no change in any case: whatever
 // changes after that reading is followed by a DirectoryChange at or above it, at the latest when
-// the system has answered. No caller is told that an answer is late or was refused. The system
-// may also report a change that was made up to a second before it was asked.
+// the watch is started. The system may also report a change that was made up to a second before
+// it was asked.
 //
 // A watch holds one file descriptor for every directory from "/" down to `path` and 3 more:
-// PLATFORM_WATCH_LIMIT watches of directories 12 levels below "/" hold 1024.
+// PLATFORM_WATCH_LIMIT watches of directories 12 levels below "/" hold 1024. The free descriptors
+// are counted before every start on the thread that asks the system, by listing the descriptors
+// of the process: 1 microsecond for 20 of them, 5 for 1000, 13 for 4000.
 uint32_t platform_watch_directory(String path);
+// Whether the watch reports nothing because its last start was refused; false for an id that
+// names no watch. It becomes true within the call of platform_watch_directory or later, when
+// platform_wait_events returns with a Wake, and false when the watch is started after all, of
+// which the DirectoryChange of its start tells. Costs one acquisition of the mutex.
+bool platform_watch_is_refused(uint32_t watch_id);
 // When this returns, no DirectoryChange of the watch is delivered any more, pending ones included,
 // and its id is free for the next platform_watch_directory. An id that names no watch is ignored.
 // Never waits for the system, whatever the state of the watch: one that has not asked the system

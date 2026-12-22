@@ -17,7 +17,9 @@
 #include "test.h"
 
 // The event queue, waking, the clipboard, directory watches and key naming, all in headless mode.
-// With CX_TEST_WINDOW set, a real window is opened for three seconds as well (test_window).
+// With CX_TEST_WINDOW set the run is test_window instead and nothing else: real windows, the first
+// of them on the screen for three seconds, fed the events the system would deliver. It takes the
+// keyboard of whoever works on the machine, so it is kept as short as it can be.
 
 constexpr uint32_t EVENT_CAPACITY = 2 * PLATFORM_EVENT_LIMIT;
 constexpr uint32_t FRAME_WIDTH = 320;
@@ -757,6 +759,10 @@ static bool watch_path_is_at_or_below(String ancestor, String path) {
 
 // The changes watch_settle may make in one call, each in a directory of its own.
 constexpr uint32_t SETTLE_ROUND_COUNT = 8;
+// The reports of a call that failed may still be on their way: the next call uses other directories.
+constexpr uint32_t SETTLE_DIRECTORY_COUNT = 2 * SETTLE_ROUND_COUNT;
+// The changes watch_settle has made in all its calls.
+static uint32_t settle_change_total;
 
 // platform_watch_directory for a watch that watch_settle waits for. The directory gets the
 // directories "settle/0", "settle/1" and so on first, in which nothing but watch_settle makes changes.
@@ -764,9 +770,9 @@ static uint32_t watch_begin(String path) {
     while (path.size > 1 && path.data[path.size - 1] == '/') path.size -= 1;
     path = string_copy(path, &arena);
     mkdir(path_c_string(path, "settle"), 0755);
-    for (uint32_t round = 0; round < SETTLE_ROUND_COUNT; round += 1) {
+    for (uint32_t index = 0; index < SETTLE_DIRECTORY_COUNT; index += 1) {
         char name[32];
-        snprintf(name, sizeof(name), "settle/%u", round);
+        snprintf(name, sizeof(name), "settle/%u", index);
         mkdir(path_c_string(path, name), 0755);
     }
     uint32_t watch_id = platform_watch_directory(path);
@@ -786,29 +792,41 @@ static void watch_end(uint32_t watch_id) {
 
 // Lets the changes made so far arrive at every watch of watch_begin, and forgets them. The system
 // reports the changes below a watched directory in the order in which they were made, so a watch has
-// reported everything once it reports a change that is made now: an entry of its directory
-// "settle/0" comes or goes, which is waited for however long a busy machine takes. Only the report
-// of that very directory counts: a change of everything below a directory above it can stand for
-// something older, such as the making of the watched directory, which the system reports to a watch
-// that began just after it. Should the system have reported the change that way, the next one is
-// made in "settle/1" after 1 s, in "settle/2" after 2 s more, then 4 s and so on, and only the last
-// one made counts. A watch on a path with a symbolic link is told of every change as a change of
-// everything: for it that report counts, and its directory changes once. A watch whose directory
-// is gone is left out.
+// reported everything once it reports a change that is made now: an entry of one of its
+// directories "settle/<number>" comes or goes, which is waited for however long a busy machine
+// takes. The next change, in the next of those directories, is made only when the system may have
+// lost the first: when a watch reports a change of everything, and after 15 s, 30 s, 60 s and so
+// on in which no watch reported the last one. A watch is done when it has reported the last
+// directory that was changed for it, so that nothing of this call is on its way afterwards. No
+// other report ends the wait: a change of everything below a directory above can stand for
+// something older, such as the making of the watched directory, which the system reports to a
+// watch that began just after it. A watch on a path with a symbolic link is told of every change
+// as a change of everything: for it that report counts, and its directory changes once. A watch
+// whose directory is gone is left out.
 static void watch_settle() {
     watch_starts_wait();
+    // What is here already is older than the change that is waited for.
+    while (platform_wait_events(events, EVENT_CAPACITY, 0.0) > 0) {}
     static bool is_awaited[PLATFORM_WATCH_LIMIT][PLATFORM_WATCH_LIMIT];
+    // For every watched path, the last round of this call that changed a directory of it.
+    static uint32_t last_changed_round[PLATFORM_WATCH_LIMIT];
     uint64_t arena_mark = arena.used_size;
     memset(is_awaited, 0, sizeof(is_awaited));
+    memset(last_changed_round, 0, sizeof(last_changed_round));
     uint32_t awaited_count = 0;
     uint32_t round_count = 0;
+    uint32_t first_change = settle_change_total;
+    bool is_detail_lost = false;
+    bool is_any_reported = false;
     char name[32] = "";
     uint64_t start = time_now_nanoseconds();
-    double next_change_seconds = 0.0;
-    double change_interval_seconds = 1.0;
+    uint64_t change_nanoseconds = start;
+    double silence_seconds = 15.0;
     for (;;) {
-        if (round_count < SETTLE_ROUND_COUNT && seconds_since(start) >= next_change_seconds) {
-            snprintf(name, sizeof(name), "settle/%u", round_count);
+        bool is_silent = !is_any_reported && seconds_since(change_nanoseconds) >= silence_seconds;
+        if (round_count < SETTLE_ROUND_COUNT && (round_count == 0 || is_detail_lost || is_silent)) {
+            if (is_silent) silence_seconds *= 2.0;
+            snprintf(name, sizeof(name), "settle/%u", settle_change_total % SETTLE_DIRECTORY_COUNT);
             for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
                 String changed_path = watch_paths[changed_id];
                 if (changed_path.size == 0 || (round_count > 0 && !watch_path_is_resolved[changed_id])) continue;
@@ -817,17 +835,20 @@ static void watch_settle() {
                     is_first_of_path = is_first_of_path && !string_equals(watch_paths[earlier_id], changed_path);
                 }
                 if (!is_first_of_path) continue;
-                for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) is_awaited[watch_id][changed_id] = false;
                 String entry_path = path_join(path_join(changed_path, string_from_c_string(name), &arena), string_literal("entry"), &arena);
-                if (rmdir(path_c_string(entry_path, "")) != 0 && mkdir(path_c_string(entry_path, ""), 0755) != 0) continue;
+                bool is_changed =
+                    rmdir(path_c_string(entry_path, "")) == 0 || mkdir(path_c_string(entry_path, ""), 0755) == 0;
+                if (is_changed) last_changed_round[changed_id] = round_count;
                 for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
-                    is_awaited[watch_id][changed_id] =
-                        watch_paths[watch_id].size != 0 && watch_path_is_at_or_below(watch_paths[watch_id], changed_path);
+                    is_awaited[watch_id][changed_id] = is_changed && watch_paths[watch_id].size != 0 &&
+                                                       watch_path_is_at_or_below(watch_paths[watch_id], changed_path);
                 }
             }
             round_count += 1;
-            next_change_seconds = seconds_since(start) + change_interval_seconds;
-            change_interval_seconds *= 2.0;
+            settle_change_total += 1;
+            is_detail_lost = false;
+            is_any_reported = false;
+            change_nanoseconds = time_now_nanoseconds();
         }
         awaited_count = 0;
         for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
@@ -839,14 +860,24 @@ static void watch_settle() {
             const PlatformEvent *event = &events[index];
             if (event->kind != PlatformEventKind::DirectoryChange || event->watch_id >= PLATFORM_WATCH_LIMIT) continue;
             String watch_path = watch_paths[event->watch_id];
+            bool is_whole = event->text.size == 0 && event->is_subtree_changed;
+            bool is_watch_awaited = false;
             for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
                 if (!is_awaited[event->watch_id][changed_id]) continue;
-                String settle_path = path_join(watch_paths[changed_id], string_from_c_string(name), &arena);
-                String directory = string_slice(settle_path, watch_path.size + 1, settle_path.size);
-                bool is_reported = watch_path_is_resolved[event->watch_id] ? string_equals(event->text, directory)
-                                                                           : event->text.size == 0 && event->is_subtree_changed;
+                is_watch_awaited = true;
+                bool is_reported = !watch_path_is_resolved[event->watch_id] && is_whole;
+                if (watch_path_is_resolved[event->watch_id]) {
+                    char last_name[32];
+                    snprintf(last_name, sizeof(last_name), "settle/%u",
+                             (first_change + last_changed_round[changed_id]) % SETTLE_DIRECTORY_COUNT);
+                    String settle_path = path_join(watch_paths[changed_id], string_from_c_string(last_name), &arena);
+                    is_reported =
+                        string_equals(event->text, string_slice(settle_path, watch_path.size + 1, settle_path.size));
+                }
                 if (is_reported) is_awaited[event->watch_id][changed_id] = false;
+                is_any_reported = is_any_reported || is_reported;
             }
+            if (is_whole && is_watch_awaited && watch_path_is_resolved[event->watch_id]) is_detail_lost = true;
         }
     }
     CHECK(awaited_count == 0);
@@ -1810,6 +1841,9 @@ struct SeenEvent {
 constexpr uint32_t SEEN_EVENT_LIMIT = 4096;
 constexpr uint32_t WINDOW_FRAME_LIMIT = 4096;
 constexpr double WINDOW_CHECK_SECONDS = 3.0;
+// The whole of test_window: its eleven platforms, with what the system takes to make and to close
+// their windows.
+constexpr double WINDOW_TEST_SECONDS_LIMIT = 16.0;
 
 static SeenEvent *seen_events;
 static uint32_t seen_event_count;
@@ -1846,6 +1880,24 @@ static const PlatformEvent *window_find_event(PlatformEventKind kind, const char
 static void window_send(PlatformTestInput input) {
     platform_test_send_input(&input);
 }
+
+// Refuses the pending QuitRequest and returns when the first thread has done so. Without that, a
+// request that arrives on another way than the test input does (an Apple event, a signal) can
+// reach the first thread before the answer, find the earlier request still pending, and be dropped.
+static void window_refuse_quit_request() {
+    platform_answer_quit_request(false);
+    PlatformTestInput nothing = {};
+    nothing.kind = PlatformTestInputKind::Nothing;
+    platform_test_send_input(&nothing);
+}
+
+// The signals that ask a process with a window to quit, and whether the process was started with
+// each ignored (under nohup, or as a job of a shell without job control): such a signal stays
+// ignored. Read before the first platform is created.
+constexpr uint32_t QUIT_SIGNAL_COUNT = 3;
+static const int32_t QUIT_SIGNALS[QUIT_SIGNAL_COUNT] = {SIGTERM, SIGHUP, SIGINT};
+static const char *const QUIT_SIGNAL_NAMES[QUIT_SIGNAL_COUNT] = {"SIGTERM", "SIGHUP", "SIGINT"};
+static bool is_quit_signal_ignored[QUIT_SIGNAL_COUNT];
 
 static PlatformTestInput key_input(uint16_t key_code, uint8_t modifiers, const char *characters) {
     PlatformTestInput input = {};
@@ -1917,10 +1969,17 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
     // The Edit menu takes Command+Z and sends its action to the window that has the focus. A window
     // that could not get the focus, because the user works in another application, is sent nothing.
     bool is_focused = platform_window_state().is_focused;
-    event = window_find_event(PlatformEventKind::KeyPress, "Command+Z through the Edit menu (only a window with the focus is sent it)");
-    CHECK(event == nullptr || (event->key != Key::None && event->modifiers == MODIFIER_COMMAND));
-    CHECK(event != nullptr || !is_focused);
     uint32_t search_start = seen_event_search_start;
+    event = window_find_event(PlatformEventKind::KeyPress, "Command+Z through the Edit menu (only a window with the focus is sent it)");
+    if (event != nullptr && event->modifiers != MODIFIER_COMMAND) {
+        // That is the key A below, which the input context of a window without the focus leaves a KeyPress.
+        printf("  no: that KeyPress has no Command and belongs to the next key\n");
+        seen_event_search_start = search_start;
+        event = nullptr;
+    }
+    CHECK(event == nullptr || event->key != Key::None);
+    CHECK(event != nullptr || !is_focused);
+    search_start = seen_event_search_start;
     event = window_find_event(PlatformEventKind::TextInput, "the key A becomes the text \"a\" through the input context");
     if (event == nullptr) {
         seen_event_search_start = search_start;
@@ -2061,11 +2120,11 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         has_second_request = has_second_request || seen_events[index].event.kind == PlatformEventKind::QuitRequest;
     }
     CHECK(!has_second_request);
-    platform_answer_quit_request(false);
+    window_refuse_quit_request();
     window_send(key_input(KEY_CODE_Q, MODIFIER_COMMAND, "q"));
     window_collect_events(start_nanoseconds, 0.05);
     CHECK(window_find_event(PlatformEventKind::QuitRequest, "a QuitRequest again after the first was refused") != nullptr);
-    platform_answer_quit_request(false);
+    window_refuse_quit_request();
 
     // Quit as the Dock and a logout ask for it. The event travels through the system.
     for (uint32_t round = 0; round < 2; round += 1) {
@@ -2074,30 +2133,47 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         window_send(quit);
         uint64_t wait_start = time_now_nanoseconds();
         const PlatformEvent *quit_request = nullptr;
-        while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
+        while (quit_request == nullptr && seconds_since(wait_start) < TEST_WINDOW_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
                 if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
             }
         }
         CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest; refused, the process goes on") != nullptr);
-        platform_answer_quit_request(false);
+        window_refuse_quit_request();
     }
 
-    // The signals that would end the process ask as the menu does.
-    const int32_t quit_signals[] = {SIGTERM, SIGHUP, SIGINT};
-    for (uint32_t signal_index = 0; signal_index < 3; signal_index += 1) {
-        kill(getpid(), quit_signals[signal_index]);
+    // The signals that would end the process ask as the menu does. Each is sent to this process
+    // alone, which has replaced what the signal would do; should the request not come, the
+    // process is still there to say so.
+    for (uint32_t signal_index = 0; signal_index < QUIT_SIGNAL_COUNT; signal_index += 1) {
+        if (is_quit_signal_ignored[signal_index]) {
+            printf("  NOT JUDGED: %s as QuitRequest, because the process was started with that signal ignored and it stays "
+                   "so\n",
+                   QUIT_SIGNAL_NAMES[signal_index]);
+            continue;
+        }
+        test_window_stage.store("a signal was to become a QuitRequest");
+        printf("  %s is sent to this process\n", QUIT_SIGNAL_NAMES[signal_index]);
+        kill(getpid(), QUIT_SIGNALS[signal_index]);
         uint64_t wait_start = time_now_nanoseconds();
         const PlatformEvent *quit_request = nullptr;
-        while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
+        while (quit_request == nullptr && seconds_since(wait_start) < TEST_WINDOW_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
                 if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
             }
         }
-        CHECK(window_find_event(PlatformEventKind::QuitRequest, "a signal as QuitRequest; refused, the process goes on") != nullptr);
-        platform_answer_quit_request(false);
+        CHECK(window_find_event(PlatformEventKind::QuitRequest, "the signal as QuitRequest; refused, the process goes on") !=
+              nullptr);
+        window_refuse_quit_request();
+        // One signal is one request.
+        window_collect_events(start_nanoseconds, 0.0);
+        bool has_another_request = false;
+        for (uint32_t index = seen_event_search_start; index < seen_event_count; index += 1) {
+            has_another_request = has_another_request || seen_events[index].event.kind == PlatformEventKind::QuitRequest;
+        }
+        CHECK(!has_another_request);
     }
 }
 
@@ -2186,8 +2262,17 @@ static void *window_loop_run(void *) {
 
     uint64_t start = time_now_nanoseconds();
     printf("window check: events\n");
-    uint32_t event_count = window_collect_events(start, -1.0);
+    test_window_stage.store("the first window was to deliver its first events");
+    uint32_t event_count = window_collect_events(start, TEST_WINDOW_PATIENCE_SECONDS);
     CHECK(event_count >= 1 && events[0].kind == PlatformEventKind::WindowResize);
+    if (event_count == 0) {
+        printf("  NOT reached: the first events of the window within %.0f s\n", TEST_WINDOW_PATIENCE_SECONDS);
+        array_destroy(&list.instances);
+        array_destroy(&list.batches);
+        platform_stop_system_loop();
+        return nullptr;
+    }
+    test_window_stage.store("the first window drew frames and was fed input");
     WindowState state = platform_window_state();
     printf("window check: state %u x %u pixels, scale %.2f, focused %d, full screen %d, window buttons %.1f, title strip %.1f, corner radius %.1f\n",
            state.width, state.height, (double)state.scale_factor, state.is_focused, state.is_fullscreen, (double)state.window_buttons_width,
@@ -2309,10 +2394,19 @@ static void *window_loop_run(void *) {
     // does not when the user works in another application, has nothing above it, and all calls draw
     // but the few whose drawable did not come in time.
     CHECK(drawn_frame_count <= (uint64_t)visible_log.count + 2);
-    if (was_focused) {
-        CHECK(drawn_frame_count > shown_drawn_frame_count && drawn_frame_count + 16 >= visible_log.count);
+    static PlatformTestWindow window;
+    platform_test_read_window(&window);
+    if (!window.has_display || window.is_display_asleep || !window.is_shown) {
+        printf("window check: NOT JUDGED: that nearly every call drew a frame, because %s\n",
+               !window.has_display
+                   ? "the window is on no display"
+                   : (window.is_display_asleep ? "the display is asleep" : "the system does not show the window"));
+    } else if (!was_focused) {
+        printf("window check: NOT JUDGED: that nearly every call drew a frame, because the window did not get the focus and "
+               "the system "
+               "may have withheld frames from it\n");
     } else {
-        printf("window check: the window did not get the focus, so the system may have withheld frames from it\n");
+        CHECK(drawn_frame_count > shown_drawn_frame_count && drawn_frame_count + 16 >= visible_log.count);
     }
     frame_log_report(&visible_log, "while the window is on the screen");
     frame_log_report(&hidden_log, "while the window is off the screen");
@@ -2330,31 +2424,18 @@ static void *window_loop_run(void *) {
     return nullptr;
 }
 
-// Whether the system lists a window of this process with the title `title`, on the screen or not.
+// Whether the window has the title `title`.
 static bool window_has_title(String title) {
-    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
-    if (windows == nullptr) return false;
-    bool is_found = false;
-    for (CFIndex index = 0; index < CFArrayGetCount(windows) && !is_found; index += 1) {
-        CFDictionaryRef window = (CFDictionaryRef)CFArrayGetValueAtIndex(windows, index);
-        CFNumberRef owner = (CFNumberRef)CFDictionaryGetValue(window, kCGWindowOwnerPID);
-        CFStringRef name = (CFStringRef)CFDictionaryGetValue(window, kCGWindowName);
-        int32_t process_id = 0;
-        if (owner == nullptr || name == nullptr || !CFNumberGetValue(owner, kCFNumberSInt32Type, &process_id) || process_id != getpid()) continue;
-        uint8_t bytes[4 * PLATFORM_TITLE_SIZE_LIMIT];
-        CFIndex size = 0;
-        CFIndex length = CFStringGetLength(name);
-        if (CFStringGetBytes(name, CFRangeMake(0, length), kCFStringEncodingUTF8, 0, false, bytes, sizeof(bytes), &size) != length) continue;
-        is_found = string_equals(title, {bytes, (uint64_t)size});
-    }
-    CFRelease(windows);
-    return is_found;
+    static PlatformTestWindow window;
+    platform_test_read_window(&window);
+    return string_equals(title, {window.title, window.title_size});
 }
 
 // A title reaches the window on the first thread some time after the call that set it.
 static bool window_title_becomes(String title, bool should_exist) {
     uint64_t start = time_now_nanoseconds();
-    while (window_has_title(title) != should_exist && seconds_since(start) < TEST_PATIENCE_SECONDS) sleep_nanoseconds(5000000);
+    while (window_has_title(title) != should_exist && seconds_since(start) < TEST_WINDOW_PATIENCE_SECONDS)
+        sleep_nanoseconds(5000000);
     return window_has_title(title) == should_exist;
 }
 
@@ -2388,19 +2469,6 @@ static uint32_t descriptor_count() {
     return count;
 }
 
-static std::atomic<bool> has_second_window_events;
-
-// Ends the test when the second platform never delivers its first events, which no timeout of
-// platform_wait_events would end.
-static void *window_second_watchdog_run(void *) {
-    uint64_t start = time_now_nanoseconds();
-    while (!has_second_window_events.load() && seconds_since(start) < TEST_PATIENCE_SECONDS) sleep_nanoseconds(10000000);
-    if (has_second_window_events.load()) return nullptr;
-    printf("window check: NOT reached: the first events of a second platform in the same process\n");
-    fflush(stdout);
-    _exit(1);
-}
-
 // The main loop of a second platform with a window in the same process. It draws nothing, so its
 // window never comes to the screen.
 static void *window_second_loop_run(void *) {
@@ -2408,10 +2476,16 @@ static void *window_second_loop_run(void *) {
     uint64_t start = time_now_nanoseconds();
     printf("window check: a second platform in the same process\n");
     // AppKit finished launching during the first platform and does not say so again.
-    uint32_t event_count = window_collect_events(start, -1.0);
-    has_second_window_events.store(true);
+    test_window_stage.store("a second platform in the same process was to deliver its first events");
+    uint32_t event_count = window_collect_events(start, TEST_WINDOW_PATIENCE_SECONDS);
     WindowState state = platform_window_state();
     CHECK(event_count >= 1 && events[0].kind == PlatformEventKind::WindowResize);
+    if (event_count == 0) {
+        printf("  NOT reached: the first events of the second platform within %.0f s\n", TEST_WINDOW_PATIENCE_SECONDS);
+        platform_stop_system_loop();
+        return nullptr;
+    }
+    test_window_stage.store("the second window was given titles and asked to quit");
     CHECK(events[0].width == state.width && events[0].height == state.height && state.width > 0 && state.height > 0);
     CHECK(thread_count_named("cx drawable") == 1);
 
@@ -2440,14 +2514,14 @@ static void *window_second_loop_run(void *) {
     window_send_kind(PlatformTestInputKind::QuitEvent);
     const PlatformEvent *quit_request = nullptr;
     uint64_t wait_start = time_now_nanoseconds();
-    while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
+    while (quit_request == nullptr && seconds_since(wait_start) < TEST_WINDOW_PATIENCE_SECONDS) {
         window_collect_events(start, 0.05);
         for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
             if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
         }
     }
     CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest of the second platform") != nullptr);
-    platform_answer_quit_request(false);
+    window_refuse_quit_request();
     platform_stop_system_loop();
     return nullptr;
 }
@@ -2462,12 +2536,15 @@ enum struct BriefLoopKind : uint8_t {
 };
 
 static std::atomic<uint64_t> brief_drawn_frame_count;
+// Whether a platform that drew had a display that takes frames.
+static std::atomic<bool> has_brief_display;
 
 static void *window_brief_loop_run(void *argument) {
     BriefLoopKind kind = *(const BriefLoopKind *)argument;
-    uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, -1.0);
+    uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, TEST_WINDOW_PATIENCE_SECONDS);
     CHECK(event_count >= 1 && events[0].kind == PlatformEventKind::WindowResize);
-    if (kind == BriefLoopKind::Draw) {
+    if (event_count == 0) printf("window check: NOT reached: the first events of a platform that is destroyed at once\n");
+    if (kind == BriefLoopKind::Draw && event_count > 0) {
         WindowState state = platform_window_state();
         window_send_kind(PlatformTestInputKind::VisibilityAssume);
         DrawList list = {};
@@ -2482,6 +2559,9 @@ static void *window_brief_loop_run(void *argument) {
         uint64_t drawn_frame_count = platform_test_drawn_frame_count();
         for (uint32_t frame = 0; frame < 6; frame += 1) platform_render(&list, nullptr, {30, 30, 40, 255});
         brief_drawn_frame_count.fetch_add(platform_test_drawn_frame_count() - drawn_frame_count);
+        static PlatformTestWindow window;
+        platform_test_read_window(&window);
+        if (window.has_display && !window.is_display_asleep) has_brief_display.store(true);
         array_destroy(&list.instances);
         array_destroy(&list.batches);
     }
@@ -2496,6 +2576,13 @@ static void test_window() {
     uint64_t arena_mark = arena.used_size;
     seen_events = arena_allocate_array<SeenEvent>(&arena, SEEN_EVENT_LIMIT);
     seen_event_count = 0;
+    for (uint32_t signal_index = 0; signal_index < QUIT_SIGNAL_COUNT; signal_index += 1) {
+        struct sigaction action = {};
+        is_quit_signal_ignored[signal_index] =
+            sigaction(QUIT_SIGNALS[signal_index], nullptr, &action) == 0 && action.sa_handler == SIG_IGN;
+    }
+    test_window_stage.store("the first window was made");
+    test_window_watchdog_begin(WINDOW_TEST_SECONDS_LIMIT);
     PlatformOptions options = {};
     options.window_title = string_literal("cx platform test");
     uint64_t start = time_now_nanoseconds();
@@ -2514,12 +2601,9 @@ static void test_window() {
 
     options.window_title = string_literal("cx platform test, second");
     CHECK(platform_create(&options));
-    pthread_t watchdog;
-    CHECK(pthread_create(&watchdog, nullptr, window_second_watchdog_run, nullptr) == 0);
     CHECK(pthread_create(&thread, nullptr, window_second_loop_run, nullptr) == 0);
     platform_run_system_loop();
     pthread_join(thread, nullptr);
-    pthread_join(watchdog, nullptr);
     test_platform_destroy();
     CHECK(thread_count_named("cx drawable") == 0);
     printf("window check: the second platform is destroyed after %.2f s\n", seconds_since(start));
@@ -2527,6 +2611,7 @@ static void test_window() {
     // More of them: what one leaves behind adds up. Most never draw and so never come to the
     // screen; two are destroyed right behind a frame.
     constexpr uint32_t BRIEF_PLATFORM_COUNT = 8;
+    test_window_stage.store("more platforms with a window were created and destroyed");
     uint64_t footprint_before = memory_footprint_size();
     uint32_t descriptor_count_before = descriptor_count();
     double longest_destroy_seconds = 0.0;
@@ -2555,10 +2640,17 @@ static void test_window() {
            (double)footprint_after / 1048576.0, descriptor_count_before, descriptor_count_after, thread_count_named("cx drawable"),
            seconds_since(start));
     CHECK(thread_count_named("cx drawable") == 0);
-    CHECK(brief_drawn_frame_count.load() >= 1);
+    if (has_brief_display.load()) {
+        CHECK(brief_drawn_frame_count.load() >= 1);
+    } else {
+        printf("window check: NOT JUDGED: that a platform that is destroyed behind its frames drew one, because no display "
+               "takes frames\n");
+    }
     // Less than one drawable of the window.
     CHECK(footprint_after < footprint_before + (12ull << 20));
     CHECK(descriptor_count_after < descriptor_count_before + BRIEF_PLATFORM_COUNT);
+    test_window_watchdog_end();
+    printf("window check: the test had its windows for %.2f s\n", seconds_since(start));
     arena_rewind(&arena, arena_mark);
 }
 
@@ -2569,22 +2661,27 @@ int main() {
     // change of its whole directory. tests/test_platform_watch_start.cpp has the late answers.
     platform_test_set_watch_start_wait(UINT64_MAX);
 
-    test_first_events();
-    test_timeouts();
-    test_wake();
-    test_event_capacity();
-    test_queue_rules();
-    test_queue_random();
-    test_queue_partial_deliveries();
-    test_clipboard();
-    test_key_names();
-    test_key_names_by_rules();
-    test_watch_change_rules();
-    test_watch_changes();
-    test_watch_root_changes();
-    test_watch_limit();
-    test_watch_reuse();
-    if (getenv("CX_TEST_WINDOW") != nullptr) test_window();
+    if (test_window_is_wanted("platform_events")) {
+        String user_directory = test_user_directory_create(&arena);
+        test_window();
+        test_directory_remove(user_directory);
+    } else {
+        test_first_events();
+        test_timeouts();
+        test_wake();
+        test_event_capacity();
+        test_queue_rules();
+        test_queue_random();
+        test_queue_partial_deliveries();
+        test_clipboard();
+        test_key_names();
+        test_key_names_by_rules();
+        test_watch_change_rules();
+        test_watch_changes();
+        test_watch_root_changes();
+        test_watch_limit();
+        test_watch_reuse();
+    }
 
     arena_destroy(&arena);
     return test_finish("platform_events");

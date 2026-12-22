@@ -242,13 +242,9 @@ static inline void app_run_platform_frame(double seconds) {
 // For a test with the system (app_tests_watch_with_system): waits until the watch `watch_id` of
 // the application, which watches `root`, reports, and until it has reported everything that
 // changed below `root` so far, however long a busy system takes; the application gets every
-// event. The system reports the changes below a watched directory in their order, so the watch has
-// reported everything once it reports a change that is made now: a new directory
-// "watch settled/<number>" in `root` gets an entry. Only the report of that very directory counts:
-// a change of everything below `root` can stand for something older, such as the making of `root`
-// itself, which the system reports to a watch that began just after it. Should the report not come,
-// the same is done with the next number after 1 s, 2 s, 4 s and so on, and that one is waited for.
-// False when the watch did not report for TEST_PATIENCE_SECONDS.
+// event. A new directory "watch settled/<number>" in `root` gets an entry, and its report is
+// waited for under the rules of TestWatchSettle (platform_test_helpers.h). False when the watch
+// did not report for TEST_PATIENCE_SECONDS.
 static inline bool app_system_watch_settle(uint32_t watch_id, String root) {
     static uint32_t settle_count;
     static PlatformEvent settle_events[64];
@@ -256,33 +252,28 @@ static inline bool app_system_watch_settle(uint32_t watch_id, String root) {
     uint64_t used_size = files.arena.used_size;
     String settled_directory = path_join(root, string_literal("watch settled"), &files.arena);
     mkdir(test_c_string(settled_directory), 0755);
-    char name[64] = "";
-    bool is_reported = false;
+    TestWatchSettle settle = test_watch_settle_begin(settle_count);
     uint64_t start = time_now_nanoseconds();
-    double next_change_seconds = 0.0;
-    double change_interval_seconds = 1.0;
-    while (!is_reported && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
-        if (test_seconds_since(start) >= next_change_seconds) {
+    while (!test_watch_settle_is_done(&settle) && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
+        if (test_watch_settle_wants_change(&settle)) {
+            char name[64];
             snprintf(name, sizeof(name), "watch settled/%u", settle_count);
             settle_count += 1;
             String directory = path_join(root, string_from_c_string(name), &files.arena);
             bool is_made = mkdir(test_c_string(directory), 0755) == 0 &&
                            mkdir(test_c_string(path_join(directory, string_literal("entry"), &files.arena)), 0755) == 0;
             CHECK(is_made);
-            next_change_seconds = test_seconds_since(start) + change_interval_seconds;
-            change_interval_seconds *= 2.0;
+            test_watch_settle_note_change(&settle);
         }
         uint32_t event_count = platform_wait_events(settle_events, minimum<uint32_t>(64, app_event_capacity(&app)), 0.05);
         for (uint32_t index = 0; index < event_count; index += 1) {
-            const PlatformEvent *event = &settle_events[index];
-            if (event->kind != PlatformEventKind::DirectoryChange || event->watch_id != watch_id) continue;
-            is_reported = is_reported || string_equals(event->text, string_from_c_string(name));
+            test_watch_settle_take_event(&settle, &settle_events[index], watch_id, "watch settled/");
         }
         app_run_frame(&app, settle_events, event_count);
     }
     app_run_until_idle(&app);
     arena_rewind(&files.arena, used_size);
-    return is_reported;
+    return test_watch_settle_is_done(&settle);
 }
 
 // app_system_watch_settle for the watch of a project.

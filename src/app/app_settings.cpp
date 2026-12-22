@@ -189,6 +189,29 @@ void app_handle_settings_directory_change(App *app, const PlatformEvent *event) 
     app_request_frame(app);
 }
 
+void app_update_settings_watch(App *app) {
+    bool is_refused = platform_watch_is_refused(app->settings_watch_id);
+    bool has_gained_focus = app->window.is_focused && !app->was_window_focused_for_settings;
+    app->was_window_focused_for_settings = app->window.is_focused;
+    if (is_refused && has_gained_focus) app->should_read_settings = true;
+    if (is_refused && !app->is_settings_watch_refused) {
+        uint32_t sequence_before = app->status_line.message_sequence;
+        status_line_set_message(app, MessageKind::Warning,
+                                string_literal("changes of the settings are not reported: they are read when the window "
+                                               "gets the focus"));
+        // The same when the status line shows something heavier and dropped the message.
+        uint32_t sequence = app->status_line.message_sequence;
+        app->settings_watch_message_sequence = sequence != sequence_before ? sequence : 0;
+    }
+    if (!is_refused && app->is_settings_watch_refused) {
+        if (app->settings_watch_message_sequence == app->status_line.message_sequence) {
+            status_line_set_message(app, MessageKind::Information, {});
+        }
+        app->settings_watch_message_sequence = 0;
+    }
+    app->is_settings_watch_refused = is_refused;
+}
+
 void app_open_settings(App *app) {
     Arena *scratch = &app->frame_arena;
     uint64_t used_size = scratch->used_size;

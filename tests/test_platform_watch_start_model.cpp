@@ -82,9 +82,16 @@ static void hooks_reset() {
 // Every order of the steps below for two and for three watches, each step checked against the
 // model. The delay is held except while a step lets the starts go, so nothing depends on timing:
 // the first start that is queued is in progress, the ones behind it have not begun.
+//
+// A step ends the frame it is made in, with platform_wait_events, unless it says that the frame
+// goes on. The calls of one frame share one wait (platform_watch_directory): of the calls that
+// return before their answer, the first one that has no start ahead of it waits until the wait is
+// used up, and no call of that frame waits after it.
 
 constexpr uint32_t ORDER_WATCH_LIMIT = 3;
-constexpr uint32_t ORDER_START_LIMIT = 16;
+// As many as a session of sixteen projects makes in the frames of its start.
+constexpr uint32_t ORDER_WATCH_CAPACITY = 49;
+constexpr uint32_t ORDER_START_LIMIT = 64;
 constexpr uint32_t ORDER_STEP_LIMIT = 8;
 
 enum struct OrderStep : uint8_t {
@@ -97,11 +104,27 @@ enum struct OrderStep : uint8_t {
     Destroy,
     Create,
     Answer,         // the delay ends until every start is finished
+    WatchInFrame,   // as WatchLate, and the frame goes on
+    AnswerInFrame,  // as Answer, and the frame goes on
+    FrameEnd,       // nothing but the end of a frame that went on
     Count,
 };
 
 static const char *ORDER_STEP_NAMES[(uint32_t)OrderStep::Count] = {
-    "watch-late", "watch-awaited", "watch-silent", "unwatch-0", "unwatch-1", "unwatch-2", "destroy", "create", "answer"};
+    "watch-late", "watch-awaited", "watch-silent", "unwatch-0",      "unwatch-1",       "unwatch-2",
+    "destroy",    "create",        "answer",       "watch-in-frame", "answer-in-frame", "frame-end"};
+
+constexpr uint32_t ORDER_STEPS_OF_OWN_FRAMES = (1u << (uint32_t)OrderStep::WatchInFrame) - 1;
+constexpr uint32_t ORDER_STEPS_OF_SHARED_FRAMES =
+    1u << (uint32_t)OrderStep::WatchInFrame | 1u << (uint32_t)OrderStep::AnswerInFrame |
+    1u << (uint32_t)OrderStep::FrameEnd | 1u << (uint32_t)OrderStep::UnwatchFirst | 1u << (uint32_t)OrderStep::Destroy |
+    1u << (uint32_t)OrderStep::Create;
+// The steps that the sequences are made of.
+static uint32_t order_steps = ORDER_STEPS_OF_OWN_FRAMES;
+
+static bool order_step_continues_frame(OrderStep step) {
+    return step == OrderStep::WatchInFrame || step == OrderStep::AnswerInFrame;
+}
 
 struct OrderStart {
     uint32_t watch_id;
@@ -119,18 +142,23 @@ struct OrderWatch {
 
 struct OrderModel {
     bool has_platform;
-    OrderWatch watches[ORDER_WATCH_LIMIT];
+    bool is_frame_open;           // a step let the frame go on
+    bool is_wait_spent;           // a call of this frame waited until the wait was used up
+    OrderWatch watches[ORDER_WATCH_CAPACITY];
     OrderStart starts[ORDER_START_LIMIT];
     uint32_t start_count;
     uint64_t serial_count;
-    uint64_t asked_count;         // since the platform was created
-    uint64_t system_start_count;  // every start that asks the system
+    uint64_t asked_count;            // since the platform was created
+    uint64_t unanswered_wait_count;  // since the platform was created
+    uint64_t system_start_count;     // every start that asks the system
 };
 
 static OrderModel order_model;
 static String order_roots[ORDER_WATCH_LIMIT];
 static uint64_t order_sequence_count;
 static uint64_t order_failure_count;
+// What the calls of platform_watch_directory that return before their answer took together.
+static uint64_t order_late_call_nanoseconds;
 
 static uint32_t order_free_id(const OrderModel *model, uint32_t watch_limit) {
     for (uint32_t watch_id = 0; watch_id < watch_limit; watch_id += 1) {
@@ -141,8 +169,10 @@ static uint32_t order_free_id(const OrderModel *model, uint32_t watch_limit) {
 
 static bool order_step_is_valid(const OrderModel *model, OrderStep step, uint32_t watch_limit) {
     bool has_free_id = model->has_platform && order_free_id(model, watch_limit) != INVALID_INDEX;
+    if (step == OrderStep::Count || (order_steps & 1u << (uint32_t)step) == 0) return false;
     switch (step) {
-    case OrderStep::WatchLate: return has_free_id && model->start_count < ORDER_START_LIMIT;
+    case OrderStep::WatchLate:
+    case OrderStep::WatchInFrame: return has_free_id && model->start_count < ORDER_START_LIMIT;
     case OrderStep::WatchAwaited: return has_free_id && model->start_count == 0;
     case OrderStep::WatchSilent: return has_free_id;
     case OrderStep::UnwatchFirst:
@@ -153,7 +183,9 @@ static bool order_step_is_valid(const OrderModel *model, OrderStep step, uint32_
     }
     case OrderStep::Destroy: return model->has_platform;
     case OrderStep::Create: return !model->has_platform;
-    case OrderStep::Answer: return model->start_count > 0;
+    case OrderStep::Answer:
+    case OrderStep::AnswerInFrame: return model->start_count > 0;
+    case OrderStep::FrameEnd: return model->has_platform && model->is_frame_open;
     default: return false;
     }
 }
@@ -162,12 +194,17 @@ static void order_model_apply(OrderModel *model, OrderStep step, uint32_t watch_
     uint32_t free_id = order_free_id(model, watch_limit);
     switch (step) {
     case OrderStep::WatchLate:
+    case OrderStep::WatchInFrame:
     case OrderStep::WatchAwaited:
     case OrderStep::WatchSilent: {
         OrderWatch *watch = &model->watches[free_id];
         model->serial_count += 1;
         *watch = {true, step == OrderStep::WatchSilent, model->serial_count, 0};
-        if (step == OrderStep::WatchLate) {
+        if (step == OrderStep::WatchLate || step == OrderStep::WatchInFrame) {
+            if (model->start_count == 0 && !model->is_wait_spent) {
+                model->unanswered_wait_count += 1;
+                model->is_wait_spent = true;
+            }
             model->starts[model->start_count] = {free_id, watch->serial, model->start_count == 0, true};
             model->start_count += 1;
         } else if (step == OrderStep::WatchAwaited) {
@@ -180,13 +217,15 @@ static void order_model_apply(OrderModel *model, OrderStep step, uint32_t watch_
     case OrderStep::UnwatchSecond:
     case OrderStep::UnwatchThird: model->watches[(uint32_t)step - (uint32_t)OrderStep::UnwatchFirst] = {}; break;
     case OrderStep::Destroy:
-        for (uint32_t watch_id = 0; watch_id < ORDER_WATCH_LIMIT; watch_id += 1) model->watches[watch_id] = {};
+        for (uint32_t watch_id = 0; watch_id < ORDER_WATCH_CAPACITY; watch_id += 1) model->watches[watch_id] = {};
         for (uint32_t index = 0; index < model->start_count; index += 1) model->starts[index].is_counted = false;
         model->asked_count = 0;
+        model->unanswered_wait_count = 0;
         model->has_platform = false;
         break;
     case OrderStep::Create: model->has_platform = true; break;
     case OrderStep::Answer:
+    case OrderStep::AnswerInFrame:
         for (uint32_t index = 0; index < model->start_count; index += 1) {
             const OrderStart *start = &model->starts[index];
             OrderWatch *watch = &model->watches[start->watch_id];
@@ -201,6 +240,8 @@ static void order_model_apply(OrderModel *model, OrderStep step, uint32_t watch_
         break;
     default: break;
     }
+    model->is_frame_open = order_step_continues_frame(step);
+    if (!model->is_frame_open) model->is_wait_spent = false;
 }
 
 static void order_fail(const char *what, const OrderStep *steps, uint32_t step_count, uint32_t failed_step) {
@@ -218,9 +259,12 @@ static bool order_step_execute(OrderStep step, uint32_t watch_limit) {
     uint32_t expected_id = order_free_id(model, watch_limit);
     bool is_right = true;
     switch (step) {
-    case OrderStep::WatchLate: {
+    case OrderStep::WatchLate:
+    case OrderStep::WatchInFrame: {
         bool is_first = model->start_count == 0;
-        uint32_t watch_id = platform_watch_directory(order_roots[expected_id]);
+        uint64_t call_start = time_now_nanoseconds();
+        uint32_t watch_id = platform_watch_directory(order_roots[expected_id % ORDER_WATCH_LIMIT]);
+        order_late_call_nanoseconds += time_now_nanoseconds() - call_start;
         is_right = watch_id == expected_id && platform_test_is_watch_late(watch_id);
         if (is_first) is_right = start_in_progress_wait() && is_right;
         break;
@@ -228,7 +272,7 @@ static bool order_step_execute(OrderStep step, uint32_t watch_limit) {
     case OrderStep::WatchAwaited: {
         platform_test_set_watch_start_wait(UINT64_MAX);
         platform_test_set_watch_start_delay(0);
-        uint32_t watch_id = platform_watch_directory(order_roots[expected_id]);
+        uint32_t watch_id = platform_watch_directory(order_roots[expected_id % ORDER_WATCH_LIMIT]);
         platform_test_set_watch_start_delay(DELAY_HELD);
         platform_test_set_watch_start_wait(PLATFORM_WATCH_START_WAIT_NANOSECONDS);
         is_right = watch_id == expected_id && !platform_test_is_watch_late(watch_id);
@@ -236,7 +280,7 @@ static bool order_step_execute(OrderStep step, uint32_t watch_limit) {
     }
     case OrderStep::WatchSilent: {
         platform_test_silence_watches(true);
-        uint32_t watch_id = platform_watch_directory(order_roots[expected_id]);
+        uint32_t watch_id = platform_watch_directory(order_roots[expected_id % ORDER_WATCH_LIMIT]);
         platform_test_silence_watches(false);
         is_right = watch_id == expected_id && !platform_test_is_watch_late(watch_id);
         break;
@@ -247,6 +291,7 @@ static bool order_step_execute(OrderStep step, uint32_t watch_limit) {
     case OrderStep::Destroy: platform_destroy(); break;
     case OrderStep::Create: platform_begin(); break;
     case OrderStep::Answer:
+    case OrderStep::AnswerInFrame:
         platform_test_set_watch_start_delay(0);
         is_right = starts_wait();
         platform_test_set_watch_start_delay(DELAY_HELD);
@@ -257,17 +302,19 @@ static bool order_step_execute(OrderStep step, uint32_t watch_limit) {
 
     is_right = is_right && platform_test_unfinished_watch_start_count() == model->start_count;
     is_right = is_right && platform_test_asked_watch_start_count() == model->asked_count;
+    is_right = is_right && platform_test_unanswered_watch_wait_count() == model->unanswered_wait_count;
     is_right = is_right && platform_test_is_watch_start_in_progress() == (model->start_count > 0);
-    uint32_t whole_counts[ORDER_WATCH_LIMIT] = {};
+    if (order_step_continues_frame(step)) return is_right;
+    uint32_t whole_counts[ORDER_WATCH_CAPACITY] = {};
     uint32_t event_count = model->has_platform ? platform_wait_events(events, EVENT_CAPACITY, 0.0) : 0;
     for (uint32_t index = 0; index < event_count; index += 1) {
         const PlatformEvent *event = &events[index];
-        bool is_whole = event->kind == PlatformEventKind::DirectoryChange && event->watch_id < ORDER_WATCH_LIMIT &&
+        bool is_whole = event->kind == PlatformEventKind::DirectoryChange && event->watch_id < ORDER_WATCH_CAPACITY &&
                         event->text.size == 0 && event->is_subtree_changed;
         if (is_whole) whole_counts[event->watch_id] += 1;
         is_right = is_right && is_whole;
     }
-    for (uint32_t watch_id = 0; watch_id < ORDER_WATCH_LIMIT; watch_id += 1) {
+    for (uint32_t watch_id = 0; watch_id < ORDER_WATCH_CAPACITY; watch_id += 1) {
         is_right = is_right && whole_counts[watch_id] == model->watches[watch_id].owed_whole_count;
         model->watches[watch_id].owed_whole_count = 0;
     }
@@ -330,10 +377,11 @@ static void order_enumerate(OrderStep *steps, uint32_t prefix_count, uint32_t st
 
 // The longest sequences whose starts ask the system at most `system_start_limit` times in all, and
 // those of three steps however often they ask, for at most `seconds`.
-static void orders_run(uint32_t watch_limit, uint64_t system_start_limit, double seconds) {
+static void orders_run(uint32_t step_set, uint32_t watch_limit, uint64_t system_start_limit, double seconds) {
     OrderStep steps[ORDER_STEP_LIMIT];
     OrderModel empty = {};
     empty.has_platform = true;
+    order_steps = step_set;
     uint32_t step_count = 0;
     uint64_t sequence_count = 0;
     uint64_t system_start_count = 0;
@@ -364,17 +412,20 @@ static void orders_run(uint32_t watch_limit, uint64_t system_start_limit, double
     CHECK(order_run_sequence_count > 0 && order_failure_count == failures_before);
     CHECK(starts_wait());
     printf(
-        "measure: %u watches, every order of %u steps: %llu of %llu sequences in %.1f s, whose starts ask the system %llu "
+        "measure: %u watches, every order of %u steps%s: %llu of %llu sequences in %.1f s, whose starts ask the system %llu "
         "times in all\n",
-        watch_limit, step_count, (unsigned long long)order_run_sequence_count, (unsigned long long)sequence_count,
-        seconds_since(start), (unsigned long long)system_start_count);
+        watch_limit, step_count, step_set == ORDER_STEPS_OF_SHARED_FRAMES ? " that share frames" : "",
+        (unsigned long long)order_run_sequence_count, (unsigned long long)sequence_count, seconds_since(start),
+        (unsigned long long)system_start_count);
 }
 
 // Sequences of ORDER_STEP_LIMIT random steps, which reach what the complete orders are too short for.
-static void orders_run_random(uint32_t watch_limit, uint64_t seed, uint64_t system_start_limit, double seconds) {
+static void orders_run_random(uint32_t step_set, uint32_t watch_limit, uint64_t seed, uint64_t system_start_limit,
+                              double seconds) {
     OrderStep steps[ORDER_STEP_LIMIT];
     OrderModel empty = {};
     empty.has_platform = true;
+    order_steps = step_set;
     uint64_t random_state = seed;
     uint64_t failures_before = order_failure_count;
     uint64_t sequence_count = 0;
@@ -398,8 +449,99 @@ static void orders_run_random(uint32_t watch_limit, uint64_t seed, uint64_t syst
     platform_destroy();
     CHECK(order_failure_count == failures_before);
     CHECK(starts_wait());
-    printf("measure: %u watches, %llu random sequences of %u steps: %llu starts asked the system\n", watch_limit,
-           (unsigned long long)sequence_count, ORDER_STEP_LIMIT, (unsigned long long)order_model.system_start_count);
+    printf("measure: %u watches, %llu random sequences of %u steps%s: %llu starts asked the system\n", watch_limit,
+           (unsigned long long)sequence_count, ORDER_STEP_LIMIT,
+           step_set == ORDER_STEPS_OF_OWN_FRAMES ? "" : " with shared frames",
+           (unsigned long long)order_model.system_start_count);
+}
+
+// One frame with ORDER_WATCH_CAPACITY calls, the delay ending between them wherever the seed says:
+// exactly one of the calls waits, every watch is started in the end and reports the change of
+// its whole directory once, whatever the order of calls and answers.
+static void orders_run_full_frames(uint64_t seed, uint32_t frame_count) {
+    OrderModel empty = {};
+    empty.has_platform = true;
+    order_steps = ORDER_STEPS_OF_OWN_FRAMES | ORDER_STEPS_OF_SHARED_FRAMES;
+    uint64_t random_state = seed;
+    uint64_t failures_before = order_failure_count;
+    platform_begin();
+    platform_test_set_watch_start_delay(DELAY_HELD);
+    order_model = empty;
+    uint64_t answer_count = 0;
+    uint64_t longest_frame_nanoseconds = 0;
+    bool has_one_wait_each = true;
+    for (uint32_t frame = 0; frame < frame_count; frame += 1) {
+        static OrderStep steps[2 * ORDER_WATCH_CAPACITY + 4];
+        uint32_t step_count = 0;
+        uint64_t waits_before = platform_test_unanswered_watch_wait_count();
+        order_late_call_nanoseconds = 0;
+        for (uint32_t call = 0; call < ORDER_WATCH_CAPACITY; call += 1) {
+            steps[step_count++] = OrderStep::WatchInFrame;
+            // The first frame has no answer before its end: every call is behind the first one.
+            if (frame > 0 && random_next(&random_state) % 6 == 0) steps[step_count++] = OrderStep::AnswerInFrame;
+        }
+        for (uint32_t index = 0; index < step_count; index += 1) {
+            bool is_right = order_step_execute(steps[index], ORDER_WATCH_CAPACITY);
+            if (steps[index] == OrderStep::AnswerInFrame) answer_count += 1;
+            if (!is_right) order_fail("the platform differs from the model in a full frame", steps, step_count, index);
+        }
+        has_one_wait_each = has_one_wait_each && platform_test_unanswered_watch_wait_count() == waits_before + 1;
+        longest_frame_nanoseconds = maximum(longest_frame_nanoseconds, order_late_call_nanoseconds);
+        const OrderStep closing_steps[] = {OrderStep::FrameEnd, OrderStep::Answer, OrderStep::Destroy, OrderStep::Create};
+        for (OrderStep step : closing_steps) {
+            if (order_step_is_valid(&order_model, step, ORDER_WATCH_CAPACITY) &&
+                !order_step_execute(step, ORDER_WATCH_CAPACITY))
+                order_fail("the platform differs from the model after a full frame", steps, step_count, step_count);
+        }
+        platform_test_set_watch_start_delay(DELAY_HELD);
+    }
+    uint64_t system_start_count = order_model.system_start_count;
+    hooks_reset();
+    platform_destroy();
+    CHECK(order_failure_count == failures_before && has_one_wait_each);
+    CHECK(system_start_count == (uint64_t)frame_count * ORDER_WATCH_CAPACITY);
+    CHECK(starts_wait());
+    printf("measure: %u frames of %u calls each with %llu answers in between: one call of each frame waited, the calls of "
+           "a frame took %.3f ms together at most, and %llu starts asked the system\n",
+           frame_count, ORDER_WATCH_CAPACITY, (unsigned long long)answer_count, (double)longest_frame_nanoseconds / 1.0e6,
+           (unsigned long long)system_start_count);
+}
+
+// The wait of a frame is the platform's: one that is created behind a platform whose last frame
+// used the wait up has all of it for the calls before its first platform_wait_events, which is
+// where an application makes its first watches.
+static void test_wait_of_new_platform() {
+    uint64_t arena_mark = arena.used_size;
+    String root = test_directory_create(&arena);
+    PlatformOptions options = {};
+    options.is_headless = true;
+    options.headless_width = 320;
+    options.headless_height = 200;
+    options.headless_scale_factor = 2.0f;
+    platform_test_set_watch_start_delay(DELAY_HELD);
+    for (uint32_t round = 0; round < 3; round += 1) {
+        CHECK(platform_create(&options));
+        CHECK(platform_watch_directory(root) == 0 && platform_test_is_watch_late(0));
+        CHECK(platform_test_unanswered_watch_wait_count() == 1);
+        // The call behind it finds a start in progress, and the one behind the answer a wait that is used up.
+        CHECK(start_in_progress_wait());
+        CHECK(platform_watch_directory(root) == 1 && platform_test_unanswered_watch_wait_count() == 1);
+        platform_test_set_watch_start_delay(0);
+        CHECK(starts_wait());
+        platform_test_set_watch_start_delay(DELAY_HELD);
+        CHECK(platform_watch_directory(root) == 2 && platform_test_is_watch_late(2));
+        CHECK(platform_test_unanswered_watch_wait_count() == 1 && start_in_progress_wait());
+        platform_destroy();
+        CHECK(platform_test_unanswered_watch_wait_count() == 0);
+        // The start that the platform left behind would keep the first call of the next one from waiting.
+        platform_test_set_watch_start_delay(0);
+        CHECK(starts_wait());
+        platform_test_set_watch_start_delay(DELAY_HELD);
+    }
+    hooks_reset();
+    CHECK(descriptors_wait(descriptor_baseline));
+    test_directory_remove(root);
+    arena_rewind(&arena, arena_mark);
 }
 
 static void test_orders() {
@@ -420,10 +562,13 @@ static void test_orders() {
     uint64_t divisor = start_seconds > 0.02 ? 12 : start_seconds > 0.005 ? 4 : 1;
     printf("measure: a start that is waited for took %.3f ms\n", start_seconds * 1.0e3);
 
-    orders_run(2, 1100 / divisor, 10.0);
-    orders_run(3, 500 / divisor, 6.0);
-    orders_run_random(3, 0x5eed0001, 160 / divisor, 3.0);
-    orders_run_random(2, 0x5eed0002, 80 / divisor, 2.0);
+    orders_run(ORDER_STEPS_OF_OWN_FRAMES, 2, 1100 / divisor, 10.0);
+    orders_run(ORDER_STEPS_OF_OWN_FRAMES, 3, 500 / divisor, 6.0);
+    orders_run_random(ORDER_STEPS_OF_OWN_FRAMES, 3, 0x5eed0001, 160 / divisor, 3.0);
+    orders_run_random(ORDER_STEPS_OF_OWN_FRAMES, 2, 0x5eed0002, 80 / divisor, 2.0);
+    orders_run(ORDER_STEPS_OF_SHARED_FRAMES, 2, 700 / divisor, 6.0);
+    orders_run_random(ORDER_STEPS_OF_OWN_FRAMES | ORDER_STEPS_OF_SHARED_FRAMES, 3, 0x5eed0003, 160 / divisor, 3.0);
+    orders_run_full_frames(0x5eed0004, divisor == 1 ? 6 : 3);
     CHECK(descriptors_wait(descriptor_baseline));
     for (uint32_t index = 0; index < ORDER_WATCH_LIMIT; index += 1) test_directory_remove(order_roots[index]);
     arena_rewind(&arena, arena_mark);
@@ -882,9 +1027,9 @@ static void test_limit() {
     arena_rewind(&arena, arena_mark);
 }
 
-// A watch that the system refuses. Answered in time, the call returns no id and keeps none. Late,
-// the watch stays, says nothing and asks again until it is answered, and then reports its whole
-// directory once; removed in between, it never asks again and whoever has its id next hears nothing.
+// A watch that the system refuses, in time or late: it stays, says that it is refused, reports
+// nothing and asks again until it is started, and then reports its whole directory once; removed
+// in between, it never asks again and whoever has its id next hears nothing.
 static void test_refusals() {
     uint64_t arena_mark = arena.used_size;
     String root = test_directory_create(&arena);
@@ -893,12 +1038,19 @@ static void test_refusals() {
     platform_begin();
 
     platform_test_set_watch_start_wait(UINT64_MAX);
-    platform_test_refuse_watch_starts(1, MILLISECOND);
-    CHECK(platform_watch_directory(root) == INVALID_INDEX);
-    CHECK(platform_test_unfinished_watch_start_count() == 0 && platform_test_asked_watch_start_count() == 0);
-    CHECK(platform_watch_directory(root) == 0 && !platform_test_is_watch_late(0));
-    CHECK(platform_test_asked_watch_start_count() == 1);
+    platform_test_refuse_watch_starts(3, 20 * MILLISECOND);
+    CHECK(platform_watch_directory(root) == 0 && platform_watch_is_refused(0) && platform_test_is_watch_late(0));
+    CHECK(platform_test_unfinished_watch_start_count() == 1 && platform_test_asked_watch_start_count() == 0);
     WatchReport report = {};
+    report_collect(0, DEADLINE_SECONDS, true, &report);
+    CHECK(starts_wait() && !platform_watch_is_refused(0));
+    report_collect(0, 0.3, false, &report);
+    CHECK(report.whole_count == 1 && report.other_count == 0);
+    CHECK(platform_test_asked_watch_start_count() == 1);
+    platform_unwatch_directory(0);
+    CHECK(platform_watch_directory(root) == 0 && !platform_test_is_watch_late(0) && !platform_watch_is_refused(0));
+    CHECK(platform_test_asked_watch_start_count() == 2);
+    report = {};
     report_collect(0, 0.3, false, &report);
     CHECK(report.whole_count == 0 && report.other_count == 0);
     platform_unwatch_directory(0);
@@ -910,13 +1062,14 @@ static void test_refusals() {
     platform_test_set_watch_start_delay(0);
     report_collect(0, 0.1, false, &report);
     CHECK(report.whole_count == 0 && report.other_count == 0);
-    CHECK(platform_test_unfinished_watch_start_count() == 1 && platform_test_asked_watch_start_count() == 1);
+    CHECK(platform_test_unfinished_watch_start_count() == 1 && platform_test_asked_watch_start_count() == 2);
+    CHECK(platform_watch_is_refused(0));
     platform_test_refuse_watch_starts(0, MILLISECOND);
     report_collect(0, DEADLINE_SECONDS, true, &report);
-    CHECK(starts_wait());
+    CHECK(starts_wait() && !platform_watch_is_refused(0));
     report_collect(0, 0.3, false, &report);
     CHECK(report.whole_count == 1 && report.other_count == 0);
-    CHECK(platform_test_asked_watch_start_count() == 2);
+    CHECK(platform_test_asked_watch_start_count() == 3);
     CHECK(test_file_write(path_in(root, "file"), string_literal("written")));
     report = {};
     report_collect(0, DEADLINE_SECONDS, true, &report);
@@ -935,10 +1088,10 @@ static void test_refusals() {
     platform_unwatch_directory(0);
     platform_test_refuse_watch_starts(0, MILLISECOND);
     platform_test_set_watch_start_wait(UINT64_MAX);
-    CHECK(platform_watch_directory(other_root) == 0 && !platform_test_is_watch_late(0));
-    CHECK(platform_test_asked_watch_start_count() == 3);
+    CHECK(platform_watch_directory(other_root) == 0 && !platform_test_is_watch_late(0) && !platform_watch_is_refused(0));
+    CHECK(platform_test_asked_watch_start_count() == 4);
     CHECK(starts_wait());
-    CHECK(platform_test_asked_watch_start_count() == 3);
+    CHECK(platform_test_asked_watch_start_count() == 4);
     report = {};
     report_collect(0, 0.3, false, &report);
     CHECK(report.whole_count == 0 && report.other_count == 0);
@@ -1236,6 +1389,8 @@ int main(int argument_count, char **arguments) {
     part_start_nanoseconds = time_now_nanoseconds();
     test_orders();
     part_end("orders");
+    test_wait_of_new_platform();
+    part_end("wait of a new platform");
     test_root_changed_during_start();
     part_end("root changed during start");
     test_root_behind_symbolic_link();
