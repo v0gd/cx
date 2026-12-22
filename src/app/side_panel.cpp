@@ -299,14 +299,14 @@ static SidePanelRowKind files_unlisted_row_kind(const App *app, uint32_t project
 
 // Derives rows from entries until `budget` is used up. True when the rows are complete. At
 // SIDE_PANEL_ROW_LIMIT the rows end there and count as complete, and `is_cut` says so.
-static bool files_derive_rows(App *app, uint32_t project_index, SidePanelTree *tree, uint32_t budget, bool *is_cut) {
+static bool files_derive_rows(App *app, uint32_t project_index, SidePanelTree *tree, int64_t *budget, bool *is_cut) {
     const ProjectFileIndex *index = tree->derived_index;
     Array<SidePanelRow> *rows = &tree->rows[1 - tree->shown_list];
     *is_cut = false;
     if (index == nullptr || index->entry_count == 0) return true;
     uint32_t next_item = tree->derived_next_item;
-    while (budget > 0 && next_item < index->entry_count) {
-        budget -= 1;
+    while (*budget > 0 && next_item < index->entry_count) {
+        *budget -= 1;
         const ProjectFileEntry *entry = &index->entries[next_item];
         uint32_t depth = entry->depth;
         bool is_entry_valid = depth > 0 && depth <= SIDE_PANEL_DEPTH_LIMIT && depth <= tree->derived_open_count &&
@@ -332,7 +332,7 @@ static bool files_derive_rows(App *app, uint32_t project_index, SidePanelTree *t
         }
         String path = {tree->derived_path, path_size};
         // A directory is looked up in the set by its whole path, which costs what several files do.
-        budget -= minimum(budget, SIDE_PANEL_DIRECTORY_COST - 1 + (uint32_t)(path_size / SIDE_PANEL_PATH_BYTES_PER_ENTRY));
+        *budget -= SIDE_PANEL_DIRECTORY_COST - 1 + (uint32_t)(path_size / SIDE_PANEL_PATH_BYTES_PER_ENTRY);
         bool is_expanded = has_path && side_panel_path_set_use(&tree->toggled, path);
         bool has_rows = is_expanded && entry->is_listed && depth < SIDE_PANEL_DEPTH_LIMIT;
         SidePanelRowKind unlisted_kind = SidePanelRowKind::Item;
@@ -358,7 +358,7 @@ static bool files_derive_rows(App *app, uint32_t project_index, SidePanelTree *t
         next_item = entry->end_index;
     }
     tree->derived_next_item = next_item;
-    if (next_item < index->entry_count && budget == 0) return false;
+    if (next_item < index->entry_count && *budget <= 0) return false;
     // Complete, or cut: by the row limit, or by an index that is not what its contract says.
     *is_cut = next_item < index->entry_count || !files_close_directories(tree, rows, 0);
     return true;
@@ -385,30 +385,61 @@ static void tree_stop_deriving(App *app, SidePanelTree *tree) {
 }
 
 // Remembers the row at the top of the shown rows, so that the rows that follow them keep it there.
-static void tree_keep_top(const App *app, SidePanelTree *tree, SidePanelTreeKind kind) {
+// False when a row is remembered already, or there is none to remember.
+static bool tree_keep_top(const App *app, SidePanelTree *tree, SidePanelTreeKind kind) {
     double row_height = app->ui.metrics.row_height;
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(tree);
-    if (tree->has_top || !tree->has_shown_rows || !(tree->scroll_y > 0.0) || !(row_height > 0.0)) return;
+    if (tree->has_top || !tree->has_shown_rows || !(tree->scroll_y > 0.0) || !(row_height > 0.0)) return false;
     double top_row = floor(tree->scroll_y / row_height);
-    if (!(top_row < (double)rows->count)) return;
+    if (!(top_row < (double)rows->count)) return false;
     tree_set_reference(tree, kind, (uint32_t)top_row, &tree->top);
     tree->top_offset = (float)(tree->scroll_y - top_row * row_height);
     tree->has_top = true;
+    return true;
+}
+
+// Makes the derived rows the shown ones and the shown ones the derived, each with its source.
+static void tree_exchange_rows(SidePanelTree *tree) {
+    const ProjectFileIndex *index = tree->shown_index;
+    const ProjectGitChangedList *changes = tree->shown_changes;
+    tree->shown_index = tree->derived_index;
+    tree->shown_changes = tree->derived_changes;
+    tree->derived_index = index;
+    tree->derived_changes = changes;
+    tree->shown_list = 1 - tree->shown_list;
+}
+
+// For a row that is gone: the shown row of the first of the `count` rows behind `row_index` of
+// the rows that were shown before, which are the derived ones now, that is still there, and in
+// `distance` how far behind it stood. INVALID_INDEX when none of them is. `looked_count` grows by
+// the rows that were looked for.
+static uint32_t tree_find_following_row(SidePanelTree *tree, SidePanelTreeKind kind, uint32_t row_index, uint32_t count,
+                                        uint32_t *distance, uint64_t *looked_count) {
+    SidePanelRowReference reference;
+    uint64_t previous_count = tree->rows[1 - tree->shown_list].count;
+    for (uint32_t step = 1; step <= count && (uint64_t)row_index + step < previous_count; step += 1) {
+        *looked_count += 1;
+        tree_exchange_rows(tree);
+        tree_set_reference(tree, kind, row_index + step, &reference);
+        tree_exchange_rows(tree);
+        if (reference.path_size == 0 && reference.kind == SidePanelRowKind::Item) continue;
+        uint32_t found_row = tree_find_reference(tree, kind, &reference);
+        if (found_row == INVALID_INDEX) continue;
+        *distance = step;
+        return found_row;
+    }
+    return INVALID_INDEX;
 }
 
 // The derived rows are complete: they become the shown rows, with the same row at the top and the
 // same row selected where those are still there.
-static void tree_show_derived_rows(App *app, SidePanelTree *tree, SidePanelTreeKind kind) {
-    tree_keep_top(app, tree, kind);
-    tree_return_index(app, &tree->shown_index);
-    side_panel_changes_return_list(app, &tree->shown_changes);
-    tree->shown_index = tree->derived_index;
-    tree->shown_changes = tree->derived_changes;
-    tree->derived_index = nullptr;
-    tree->derived_changes = nullptr;
-    array_clear(&tree->rows[tree->shown_list]);
-    array_release_unused(&tree->rows[tree->shown_list]);
-    tree->shown_list = 1 - tree->shown_list;
+static void tree_show_derived_rows(App *app, SidePanel *panel, SidePanelTree *tree, SidePanelTreeKind kind) {
+    double row_height = app->ui.metrics.row_height;
+    bool is_top_of_previous_rows = tree_keep_top(app, tree, kind);
+    uint32_t previous_top_row = is_top_of_previous_rows ? (uint32_t)floor(tree->scroll_y / row_height) : INVALID_INDEX;
+    uint32_t previous_selected_row = tree->has_shown_rows ? tree->selected_row : INVALID_INDEX;
+    uint32_t following_count = minimum(panel->page_row_count + 1, SIDE_PANEL_FOLLOWING_ROW_LIMIT);
+    tree_exchange_rows(tree);
     tree->shown_generation = tree->derived_generation;
     tree->shown_change_count = tree->derived_change_count;
     tree->has_shown_rows = true;
@@ -421,27 +452,45 @@ static void tree_show_derived_rows(App *app, SidePanelTree *tree, SidePanelTreeK
     bool is_source_complete =
         tree->shown_generation != 0 && (tree->shown_index == nullptr || tree->shown_index->is_complete);
     bool has_selected = tree->selected.path_size > 0 || tree->selected.kind != SidePanelRowKind::Item;
-    if (has_selected && tree->shown_generation != 0) {
-        uint32_t found_row = tree_find_reference(tree, kind, &tree->selected);
+    uint32_t found_row =
+        has_selected && tree->shown_generation != 0 ? tree_find_reference(tree, kind, &tree->selected) : INVALID_INDEX;
+    if (found_row != INVALID_INDEX) {
+        tree->selected_row = found_row;
+    } else if (!has_selected || tree->shown_generation != 0) {
+        // The row that stood behind it takes its place, or the row at its number.
+        uint32_t distance = 0;
         uint32_t near_row = rows->count > 0 ? minimum(tree->selected_row, (uint32_t)rows->count - 1) : INVALID_INDEX;
         if (tree->selected_row == INVALID_INDEX) near_row = INVALID_INDEX;
-        if (found_row != INVALID_INDEX) {
-            tree->selected_row = found_row;
-        } else if (is_source_complete) {
-            tree_select_row(tree, kind, near_row);
-        } else {
-            tree->selected_row = near_row;
+        uint32_t following_row = INVALID_INDEX;
+        // A row without a path may be there still, and one that an incomplete index may get yet
+        // keeps its path to be found by: neither is followed by another row.
+        if (has_selected && is_source_complete && previous_selected_row != INVALID_INDEX) {
+            following_row = tree_find_following_row(tree, kind, previous_selected_row, following_count, &distance,
+                                                    &panel->following_row_count);
         }
-    } else if (!has_selected) {
-        // A row whose path no reference holds is not found again: the row at its number follows it.
-        uint32_t near_row = rows->count > 0 ? minimum(tree->selected_row, (uint32_t)rows->count - 1) : INVALID_INDEX;
-        tree_select_row(tree, kind, tree->selected_row != INVALID_INDEX ? near_row : INVALID_INDEX);
+        if (following_row != INVALID_INDEX) near_row = following_row;
+        if (has_selected && !is_source_complete) {
+            tree->selected_row = near_row;
+        } else {
+            tree_select_row(tree, kind, near_row);
+        }
     }
     if (tree->has_top && tree->shown_generation != 0) {
         uint32_t top_row = tree_find_reference(tree, kind, &tree->top);
-        if (top_row != INVALID_INDEX) tree->scroll_y = (double)top_row * app->ui.metrics.row_height + tree->top_offset;
+        uint32_t distance = 0;
+        if (top_row == INVALID_INDEX && is_top_of_previous_rows) {
+            top_row = tree_find_following_row(tree, kind, previous_top_row, following_count, &distance,
+                                              &panel->following_row_count);
+        }
+        if (top_row != INVALID_INDEX) {
+            tree->scroll_y = ((double)top_row - (double)distance) * row_height + tree->top_offset;
+        }
         tree->has_top = top_row == INVALID_INDEX && !is_source_complete;
     }
+    tree_return_index(app, &tree->derived_index);
+    side_panel_changes_return_list(app, &tree->derived_changes);
+    array_clear(&tree->rows[1 - tree->shown_list]);
+    array_release_unused(&tree->rows[1 - tree->shown_list]);
     app->is_draw_needed = true;
 }
 
@@ -510,16 +559,17 @@ static void tree_update_rows(App *app, uint32_t project_index, SidePanelTreeKind
         array_clear(&tree->rows[1 - tree->shown_list]);
     }
     bool is_cut = false;
+    int64_t budget = panel->row_budget;
+    bool is_complete = kind == SidePanelTreeKind::Changes ? side_panel_changes_derive_rows(tree, &budget, &is_cut)
+                                                          : files_derive_rows(app, project_index, tree, &budget, &is_cut);
     panel->derive_step_count += 1;
-    bool is_complete = kind == SidePanelTreeKind::Changes
-                           ? side_panel_changes_derive_rows(tree, panel->row_budget, &is_cut)
-                           : files_derive_rows(app, project_index, tree, panel->row_budget, &is_cut);
+    panel->derive_work_count += (uint64_t)((int64_t)panel->row_budget - budget);
     if (!is_complete) {
         app_request_frame(app);
         return;
     }
     uint64_t previous_generation = tree->shown_generation;
-    tree_show_derived_rows(app, tree, kind);
+    tree_show_derived_rows(app, panel, tree, kind);
     if (tree->shown_generation != previous_generation) panel_request_session_write(app, project_index);
     if (is_cut && !tree->is_row_limit_reported) {
         status_line_set_message(
@@ -596,6 +646,9 @@ static void files_update_active_file(App *app, uint32_t project_index) {
          offset = string_find_byte(relative_path, '/', offset + 1)) {
         if (!side_panel_path_set_insert(&tree->toggled, string_slice(relative_path, 0, offset))) {
             panel->should_show_active_file = false;
+            side_panel_report_path(
+                app, string_literal("cannot show "), relative_path,
+                string_literal(" in the side panel: too many directories are expanded; collapse one first"));
             return;
         }
     }
@@ -663,13 +716,18 @@ void side_panel_update(App *app) {
         }
         SidePanelTreeKind kind = panel->shown_tree;
         SidePanelTree *tree = &panel->trees[(uint32_t)kind];
+        uint64_t step_count = panel->derive_step_count;
         tree_update_rows(app, project_index, kind);
         if (kind == SidePanelTreeKind::Files) {
             uint64_t change_count = tree->toggled.change_count;
             files_update_active_file(app, project_index);
-            if (tree->toggled.change_count != change_count) {
+            bool is_set_changed = tree->toggled.change_count != change_count;
+            if (is_set_changed && panel->derive_step_count == step_count) {
                 tree_update_rows(app, project_index, kind);
                 files_update_active_file(app, project_index);
+            } else if (is_set_changed) {
+                // The rows that show the file are another derivation, and a frame has one step.
+                app_request_frame(app);
             }
         }
         // The focus came before the rows did, or the selected row went away with its item.
@@ -811,6 +869,14 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
     FileResult result = path.data != nullptr ? file_path_resolve(path, arena, &resolved_path) : FileResult::ArenaFull;
     if (result == FileResult::Ok) result = file_identity_read(resolved_path, &identity);
     if (result == FileResult::Ok && !identity.is_present) result = FileResult::NotFound;
+    bool is_directory = result == FileResult::Ok && (identity.mode & S_IFMT) == S_IFDIR;
+    // The document of a file that is gone may be all that is left of it: its tab is still shown.
+    if ((result != FileResult::Ok || is_directory) && path.data != nullptr &&
+        app_document_find(app, path) != INVALID_INDEX) {
+        resolved_path = path;
+        result = FileResult::Ok;
+        is_directory = false;
+    }
     if (result != FileResult::Ok) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);
         string_builder_append(&message, string_literal("cannot open "));
@@ -818,7 +884,7 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
         string_builder_append(&message, string_literal(": "));
         file_result_append_message(&message, result);
         status_line_end_message(app, &message);
-    } else if ((identity.mode & S_IFMT) == S_IFDIR) {
+    } else if (is_directory) {
         uint32_t item_index = side_panel_tree_shown_rows(tree)->items[row_index].item_index;
         bool is_link = tree->shown_index->entries[item_index].kind == ProjectFileKind::SymbolicLink;
         side_panel_report_path(app, string_literal("cannot open "), relative_path,
@@ -874,7 +940,11 @@ bool side_panel_handle_command(App *app, Command command) {
 
 bool side_panel_handle_key(App *app, const PlatformEvent *event) {
     if (app->focus != Focus::SidePanel) return false;
-    if (app->active_project_index == INVALID_INDEX || !app->is_side_panel_visible) return false;
+    if (app->active_project_index == INVALID_INDEX || !app->is_side_panel_visible) {
+        // Hidden by a key earlier in this frame: what follows it is the editor area's already.
+        app->focus = Focus::EditorArea;
+        return false;
+    }
     if (event->kind != PlatformEventKind::KeyPress) return true;
     if (event->modifiers != 0) return false;
     bool is_panel_key = event->key == Key::Escape || event->key == Key::Return || event->key == Key::Up ||
@@ -1176,6 +1246,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         SidePanelRowContent content = kind == SidePanelTreeKind::Changes
                                           ? side_panel_changes_row_content(tree, row_index, active_path)
                                           : files_row_content(app, project_index, row, path);
+        panel->drawn_row_count += 1;
         panel_draw_row(app, rectangle, row->depth, &content);
         if (row_index == tree->selected_row && is_focused) {
             draw_list_add_border(ui->draw_list, rectangle, metrics->border, app->theme.colors[(uint32_t)ThemeColor::Accent]);

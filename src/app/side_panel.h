@@ -9,6 +9,7 @@
 #include "base/base.h"
 #include "base/memory.h"
 #include "base/string.h"
+#include "git/git_file.h"
 #include "platform/platform.h"
 #include "render/draw.h"
 
@@ -119,7 +120,8 @@ struct Job;
 // the machine the part was written on; tests/test_app_side_panel_numbers.cpp and
 // tests/test_app_side_panel_changes_limits.cpp print them):
 //   side_panel_update    O(APP_PROJECT_LIMIT) when nothing changed (25 ns for one project).
-//                        Deriving rows: one step of row_budget. Files: a file is O(1) and a
+//                        Deriving rows: one step a frame, which takes row_budget and at most
+//                        SIDE_PANEL_ROW_COST_LIMIT more. Files: a file is O(1) and a
 //                        directory is one hash of its path, at most PROJECT_FILE_PATH_SIZE_LIMIT
 //                        bytes, and one look into the set, both counted by the budget; a
 //                        collapsed directory is one entry however much lies below it. Changes: a
@@ -145,13 +147,17 @@ struct Job;
 //                        half directories (2 million rows) after 58. The worst list for the sort
 //                        is one directory of names that differ in the case of their letters
 //                        first and stand in the order of the rows as far from the order of the
-//                        list as can be: 2^18 of them have their rows after 375 steps, a million
+//                        list as can be: 2^18 of them have their rows after 390 steps, a million
 //                        after 1,740, half a minute of frames during which the rows of the list
 //                        before stay, and a step of the last merges, whose names lie anywhere in
 //                        56 MB, takes up to 2.7 ms. Rows taking the place of others: three paths
 //                        and three searches (project_file_index_find and a bisection of the rows,
-//                        or a bisection of the rows by their paths). Showing the active tab's
-//                        file: one project_file_index_find and one insert into the set per
+//                        or a bisection of the rows by their paths), and when the selected row or
+//                        the row at the top is gone, a path and a search for each row behind it
+//                        until one is found, at most SIDE_PANEL_FOLLOWING_ROW_LIMIT: 1.5 ms when
+//                        both look in vain among changed files with paths of 2 kilobytes
+//                        (tests/test_app_side_panel_work.cpp prints it). Showing the active
+//                        tab's file: one project_file_index_find and one insert into the set per
 //                        directory above it, at most PROJECT_FILE_DEPTH_LIMIT.
 //   side_panel_draw      O(rows in view), each one path of at most PROJECT_FILE_PATH_SIZE_LIMIT
 //                        bytes (GIT_PATH_SIZE_LIMIT for a changed file) and the cells of the
@@ -171,14 +177,20 @@ struct Job;
 //                        than the list that is shown: one bisection of that list by its path.
 //
 // What happens to a row that is gone. When rows take the place of others and the selected row is
-// in them no more, the row that stands at its number is the selected one (the last row, when
-// there are fewer), so that the keys go on where they were; when the row at the top of the list
-// is gone, the list stays scrolled as far as it was. A changed file whose path is longer than
-// PROJECT_FILE_PATH_SIZE_LIMIT has no path to be found by, and the row at its number follows it
-// in the same way. A press on a row whose file is gone, or is a directory by now, opens nothing,
-// and the status line says why. A symbolic link is a file row: a press opens the file it leads
-// to, wherever that is, and one that leads to a directory or nowhere opens nothing ("cannot open
-// <path>: it is a symbolic link to a directory").
+// in them no more, the row that stood behind it is the selected one: the first that is still
+// there of as many as fit into the list, at most SIDE_PANEL_FOLLOWING_ROW_LIMIT, and when none of
+// them is, the row at its number (the last row, when there are fewer), so that the keys go on
+// where they were. When the row at the top of the list is gone, the first row behind it that is
+// still there stays where it is drawn, found in the same way, and when none is, the list stays
+// scrolled as far as it was. An index that its build left incomplete may get the row yet: until
+// a complete one has taken its place, the row at its number is the selected one and the row is
+// looked for by its path in the rows of every index that follows. A changed file whose path is
+// longer than PROJECT_FILE_PATH_SIZE_LIMIT has no path to be found by, and the row at its number
+// follows it. A press on a row whose file is gone, or is a directory by now, shows the tab the
+// file has, since its document may be all that is left of it; when it has none, the press opens
+// nothing, and the status line says why. A symbolic link is a file row: a press opens the file
+// it leads to, wherever that is, and one that leads to a directory or nowhere opens nothing
+// ("cannot open <path>: it is a symbolic link to a directory").
 //
 // Limits. A tree has at most SIDE_PANEL_ROW_LIMIT rows. That is more than an index at its limits
 // can give; a list of changed files at its limit (GIT_CHANGED_FILE_LIMIT) can need more, five
@@ -193,13 +205,16 @@ struct Job;
 // full, the paths that the rows shown last did not use (directories that are gone, or lie inside
 // a collapsed one) are dropped without a word, so that such a directory is as it starts when it
 // is next seen, and when that makes no room the toggle is refused with a message in the status
-// line ("cannot expand <path>: too many directories are expanded; collapse one first"). Every
-// path of the set is one press of the user or a directory above a file the panel went to.
+// line ("cannot expand <path>: too many directories are expanded; collapse one first"), and so
+// is going to the active tab's file ("cannot show <path> in the side panel: …"). Every path of
+// the set is one press of the user or a directory above a file the panel went to.
+//
 // Indentation is SIDE_PANEL_INDENT_CELL_COUNT cells per level until it would take more than half
 // of the cells of a row or leave fewer than SIDE_PANEL_NAME_CELL_MINIMUM for the name: rows
 // deeper than that all start at the same cell, and the path in the status line tells them
 // apart. A name that does not fit is cut and ends in "…"; a note or a mark behind a name is left
 // out when it does not fit.
+//
 // An index goes PROJECT_FILE_DEPTH_LIMIT directories deep and says "more entries not shown" below
 // the deepest; a directory whose entries are in no index says why in a row of its own: "listing",
 // "cannot be read" or "more entries not shown". The Changes button keeps the room its number
@@ -223,9 +238,21 @@ constexpr uint32_t SIDE_PANEL_DIRECTORY_COST = 4;
 constexpr uint32_t SIDE_PANEL_CHANGED_FILE_COST = 4;
 constexpr uint32_t SIDE_PANEL_NAME_COMPARISON_COST = 20;
 constexpr uint32_t SIDE_PANEL_PATH_BYTES_PER_ENTRY = 64;
+// The most one row costs, which is the most a step takes beyond its budget: the row that uses the
+// budget up is finished. It is the row of a chain of directories of the changes tree with names
+// of one byte, each of which is looked up in the set by its whole path, and the search for where
+// the names below it part.
+constexpr uint32_t SIDE_PANEL_ROW_COST_LIMIT =
+    1 + (PROJECT_FILE_PATH_SIZE_LIMIT / 2) * SIDE_PANEL_DIRECTORY_COST +
+    (PROJECT_FILE_PATH_SIZE_LIMIT + 1 + (PROJECT_FILE_PATH_SIZE_LIMIT / 2) * (PROJECT_FILE_PATH_SIZE_LIMIT / 2 + 1)) /
+        SIDE_PANEL_PATH_BYTES_PER_ENTRY +
+    1 + GIT_PATH_SIZE_LIMIT / SIDE_PANEL_PATH_BYTES_PER_ENTRY;
 constexpr uint32_t SIDE_PANEL_INDENT_CELL_COUNT = 2;
 constexpr uint32_t SIDE_PANEL_NAME_CELL_MINIMUM = 8;
 constexpr uint32_t SIDE_PANEL_DEPTH_LIMIT = PROJECT_FILE_DEPTH_LIMIT + 1;
+// When the row at the top of the list or the selected row is gone from new rows, this many rows
+// behind it at most are looked for in its place.
+constexpr uint32_t SIDE_PANEL_FOLLOWING_ROW_LIMIT = 32;
 
 enum struct SidePanelJobKind : uint8_t {
     First = JOB_KIND_SIDE_PANEL_FIRST,
@@ -445,7 +472,13 @@ struct SidePanel {
     SidePanelTreeKind hover_tree;
     uint64_t hover_generation;
     uint64_t hover_change_count;
-    uint64_t derive_step_count;     // steps of deriving rows so far, for tests and measurements
+    // For tests and measurements: the steps of deriving rows so far, what they took from their
+    // budgets (the step that uses its budget up takes the whole cost of its last thing), the
+    // rows the draws read, and the rows that were looked for in place of a row that was gone.
+    uint64_t derive_step_count;
+    uint64_t derive_work_count;
+    uint64_t drawn_row_count;
+    uint64_t following_row_count;
 };
 
 // The rows that are drawn for `kind`, for tests and measurements. Valid until the next update.
@@ -522,8 +555,9 @@ bool side_panel_changed_file_count(const App *app, uint32_t project_index, uint6
 
 // As project_files_create and project_files_destroy (app/project_files.h). Create reserves the
 // address space of both trees, for each 48 MB for the rows and 8 MB for the set, and 32 MB for
-// sorting the rows of the changes tree, of which only what the project needs is touched. Destroy gives back the index and the lists the trees hold,
-// so it runs while project_files and project_git of the project still exist.
+// sorting the rows of the changes tree, of which only what the project needs is touched. Destroy
+// gives back the index and the lists the trees hold, so it runs while project_files and
+// project_git of the project still exist.
 void side_panel_create(App *app, uint32_t project_index);
 void side_panel_destroy(App *app, uint32_t project_index);
 // As the functions of the same names in app/project_files.h.

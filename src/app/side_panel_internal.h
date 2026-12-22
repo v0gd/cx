@@ -41,9 +41,10 @@ uint64_t side_panel_changes_generation(const App *app, uint32_t project_index);
 void side_panel_changes_return_list(App *app, const ProjectGitChangedList **list);
 // Holds the list that is shown now as tree->derived_changes and starts at its first item.
 void side_panel_changes_begin_deriving(App *app, uint32_t project_index, SidePanelTree *tree);
-// Derives rows until `budget` is used up. True when the rows are complete. At
-// SIDE_PANEL_ROW_LIMIT the rows end there and count as complete, and `is_cut` says so.
-bool side_panel_changes_derive_rows(SidePanelTree *tree, uint32_t budget, bool *is_cut);
+// Derives rows until `budget` is used up; it is below 0 by what the last thing took beyond it.
+// True when the rows are complete. At SIDE_PANEL_ROW_LIMIT the rows end there and count as
+// complete, and `is_cut` says so.
+bool side_panel_changes_derive_rows(SidePanelTree *tree, int64_t *budget, bool *is_cut);
 // As side_panel_row_path, for a shown row.
 bool side_panel_changes_row_path(const SidePanelTree *tree, uint32_t row_index, uint8_t *path, uint64_t path_capacity,
                                  uint64_t *path_size);

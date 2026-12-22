@@ -705,11 +705,56 @@ static inline double thread_seconds_since(uint64_t start_nanoseconds) {
     return (double)(thread_nanoseconds() - start_nanoseconds) / 1e9;
 }
 
+// What the panels of all projects did so far, by their own counts.
+struct PanelWork {
+    uint64_t step_count;
+    uint64_t work_count;
+    uint64_t drawn_row_count;
+};
+
+static inline PanelWork panel_work() {
+    PanelWork work = {};
+    for (uint32_t project_index = 0; project_index < APP_PROJECT_LIMIT; project_index += 1) {
+        const SidePanel *side_panel = &app.projects[project_index].side_panel;
+        if (!app.projects[project_index].is_used) continue;
+        work.step_count += side_panel->derive_step_count;
+        work.work_count += side_panel->derive_work_count;
+        work.drawn_row_count += side_panel->drawn_row_count;
+    }
+    return work;
+}
+
+// Whether one frame, which began at `before`, kept what side_panel.h states for a frame: at most
+// one step of deriving rows, which takes its budget and at most the cost of one row more, and a
+// draw that reads the rows in view and none beside them. This is what judges the work of a frame:
+// the times are printed, and checked only against a limit that a debug build under Guard Malloc
+// on a busy machine keeps.
+static inline bool frame_work_is_bounded(PanelWork before) {
+    PanelWork after = panel_work();
+    uint64_t budget = app.active_project_index != INVALID_INDEX ? panel()->row_budget : SIDE_PANEL_ROW_BUDGET;
+    float row_height = maximum(app.ui.metrics.row_height, 1.0f);
+    uint64_t rows_in_view = (uint64_t)ceilf(app.layout.side_panel.height / row_height) + 1;
+    bool is_bounded = after.step_count - before.step_count <= 1 &&
+                      after.work_count - before.work_count <= budget + SIDE_PANEL_ROW_COST_LIMIT &&
+                      after.drawn_row_count - before.drawn_row_count <= rows_in_view;
+    if (!is_bounded) {
+        fprintf(stderr, "a frame of %llu steps, %llu units of work, %llu rows drawn (budget %llu, %llu rows in view)\n",
+                (unsigned long long)(after.step_count - before.step_count),
+                (unsigned long long)(after.work_count - before.work_count),
+                (unsigned long long)(after.drawn_row_count - before.drawn_row_count), (unsigned long long)budget,
+                (unsigned long long)rows_in_view);
+    }
+    return is_bounded;
+}
+
 static inline double frame_milliseconds(const PlatformEvent *event) {
+    PanelWork work = panel_work();
     uint64_t start = thread_nanoseconds();
     app.is_draw_needed = true;
     app_run_frame(&app, event, event != nullptr ? 1 : 0);
-    return (double)(thread_nanoseconds() - start) / 1e6;
+    double milliseconds = (double)(thread_nanoseconds() - start) / 1e6;
+    CHECK(frame_work_is_bounded(work));
+    return milliseconds;
 }
 
 // Whether the rows of the shown tree are those of its source (the index in use, the changed files

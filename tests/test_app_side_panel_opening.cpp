@@ -2,11 +2,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "platform/platform_test.h"
 #include "test_app_side_panel_fixture.h"
 
 // What a press on a row of the files tree opens, for everything a row can name by the time it is
 // pressed: a file, a file that is open already, a link, a pipe, something that is gone or is a
 // directory by now, a file of a gigabyte, and a project or an editor that has no room for a tab.
+// The watches are silent: the index is as old as the test says, and the rows under a press do
+// not change between the frame that places it and the frame that takes it.
 
 static uint32_t row_of(const char *path) {
     uint32_t row_count = 0;
@@ -120,6 +123,18 @@ static void test_opening_files() {
     press_row(row_of("was-file"));
     CHECK(message_is("cannot open was-file: it is a directory now") && used_tab_count() == 4);
     CHECK(unlink(test_c_string(join(project_directory, "sub/b.txt"))) == 0);
+    press_row(row_of("sub/b.txt"));
+    CHECK(active_file_is("b.txt") && used_tab_count() == 4);
+    // The changes are reported: the rows are those of the disk again, and a press finds its row.
+    uint32_t watch_id = app.projects[project_index].watch_id;
+    platform_test_add_watch_change(watch_id, string_literal(""), false);
+    platform_test_add_watch_change(watch_id, string_literal("sub"), false);
+    PlatformEvent events[16];
+    app_run_frame(&app, events, platform_wait_events(events, 16, 0.0));
+    app_run_until_idle(&app);
+    CHECK(row_of("sub/b.txt") == INVALID_INDEX && row_of("was-file") != INVALID_INDEX);
+    uint32_t row_count = 0;
+    CHECK(side_panel_rows(&app, project_index, SidePanelTreeKind::Files, &row_count)[row_of("was-file")].is_directory);
     press_row(row_of("gone.txt"));
     CHECK(active_file_is("gone.txt") && used_tab_count() == 4);
     CHECK(unlink(test_c_string(join(project_directory, "gone.txt"))) == 0);
@@ -131,7 +146,6 @@ static void test_opening_files() {
     CHECK(string_ends_with(status_line_message(&app), string_literal("/pipe: it is not a regular file")));
 
     // A gigabyte: the press costs a few system calls, the bytes are a job's.
-    uint32_t row_count = 0;
     side_panel_rows(&app, project_index, SidePanelTreeKind::Files, &row_count);
     ListView view = list_view(row_count);
     PlatformEvent press = {};
@@ -207,6 +221,7 @@ static void test_no_room_for_a_tab() {
 
 int main() {
     app_tests_begin();
+    platform_test_silence_watches(true);
     test_opening_files();
     test_file_open_in_another_project();
     test_no_room_for_a_tab();

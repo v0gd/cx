@@ -186,7 +186,7 @@ static uint32_t changes_find_directory_end(const ProjectGitChangedList *list, ui
 
 // Notes the thing of the deepest open directory that begins at derived_next_item, and goes on
 // behind it. False when derived_children has no room, which a list within its limit never causes.
-static bool changes_collect_child(SidePanelTree *tree, const ProjectGitChangedList *list, uint32_t *budget) {
+static bool changes_collect_child(SidePanelTree *tree, const ProjectGitChangedList *list, int64_t *budget) {
     uint32_t depth = tree->derived_open_count - 1;
     uint32_t item_index = tree->derived_next_item;
     uint64_t name_offset = tree->derived_path_sizes[depth];
@@ -214,7 +214,7 @@ static bool changes_collect_child(SidePanelTree *tree, const ProjectGitChangedLi
     child.order_key = changes_order_key(string_slice(path, name_offset, name_end), tree->derived_key_offset - name_offset,
                                         slash != nullptr || list->items[item_index].is_directory, is_directory_row,
                                         slash != nullptr && !is_directory_row);
-    *budget -= minimum(*budget, cost);
+    *budget -= cost;
     SidePanelChild *appended = array_append(&tree->derived_children);
     if (appended == nullptr) return false;
     *appended = child;
@@ -244,7 +244,7 @@ static void changes_prefetch_names(const ProjectGitChangedList *list, const Side
 // order already, so a directory whose names the list has in the order of the rows costs one
 // comparison per thing and one of many names in any order O(n log2 n) of them. True when it is
 // done.
-static bool changes_sort_children(SidePanelTree *tree, const ProjectGitChangedList *list, uint32_t *budget) {
+static bool changes_sort_children(SidePanelTree *tree, const ProjectGitChangedList *list, int64_t *budget) {
     uint32_t depth = tree->derived_open_count - 1;
     uint32_t first_child = tree->derived_open_items[depth];
     uint32_t count = (uint32_t)tree->derived_children.count - first_child;
@@ -271,7 +271,7 @@ static bool changes_sort_children(SidePanelTree *tree, const ProjectGitChangedLi
                 array_clear(merged);
                 tree->derived_step = SidePanelDeriveStep::Merge;
             }
-            *budget -= minimum(*budget, cost);
+            *budget -= cost;
             continue;
         }
         uint32_t middle = position + width;
@@ -289,7 +289,7 @@ static bool changes_sort_children(SidePanelTree *tree, const ProjectGitChangedLi
                 tree->derived_sort_right += is_left_next ? 0 : 1;
             } else {
                 // What is left of the right run stands where it belongs already.
-                uint32_t moved_count = minimum(middle - left, *budget);
+                uint32_t moved_count = (uint32_t)minimum<int64_t>(middle - left, *budget);
                 if (moved_count > 0)
                     memcpy((void *)array_append(merged, moved_count), &children[left], moved_count * sizeof(SidePanelChild));
                 tree->derived_sort_left += moved_count;
@@ -299,15 +299,15 @@ static bool changes_sort_children(SidePanelTree *tree, const ProjectGitChangedLi
                     tree->derived_step = SidePanelDeriveStep::CopyBack;
                 }
             }
-            *budget -= minimum(*budget, cost);
+            *budget -= cost;
             continue;
         }
         uint32_t copied_count = tree->derived_sort_copied;
-        uint32_t moved_count = minimum((uint32_t)merged->count - copied_count, *budget);
+        uint32_t moved_count = (uint32_t)minimum<int64_t>((int64_t)merged->count - copied_count, *budget);
         memcpy((void *)&children[position + copied_count], &merged->items[copied_count],
                moved_count * sizeof(SidePanelChild));
         tree->derived_sort_copied += moved_count;
-        *budget -= minimum(*budget, 1 + moved_count);
+        *budget -= 1 + moved_count;
         if (tree->derived_sort_copied == merged->count) {
             array_clear(merged);
             tree->derived_sort_position = end;
@@ -365,7 +365,7 @@ static ChangesDirectory changes_read_directory(SidePanelTree *tree, const Projec
 // Makes the row of the next thing of the deepest open directory, and opens the directory of a
 // row that is expanded. False at SIDE_PANEL_ROW_LIMIT.
 static bool changes_emit_child(SidePanelTree *tree, const ProjectGitChangedList *list, Array<SidePanelRow> *rows,
-                               uint32_t *budget) {
+                               int64_t *budget) {
     uint32_t depth = tree->derived_open_count - 1;
     SidePanelChild child = tree->derived_children.items[tree->derived_next_children[depth]];
     SidePanelRow row = {};
@@ -375,13 +375,13 @@ static bool changes_emit_child(SidePanelTree *tree, const ProjectGitChangedList 
     row.kind = SidePanelRowKind::Item;
     uint32_t row_index = (uint32_t)rows->count;
     if ((child.order_key & CHILD_IS_DIRECTORY_ROW) == 0) {
-        *budget -= minimum<uint32_t>(*budget, 1);
+        *budget -= 1;
         if (!side_panel_rows_append(rows, row)) return false;
         tree->derived_next_children[depth] += 1;
         return true;
     }
     ChangesDirectory directory = changes_read_directory(tree, list, &child, tree->derived_path_sizes[depth]);
-    *budget -= minimum(*budget, directory.cost);
+    *budget -= directory.cost;
     row.is_directory = true;
     row.is_expanded = !directory.is_collapsed;
     row.path_size = (uint16_t)directory.path_size;
@@ -396,34 +396,33 @@ static bool changes_emit_child(SidePanelTree *tree, const ProjectGitChangedList 
     tree->derived_next_item = child.first_item;
     tree->derived_step = SidePanelDeriveStep::Collect;
     tree->derived_key_offset = changes_key_offset(list, child.first_item, child.end_item, directory.path_size + 1);
-    *budget -=
-        minimum(*budget, 1 + (tree->derived_key_offset - (uint32_t)directory.path_size) / SIDE_PANEL_PATH_BYTES_PER_ENTRY);
+    *budget -= 1 + (tree->derived_key_offset - (uint32_t)directory.path_size) / SIDE_PANEL_PATH_BYTES_PER_ENTRY;
     return true;
 }
 
-bool side_panel_changes_derive_rows(SidePanelTree *tree, uint32_t budget, bool *is_cut) {
+bool side_panel_changes_derive_rows(SidePanelTree *tree, int64_t *budget, bool *is_cut) {
     const ProjectGitChangedList *list = tree->derived_changes;
     Array<SidePanelRow> *rows = &tree->rows[1 - tree->shown_list];
     *is_cut = false;
     if (list == nullptr) return true;
     bool is_full = false;
     bool is_complete = false;
-    while (budget > 0 && !is_full && !is_complete) {
+    while (*budget > 0 && !is_full && !is_complete) {
         uint32_t depth = tree->derived_open_count - 1;
         if (tree->derived_step == SidePanelDeriveStep::Collect) {
             if (tree->derived_next_item < tree->derived_open_end_items[depth]) {
-                is_full = !changes_collect_child(tree, list, &budget);
+                is_full = !changes_collect_child(tree, list, budget);
             } else {
                 tree->derived_sort_width = 1;
                 tree->derived_sort_position = 0;
                 tree->derived_step = SidePanelDeriveStep::Sort;
             }
         } else if (tree->derived_step != SidePanelDeriveStep::Emit) {
-            if (!changes_sort_children(tree, list, &budget)) continue;
+            if (!changes_sort_children(tree, list, budget)) continue;
             tree->derived_next_children[depth] = tree->derived_open_items[depth];
             tree->derived_step = SidePanelDeriveStep::Emit;
         } else if (tree->derived_next_children[depth] < tree->derived_children.count) {
-            is_full = !changes_emit_child(tree, list, rows, &budget);
+            is_full = !changes_emit_child(tree, list, rows, budget);
         } else if (depth > 0) {
             uint32_t first_child = tree->derived_open_items[depth];
             array_remove(&tree->derived_children, first_child, tree->derived_children.count - first_child);

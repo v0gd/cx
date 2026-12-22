@@ -763,8 +763,8 @@ static void test_changes_on_disk() {
     CHECK(panel_equals_model() && model.row_count == 107);
     CHECK(files_tree()->scroll_y == scroll_y + row_height && selected_is("many/file_073.txt"));
 
-    // The selected file is removed: the row at its place is selected. The file at the top is
-    // removed: the list keeps its scroll position.
+    // The file at the top and the selected file right behind it are removed: the row behind them
+    // is the selected one and stays where it is drawn, so the list is scrolled two rows less.
     scroll_y = files_tree()->scroll_y;
     uint32_t selected_row = files_tree()->selected_row;
     uint32_t top_row = (uint32_t)(scroll_y / row_height);
@@ -776,8 +776,9 @@ static void test_changes_on_disk() {
     CHECK(unlink(test_c_string(join(project_directory, "many/file_073.txt"))) == 0);
     rebuild_and_wait();
     CHECK(panel_equals_model() && model.row_count == 105);
-    CHECK(files_tree()->scroll_y == scroll_y && files_tree()->selected_row == selected_row);
-    CHECK(selected_is("many/file_075.txt"));
+    CHECK(selected_row == top_row + 1 && files_tree()->scroll_y == scroll_y - 2.0 * row_height);
+    CHECK(files_tree()->selected_row == selected_row - 1);
+    CHECK(selected_is("many/file_074.txt"));
 
     // The watch reports a change by itself, and the rows follow without a command.
     generation = files_index()->generation;
@@ -788,7 +789,7 @@ static void test_changes_on_disk() {
     app_run_frame(&app, &change, 1);
     app_run_until_idle(&app);
     CHECK(files_index()->generation != generation && panel_equals_model() && model.row_count == 106);
-    CHECK(row_of("zzz.txt") == 105 && selected_is("many/file_075.txt"));
+    CHECK(row_of("zzz.txt") == 105 && selected_is("many/file_074.txt"));
 
     // The expanded directory is removed and comes back: it is expanded again.
     test_git_run(&files.arena, project_directory, "mv many elsewhere-many && mv elsewhere-many ../disk-many");
