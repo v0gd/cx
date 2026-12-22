@@ -20,8 +20,11 @@
 //
 // Looks: a boxy grid. Everything that reacts to a press is a rectangle with a border and one of the
 // control backgrounds of the theme; it changes background while the pointer is over it and while
-// it is pressed, so that it is always visible what can be pressed. All text is in the one
-// monospace font, and every size is a whole number of pixels derived from the cell.
+// it is pressed, so that it is always visible what can be pressed. A control that is active (a
+// toggle that is on, the tab that is shown, the default button) has backgrounds of its own for
+// the three states, so that it differs from its neighbours whatever the pointer does
+// (ui_control_background). All text is in the one monospace font, and every size is a whole
+// number of pixels derived from the cell.
 //
 // Input: a control is an item, an id with a rectangle. Pointer events are matched against the items
 // of the previous frame, because that is what the user saw and aimed at; the topmost item under
@@ -109,12 +112,16 @@ struct Ui {
     uint64_t hovered_item_id;       // topmost previous item under the pointer; 0 while another item is pressed
     uint64_t pressed_item_id;       // the item the left button was pressed on and is still held on
     uint8_t pressed_press_count;    // the press count of that press
-    // While a scrollbar is pressed: where the pointer was at the press, and the scroll fraction that
-    // belongs to that place (outside [0, 1] for a press on the track near one of its ends). The
-    // fraction is not a number from the end of the frame of a press that its scrollbar did not see.
-    float pressed_pointer_y;
+    // While a scrollbar is pressed: where the pointer was at the press along the track, and the
+    // scroll fraction that belongs to that place (outside [0, 1] for a press on the track near one
+    // of its ends). The fraction is not a number from the end of the frame of a press that its
+    // scrollbar did not see.
+    float pressed_pointer_position;
     double pressed_scroll_fraction;
     bool has_pressed_scroll_fraction;   // the scrollbar that is pressed has seen the press and set the two
+    // For the caller of the scrollbar that is pressed, which alone writes and reads it: the extent
+    // of the content its fractions refer to, where that can change under a drag (ui_scrollbar_is_dragged).
+    double pressed_scroll_extent;
     uint64_t scroll_gesture_item_id;   // the item a scroll gesture began on, until its momentum ends
 
     // At the limit a Move replaces the last event when that is a Move and otherwise takes the place
@@ -200,10 +207,12 @@ struct UiButtonOptions {
     bool is_disabled;   // drawn dim, reacts to nothing; a press on it does not reach what it covers
 };
 
+// The background of a control in each of its states; pressed counts before hovered.
+ThemeColor ui_control_background(bool is_active, bool is_hovered, bool is_pressed);
+
 // A bordered button with its label centered. A label that does not fit inside the border is cut
-// to the cells that leave the padding free and ends in "…". An active button has its border in the
-// accent color, so that it still shows while the pointer is over it. Returns true when it was
-// activated. O(cells of the button).
+// to the cells that leave the padding free and ends in "…". An active button also has its border
+// in the accent color. Returns true when it was activated. O(cells of the button).
 bool ui_button(Ui *ui, uint64_t id, Rectangle rectangle, String label, UiButtonOptions options);
 // The width a button needs for `label`: its cells, padding and borders. O(label.size).
 float ui_button_width(const Ui *ui, String label);
@@ -238,7 +247,20 @@ UiListLayout ui_list_layout(const Ui *ui, Rectangle rectangle, uint64_t total_ro
 // [0, 1] is shown as the nearer end and one that is not a number as 0; it is left as it is until a
 // drag changes it, and what the scrollbar writes is always within [0, 1]. A scrollbar that is not
 // drawn in the frame of its press has no place to drag from: it stays where it is until the release.
+//
+// The track has an edge one border wide in ThemeColor::Border along the side that faces the
+// content it scrolls, its left side, so that it reads as a track where its color is close to
+// that of the content; the thumb fills the track beside the edge.
 bool ui_scrollbar(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction);
+// The same along the x axis, for content above the track: the thumb is at least one row height
+// wide, and the edge is along the top of the track.
+bool ui_scrollbar_horizontal(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction);
+// True in the frames in which the scrollbar `id` applies a drag that began in an earlier frame:
+// from the frame after the one that drew it with its press through the one with the release. A
+// caller whose content changes its extent under a drag keeps the extent of the frame of the press
+// in Ui.pressed_scroll_extent and passes fractions of that extent while this is true. Call it
+// before the scrollbar is drawn. O(pointer events of the frame).
+bool ui_scrollbar_is_dragged(const Ui *ui, uint64_t id);
 
 // A single-line text field: the find pattern, the filter of a list, a line number. The text is
 // valid UTF-8 without control codes: what is inserted is cleaned up (invalid bytes dropped, line
@@ -308,9 +330,12 @@ bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field,
 
 // A popup is drawn after everything it covers. ui_popup_begin registers an item over the whole
 // frame, so that nothing underneath reacts while the popup is open, dims what was drawn before it
-// (the editor background at half opacity over the whole frame), draws the popup's box and clips
-// to its inside. Returns true when a press landed outside the box, which is when the caller
-// closes the popup.
+// (ThemeColor::PopupVeil over the whole frame), draws the popup's box and clips to its inside.
+// The box is the panel background with an edge in ThemeColor::PopupBorder that is two borders
+// wide: one along the inside of `rectangle`, where a box has its border, and one around it. The
+// veil leaves the box the brightest part of the frame in a dark theme and the only part that is
+// not grayed in a light one, and the edge tells it from the page where their colors are close.
+// Returns true when a press landed outside `rectangle`, which is when the caller closes the popup.
 //
 // Nothing underneath reacts: it is neither hovered nor pressed nor scrolled, from the frame after
 // the one that first shows the popup, since events are matched against the previous frame. An item

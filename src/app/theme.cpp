@@ -1,5 +1,7 @@
 #include "app/theme.h"
 
+#include <math.h>
+
 #include "base/string.h"
 
 static const char DARK_THEME_TEXT[] = R"(# The built-in dark theme of cx.
@@ -15,7 +17,7 @@ editor_background = #1E1F22
 panel_background = #2B2D30
 border = #4E5157
 text = #DFE1E5
-text_dim = #9DA0A8
+text_dim = #A6A9B1
 text_disabled = #6F737A
 accent = #4A9EFF
 
@@ -24,6 +26,8 @@ control_background = #393B40
 control_background_hovered = #46484E
 control_background_pressed = #5C5F68
 control_background_active = #2E436E
+control_background_active_hovered = #385389
+control_background_active_pressed = #4160A0
 control_border = #6B6F77
 control_text = #DFE1E5
 input_background = #1E1F22
@@ -34,24 +38,27 @@ list_row_background_selected = #2E436E
 
 # The editor.
 caret = #F0F0F0
-selection_background = #214283
-selection_background_unfocused = #3A3D41
+selection_background = #1D3A75
+selection_background_unfocused = #383B3F
 current_line_background = #26282E
-line_number = #6F737A
+line_number = #84888F
 line_number_current = #C4C7CE
 escape_text = #F0A45D
 escape_background = #4A3423
-search_match_background = #5A4A1E
-search_match_current_background = #8A6A14
+search_match_background = #473C10
+search_match_current_background = #5A3000
+search_match_current_border = #FFC83D
 scrollbar_track = #26282B
 scrollbar_thumb = #5A5D63
 scrollbar_thumb_hovered = #7A7E85
+popup_veil = #00000073
+popup_border = #7F838A
 
 # Differences from the base.
-diff_added_background = #1F3A29
-diff_added_emphasis = #2F6B43
-diff_removed_background = #40252A
-diff_removed_emphasis = #7A3340
+diff_added_background = #1A2F21
+diff_added_emphasis = #19442A
+diff_removed_background = #3A2226
+diff_removed_emphasis = #662834
 diff_added_marker = #57A64A
 diff_modified_marker = #4A88C7
 diff_removed_marker = #D0554E
@@ -60,16 +67,16 @@ error_text = #F26D6D
 warning_text = #E0B341
 
 # Syntax tokens: a color, optionally followed by `bold` and `italic`.
-token_comment = #7A7E85 italic
-token_string = #6AAB73
-token_string_escape = #CF8E6D
-token_number = #2AACB8
-token_keyword = #CF8E6D bold
-token_type = #B189F5
-token_constant = #C77DBB
-token_function = #56A8F5
+token_comment = #A6A9AD italic
+token_string = #7DB685
+token_string_escape = #D59C7F
+token_number = #2DB9C5
+token_keyword = #D59C7F bold
+token_type = #BA97F6
+token_constant = #D195C8
+token_function = #61AEF6
 token_preprocessor = #B3AE60
-token_variable = #D19A66
+token_variable = #D39E6C
 token_operator = #DFE1E5
 )";
 
@@ -86,7 +93,7 @@ editor_background = #FFFFFF
 panel_background = #F2F3F5
 border = #B9BDC6
 text = #1F2328
-text_dim = #636A76
+text_dim = #5F6672
 text_disabled = #9AA0AB
 accent = #1A6FE0
 
@@ -95,6 +102,8 @@ control_background = #E6E8EC
 control_background_hovered = #D9DCE2
 control_background_pressed = #C9CDD5
 control_background_active = #C5DAFA
+control_background_active_hovered = #AFCBF7
+control_background_active_pressed = #94B8F2
 control_border = #8D939F
 control_text = #1F2328
 input_background = #FFFFFF
@@ -105,42 +114,45 @@ list_row_background_selected = #C5DAFA
 
 # The editor.
 caret = #000000
-selection_background = #B5D0FB
+selection_background = #B9D3FB
 selection_background_unfocused = #DDDFE4
 current_line_background = #F5F7FA
-line_number = #9AA0AB
+line_number = #6D7583
 line_number_current = #3B4048
-escape_text = #B35900
+escape_text = #8A4500
 escape_background = #FBE8D3
 search_match_background = #FFE9A6
-search_match_current_background = #FFC83D
+search_match_current_background = #FFCB47
+search_match_current_border = #8A4500
 scrollbar_track = #F2F3F5
-scrollbar_thumb = #B9BDC6
-scrollbar_thumb_hovered = #8D939F
+scrollbar_thumb = #A3A9B5
+scrollbar_thumb_hovered = #7F8693
+popup_veil = #0000003D
+popup_border = #343A47
 
 # Differences from the base.
 diff_added_background = #E0F5E3
 diff_added_emphasis = #A6E3B0
 diff_removed_background = #FBE4E4
-diff_removed_emphasis = #F5B0B0
+diff_removed_emphasis = #F8C2C2
 diff_added_marker = #2E9E44
 diff_modified_marker = #2F6FD0
 diff_removed_marker = #D0342C
 
 error_text = #C62828
-warning_text = #9A6700
+warning_text = #8F5F00
 
 # Syntax tokens: a color, optionally followed by `bold` and `italic`.
-token_comment = #7A808A italic
-token_string = #0A7D34
-token_string_escape = #A64B00
-token_number = #0B6FA8
+token_comment = #53585F italic
+token_string = #08652A
+token_string_escape = #8F4100
+token_number = #095C8B
 token_keyword = #0033B3 bold
-token_type = #7A3E9D
+token_type = #773D99
 token_constant = #871094
-token_function = #00627A
-token_preprocessor = #7A6A00
-token_variable = #A0522D
+token_function = #005F76
+token_preprocessor = #645700
+token_variable = #874526
 token_operator = #1F2328
 )";
 
@@ -167,6 +179,8 @@ String theme_color_key(ThemeColor color) {
     case ThemeColor::ControlBackgroundHovered: return string_literal("control_background_hovered");
     case ThemeColor::ControlBackgroundPressed: return string_literal("control_background_pressed");
     case ThemeColor::ControlBackgroundActive: return string_literal("control_background_active");
+    case ThemeColor::ControlBackgroundActiveHovered: return string_literal("control_background_active_hovered");
+    case ThemeColor::ControlBackgroundActivePressed: return string_literal("control_background_active_pressed");
     case ThemeColor::ControlBorder: return string_literal("control_border");
     case ThemeColor::ControlText: return string_literal("control_text");
     case ThemeColor::InputBackground: return string_literal("input_background");
@@ -182,9 +196,12 @@ String theme_color_key(ThemeColor color) {
     case ThemeColor::EscapeBackground: return string_literal("escape_background");
     case ThemeColor::SearchMatchBackground: return string_literal("search_match_background");
     case ThemeColor::SearchMatchCurrentBackground: return string_literal("search_match_current_background");
+    case ThemeColor::SearchMatchCurrentBorder: return string_literal("search_match_current_border");
     case ThemeColor::ScrollbarTrack: return string_literal("scrollbar_track");
     case ThemeColor::ScrollbarThumb: return string_literal("scrollbar_thumb");
     case ThemeColor::ScrollbarThumbHovered: return string_literal("scrollbar_thumb_hovered");
+    case ThemeColor::PopupVeil: return string_literal("popup_veil");
+    case ThemeColor::PopupBorder: return string_literal("popup_border");
     case ThemeColor::DiffAddedBackground: return string_literal("diff_added_background");
     case ThemeColor::DiffAddedEmphasis: return string_literal("diff_added_emphasis");
     case ThemeColor::DiffRemovedBackground: return string_literal("diff_removed_background");
@@ -225,6 +242,22 @@ bool color_parse(String text, Color *color) {
     if (text.size == 7) value = (value << 8) | 0xFF;
     *color = {(uint8_t)(value >> 24), (uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
     return true;
+}
+
+static double color_channel_linear(uint8_t value) {
+    double encoded = (double)value / 255.0;
+    return encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4);
+}
+
+static double color_relative_luminance(Color color) {
+    return 0.2126 * color_channel_linear(color.red) + 0.7152 * color_channel_linear(color.green) +
+           0.0722 * color_channel_linear(color.blue);
+}
+
+double color_contrast(Color a, Color b) {
+    double luminance_a = color_relative_luminance(a);
+    double luminance_b = color_relative_luminance(b);
+    return (maximum(luminance_a, luminance_b) + 0.05) / (minimum(luminance_a, luminance_b) + 0.05);
 }
 
 // The next run of bytes that are not spaces or tab characters, starting the search at *offset.

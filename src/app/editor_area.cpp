@@ -37,10 +37,17 @@ EditorAreaGeometry editor_area_geometry(const UiMetrics *metrics, Rectangle rect
     float cell_width = metrics->cell_width > 0.0f ? metrics->cell_width : 0.0f;
     float gutter_width = minimum((float)(geometry.line_number_cell_count + 2) * cell_width, width);
     float scrollbar_width = minimum(floorf(cell_width * 1.5f), width - gutter_width);
+    float horizontal_scrollbar_height = floorf(cell_width * 1.5f);
+    bool has_horizontal_scrollbar =
+        !settings->should_wrap_lines && height >= metrics->cell_height + horizontal_scrollbar_height;
+    if (!has_horizontal_scrollbar) horizontal_scrollbar_height = 0.0f;
     geometry.gutter = {rectangle.x, rectangle.y, gutter_width, height};
-    geometry.viewport = {rectangle.x + gutter_width, rectangle.y, width - gutter_width - scrollbar_width, height};
+    geometry.viewport = {rectangle.x + gutter_width, rectangle.y, width - gutter_width - scrollbar_width,
+                         height - horizontal_scrollbar_height};
     geometry.scrollbar = {geometry.viewport.x + geometry.viewport.width, rectangle.y, scrollbar_width, height};
-    geometry.viewport_row_count = whole_unit_count(height, metrics->cell_height, EDITOR_AREA_ROW_LIMIT);
+    geometry.horizontal_scrollbar = {geometry.viewport.x, geometry.viewport.y + geometry.viewport.height,
+                                     geometry.viewport.width, horizontal_scrollbar_height};
+    geometry.viewport_row_count = whole_unit_count(geometry.viewport.height, metrics->cell_height, EDITOR_AREA_ROW_LIMIT);
     geometry.viewport_cell_count = whole_unit_count(geometry.viewport.width, cell_width, EDITOR_AREA_CELL_LIMIT);
     return geometry;
 }
@@ -352,6 +359,13 @@ static void area_add_cells(const AreaFrame *frame, float y, uint32_t start_cell,
     float left = area_cell_x(frame, start_cell);
     draw_list_add_rectangle(frame->ui->draw_list, {left, y, area_cell_x(frame, end_cell) - left, frame->cell_height},
                             area_color(frame, color));
+}
+
+static void area_add_current_match_border(const AreaFrame *frame, float y, uint32_t start_cell, uint32_t end_cell) {
+    if (start_cell >= end_cell) return;
+    float left = area_cell_x(frame, start_cell);
+    draw_list_add_border(frame->ui->draw_list, {left, y, area_cell_x(frame, end_cell) - left, frame->cell_height},
+                         frame->border, area_color(frame, ThemeColor::SearchMatchCurrentBorder));
 }
 
 bool document_range_text(const Document *document, uint64_t start_offset, uint64_t end_offset, Arena *scratch,
@@ -671,6 +685,7 @@ static uint64_t area_draw_selections(const AreaFrame *frame, const VisibleRow *v
         if (row->is_line_end && end_offset > row->end_offset && cells->is_row_end_reached) end_cell += 1;
         bool is_match = frame->area->is_main_selection_match && index == view->main_selection_index;
         area_add_cells(frame, y, start_cell, end_cell, is_match ? ThemeColor::SearchMatchCurrentBackground : color);
+        if (is_match) area_add_current_match_border(frame, y, start_cell, end_cell);
     }
     return first_selection;
 }
@@ -839,7 +854,7 @@ static void area_draw_gutter(const AreaFrame *frame) {
     uint32_t line_number_cell_count = frame->geometry->line_number_cell_count;
     float marker_width = floorf(frame->cell_width / 2.0f);
     Color removed_color = area_color(frame, ThemeColor::DiffRemovedMarker);
-    draw_list_push_clip(list, gutter);
+    draw_list_push_clip(list, {gutter.x, gutter.y, gutter.width, frame->geometry->viewport.height});
     for (uint32_t row_index = 0; row_index < frame->row_count; row_index += 1) {
         const VisibleRow *visible = &frame->rows[row_index];
         const Row *row = &visible->row;
@@ -1112,6 +1127,68 @@ static float area_drag_cell_delta_limit(const AreaFrame *frame, float pointer_y)
     return maximum(first_cell_limit - first_cell, 0.0f);
 }
 
+// The cells of the widest of the rows of the frame, as far as EDITOR_AREA_WIDEST_ROW_WORK_LIMIT
+// lets them be measured. O(bytes of the rows) within that limit.
+static uint32_t area_widest_row_cell_count(const AreaFrame *frame) {
+    uint8_t buffer[SEGMENT_SIZE_LIMIT];
+    uint32_t widest_cell_count = 0;
+    uint64_t work = 0;
+    for (uint32_t row_index = 0; row_index < frame->row_count; row_index += 1) {
+        if (work >= EDITOR_AREA_WIDEST_ROW_WORK_LIMIT) break;
+        String text = layout_row_text(&frame->layout, &frame->rows[row_index].row, buffer);
+        uint32_t size = (uint32_t)text.size;
+        uint32_t offset = 0;
+        uint32_t cell = 0;
+        while (offset < size) {
+            if (is_printable_ascii_cluster(text.data + offset, size - offset)) {
+                cell += 1;
+                offset += 1;
+                work += 1;
+                continue;
+            }
+            Cluster cluster = cluster_next(text.data + offset, size - offset);
+            cell += layout_cluster_cell_count(&frame->layout, cluster, cell);
+            offset += cluster.size;
+            work += 8 * (uint64_t)cluster.size;
+        }
+        widest_cell_count = maximum(widest_cell_count, cell);
+    }
+    return widest_cell_count;
+}
+
+// The horizontal scrollbar ("Horizontal scrollbar" in app/editor_area.h): decides whether it is
+// shown, draws it and scrolls the view to where its thumb was dragged. True when the view scrolled.
+static bool area_update_horizontal_scrollbar(const AreaFrame *frame, uint64_t id) {
+    Rectangle track = frame->geometry->horizontal_scrollbar;
+    if (!(track.width > 0.0f && track.height > 0.0f) || frame->layout.wrap_cell_count != 0) return false;
+    Ui *ui = frame->ui;
+    View *view = frame->area->view;
+    uint64_t scrollbar_id = ui_id(string_literal("editor area horizontal scrollbar"), id);
+    double first_cell = (double)view->scroll.first_cell;
+    // Also true for a NaN.
+    if (!(first_cell > 0.0)) first_cell = 0.0;
+    first_cell = minimum(first_cell, (double)VIEW_FIRST_CELL_LIMIT);
+    double viewport_cell_count = (double)maximum<uint32_t>(frame->viewport_cell_count, 1);
+
+    // The extent a drag began with stays until its release has been applied, so that the thumb
+    // keeps to the pointer while rows of other widths come into view.
+    bool is_dragged = ui_scrollbar_is_dragged(ui, scrollbar_id);
+    double extent = ui->pressed_scroll_extent;
+    if (!is_dragged || !(extent > viewport_cell_count)) {
+        uint32_t widest_cell_count = area_widest_row_cell_count(frame);
+        if (!is_dragged && !(first_cell > 0.0) && widest_cell_count <= frame->viewport_cell_count) return false;
+        extent = maximum((double)widest_cell_count + 1.0, first_cell + viewport_cell_count);
+        if (ui->pressed_item_id == scrollbar_id) ui->pressed_scroll_extent = extent;
+    }
+    double scroll_limit = maximum(extent - viewport_cell_count, 1.0);
+    double scroll_fraction = minimum(first_cell / scroll_limit, 1.0);
+    if (!ui_scrollbar_horizontal(ui, scrollbar_id, track, viewport_cell_count / extent, &scroll_fraction)) return false;
+    ScrollPosition scroll_before = view->scroll;
+    view_scroll_by(view, &frame->layout, 0.0f, (float)(scroll_fraction * scroll_limit - first_cell),
+                   frame->viewport_row_count, frame->viewport_cell_count);
+    return !scroll_position_equals(&scroll_before, &view->scroll);
+}
+
 // Applies the pointer events addressed to the area, in order. They were aimed at the rows of the
 // previous frame, which are the rows collected before anything scrolls.
 static void area_handle_pointer_events(const AreaFrame *frame, uint64_t id, bool is_pressed) {
@@ -1238,6 +1315,7 @@ EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const
         area_collect_rows(&frame);
     }
     area_draw_scrollbar_marks(&frame, &scrollbar);
+    if (area_update_horizontal_scrollbar(&frame, id)) area_collect_rows(&frame);
     result.did_scroll = !scroll_position_equals(&scroll_before, &view->scroll);
     if (state.is_pressed || (state.is_hovered && rectangle_contains(viewport, ui->pointer_x, ui->pointer_y))) {
         ui->pointer_shape = PointerShape::TextBeam;

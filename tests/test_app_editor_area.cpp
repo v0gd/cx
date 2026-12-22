@@ -11,12 +11,34 @@ static void test_geometry() {
     EditorAreaGeometry geometry = editor_area_geometry(&metrics, rectangle, 3, &fixture.settings);
     CHECK(geometry.line_number_cell_count == 3);
     CHECK(geometry.gutter.x == 40.0f && geometry.gutter.y == 30.0f && geometry.gutter.width == 5.0f * cell_width);
-    CHECK(geometry.viewport.x == 40.0f + 5.0f * cell_width && geometry.viewport.height == rectangle.height);
-    CHECK(geometry.scrollbar.width == floorf(1.5f * cell_width));
+    // The horizontal scrollbar has its strip below the viewport, between the gutter and the scrollbar.
+    float strip_height = floorf(1.5f * cell_width);
+    CHECK(geometry.viewport.x == 40.0f + 5.0f * cell_width && geometry.viewport.height == rectangle.height - strip_height);
+    CHECK(geometry.scrollbar.width == floorf(1.5f * cell_width) && geometry.scrollbar.height == rectangle.height);
     CHECK(geometry.scrollbar.x + geometry.scrollbar.width == rectangle.x + rectangle.width);
     CHECK(geometry.viewport.x + geometry.viewport.width == geometry.scrollbar.x);
-    CHECK(geometry.viewport_row_count == 20);
+    CHECK(geometry.horizontal_scrollbar.x == geometry.viewport.x &&
+          geometry.horizontal_scrollbar.width == geometry.viewport.width);
+    CHECK(geometry.horizontal_scrollbar.y == geometry.viewport.y + geometry.viewport.height &&
+          geometry.horizontal_scrollbar.height == strip_height && geometry.gutter.height == rectangle.height);
+    CHECK(geometry.viewport_row_count == (uint32_t)((rectangle.height - strip_height) / cell_height));
+    CHECK(geometry.viewport_row_count == 19 || geometry.viewport_row_count == 20);
     CHECK(geometry.viewport_cell_count == 93);
+    // With soft wrap, and in a rectangle too low for a row above it, there is no strip.
+    fixture.settings.should_wrap_lines = true;
+    geometry = editor_area_geometry(&metrics, rectangle, 3, &fixture.settings);
+    CHECK(geometry.viewport.height == rectangle.height && geometry.horizontal_scrollbar.height == 0.0f &&
+          geometry.viewport_row_count == 20);
+    fixture.settings.should_wrap_lines = false;
+    geometry = editor_area_geometry(&metrics, {40.0f, 30.0f, 100.0f * cell_width, cell_height + strip_height - 1.0f}, 3,
+                                    &fixture.settings);
+    CHECK(geometry.viewport.height == cell_height + strip_height - 1.0f && geometry.horizontal_scrollbar.height == 0.0f &&
+          geometry.viewport_row_count == 1);
+    geometry = editor_area_geometry(&metrics, {40.0f, 30.0f, 100.0f * cell_width, cell_height + strip_height}, 3,
+                                    &fixture.settings);
+    CHECK(geometry.viewport.height == cell_height && geometry.horizontal_scrollbar.height == strip_height &&
+          geometry.viewport_row_count == 1);
+    geometry = editor_area_geometry(&metrics, rectangle, 3, &fixture.settings);
 
     CHECK(editor_area_geometry(&metrics, rectangle, 999, &fixture.settings).line_number_cell_count == 3);
     CHECK(editor_area_geometry(&metrics, rectangle, 1000, &fixture.settings).line_number_cell_count == 4);
@@ -44,6 +66,8 @@ static void test_geometry() {
         CHECK(geometry.gutter.width >= 0.0f && geometry.viewport.width >= 0.0f && geometry.scrollbar.width >= 0.0f);
         CHECK(geometry.gutter.width + geometry.viewport.width + geometry.scrollbar.width <=
               geometry.rectangle.width * 1.0001f);
+        CHECK(geometry.viewport.height >= 0.0f && geometry.horizontal_scrollbar.height >= 0.0f &&
+              geometry.viewport.height + geometry.horizontal_scrollbar.height <= geometry.rectangle.height * 1.0001f);
         CHECK(geometry.viewport_row_count <= EDITOR_AREA_ROW_LIMIT &&
               geometry.viewport_cell_count <= EDITOR_AREA_CELL_LIMIT);
     }
@@ -144,10 +168,11 @@ static void test_rows_and_line_numbers() {
         if (line < 200) string_builder_append_byte(&text, '\n');
     }
     fixture_create(&fixture, 1.0f, string_builder_string(&text), Language::PlainText);
-    fixture.rectangle = {50.0f, 40.0f, 600.0f, 300.0f};
+    // A viewport of fourteen and a half rows above the strip of the horizontal scrollbar.
+    UiMetrics metrics = ui_metrics(&fixture.atlas);
+    fixture.rectangle = {50.0f, 40.0f, 600.0f, floorf(14.5f * metrics.cell_height) + floorf(1.5f * metrics.cell_width)};
     EditorAreaResult result = fixture_frame(&fixture);
     CHECK(!result.was_pressed && !result.did_scroll && !result.needs_another_frame);
-    UiMetrics metrics = fixture.ui.metrics;
     Color text_color = fixture_color(&fixture, ThemeColor::Text);
     Color number_color = fixture_color(&fixture, ThemeColor::LineNumber);
     Color current_number_color = fixture_color(&fixture, ThemeColor::LineNumberCurrent);
@@ -171,7 +196,7 @@ static void test_rows_and_line_numbers() {
                             1, FontStyle::Regular, number_color));
     // The row that is cut by the bottom edge is drawn, the one below it is not.
     uint32_t whole_row_count = fixture.geometry.viewport_row_count;
-    CHECK((float)whole_row_count * metrics.cell_height < fixture.rectangle.height);
+    CHECK(whole_row_count == 14 && (float)whole_row_count * metrics.cell_height < fixture.geometry.viewport.height);
     CHECK(fixture_has_glyph(&fixture, fixture_cell_x(&fixture, 0), fixture_row_y(&fixture, whole_row_count),
                             string_literal("l"), 1, FontStyle::Regular, text_color));
     CHECK(!fixture_has_glyph(&fixture, fixture_cell_x(&fixture, 0), fixture_row_y(&fixture, whole_row_count + 1),

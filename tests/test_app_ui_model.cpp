@@ -642,15 +642,24 @@ static void model_scrollbar_event(ScrollbarModel *model, const PlatformEvent *ev
 
 static bool scrollbar_shows(const Fixture *fixture, const ScrollbarModel *model, bool has_thumb) {
     const DrawList *list = &fixture->list;
-    if (list->instances.count != (has_thumb ? 2u : 1u)) return false;
+    // The track, its edge along the left side, and the thumb beside the edge.
+    if (list->instances.count != (has_thumb ? 3u : 2u)) return false;
     DrawInstance track = list->instances.items[0];
     if (track.x != model->track.x || track.y != model->track.y || track.width != model->track.width ||
         track.height != model->track.height) {
         return false;
     }
+    float edge_width = fixture->ui.metrics.border;
+    DrawInstance edge = list->instances.items[1];
+    Color edge_color = fixture->theme.colors[(uint32_t)ThemeColor::Border];
+    if (edge.x != model->track.x || edge.y != model->track.y || edge.width != edge_width ||
+        edge.height != model->track.height || edge.color.red != edge_color.red || edge.color.green != edge_color.green ||
+        edge.color.blue != edge_color.blue) {
+        return false;
+    }
     if (!has_thumb) return true;
-    DrawInstance thumb = list->instances.items[1];
-    return thumb.x == model->track.x && thumb.width == model->track.width &&
+    DrawInstance thumb = list->instances.items[2];
+    return thumb.x == model->track.x + edge_width && thumb.width == model->track.width - edge_width &&
            (double)thumb.y == (double)model->track.y + model_thumb_top(model) && (double)thumb.height == model->thumb_height;
 }
 
@@ -742,7 +751,7 @@ static void test_scrollbar_keeps_fraction() {
         fixture_begin_frame(&fixture);
         ui_scrollbar(&fixture.ui, id, track, 1.0e-9, &fraction);
         ui_end_frame(&fixture.ui);
-        DrawInstance thumb = fixture.list.instances.items[1];
+        DrawInstance thumb = fixture.list.instances.items[2];
         // Every row of the thumb, the first and the last one too.
         float press_y = thumb.y + (float)random_below(&state, (uint32_t)thumb.height * 4) / 4.0f;
         if (round % 3 == 0) press_y = thumb.y;
@@ -870,7 +879,7 @@ static void test_scrollbar_fraction_stays_a_number() {
             fixture_begin_frame(&fixture);
             ui_scrollbar(&fixture.ui, id, track, 0.5, &fraction);
             ui_end_frame(&fixture.ui);
-            float thumb_y = fixture.list.instances.items[1].y;
+            float thumb_y = fixture.list.instances.items[2].y;
             double start_fraction = fraction;
             double direction = start_fraction < 0.5 ? 1.0 : -1.0;
             PlatformEvent events[3] = {
@@ -901,7 +910,7 @@ static void test_scrollbar_press_in_frame_without_it() {
         fixture_begin_frame(&fixture);
         ui_scrollbar(&fixture.ui, id, track, 0.5, &fraction);
         ui_end_frame(&fixture.ui);
-        float thumb_y = fixture.list.instances.items[1].y;
+        float thumb_y = fixture.list.instances.items[2].y;
 
         // A drag that is seen: grabbed on the thumb and moved by 10 pixels. In variant 0 it is
         // released in a frame of its own, in variant 1 in the frame of the next press.
@@ -936,7 +945,7 @@ static void test_scrollbar_press_in_frame_without_it() {
             CHECK(fraction == 0.9);
         }
 
-        thumb_y = fixture.list.instances.items[1].y;
+        thumb_y = fixture.list.instances.items[2].y;
         PlatformEvent events[3] = {pointer_event(PlatformEventKind::PointerPress, 305.0f, thumb_y + 50.0f),
                                    pointer_event(PlatformEventKind::PointerMove, 305.0f, thumb_y + 40.0f),
                                    pointer_event(PlatformEventKind::PointerRelease, 305.0f, thumb_y + 40.0f)};

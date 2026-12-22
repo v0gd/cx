@@ -140,6 +140,7 @@ static void test_truncated_rules() {
     stop_watch(project_index);
     CHECK(project_files_index(&app, project_index)->is_ignore_truncated);
     CHECK(message_starts_with("the ignore rules of ") &&
+          string_find_byte(status_line_message(&app), '/', 0) == INVALID_OFFSET &&
           string_ends_with(status_line_message(&app),
                            string_literal(" are too many or too long: some ignored files are shown as not ignored")));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
@@ -176,9 +177,8 @@ static void test_unreadable_repository() {
     uint32_t project_index = app.active_project_index;
     stop_watch(project_index);
     CHECK(project_files_index(&app, project_index)->is_repository_unreadable);
-    CHECK(
-        message_starts_with("the ignore rules of ") &&
-        string_ends_with(status_line_message(&app), string_literal(" are not applied: its git repository cannot be read")));
+    // The project is named as the messages of its git state name it, not by its whole path.
+    CHECK(message_is("the ignore rules of format are not applied: its git repository cannot be read"));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
     status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));

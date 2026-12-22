@@ -1315,7 +1315,8 @@ static void test_button() {
     ButtonLook hovered = {ThemeColor::ControlBackgroundHovered, ThemeColor::ControlBorder, ThemeColor::ControlText};
     ButtonLook pressed = {ThemeColor::ControlBackgroundPressed, ThemeColor::ControlBorder, ThemeColor::ControlText};
     ButtonLook active = {ThemeColor::ControlBackgroundActive, ThemeColor::Accent, ThemeColor::ControlText};
-    ButtonLook active_hovered = {ThemeColor::ControlBackgroundHovered, ThemeColor::Accent, ThemeColor::ControlText};
+    ButtonLook active_hovered = {ThemeColor::ControlBackgroundActiveHovered, ThemeColor::Accent, ThemeColor::ControlText};
+    ButtonLook active_pressed = {ThemeColor::ControlBackgroundActivePressed, ThemeColor::Accent, ThemeColor::ControlText};
     ButtonLook disabled = {ThemeColor::ControlBackground, ThemeColor::Border, ThemeColor::TextDisabled};
 
     // At rest: the box, the label centered in it with the padding of the metrics, one batch.
@@ -1360,7 +1361,8 @@ static void test_button() {
     CHECK(!below.was_activated && below.is_hovered);
     button_look_check(&fixture, &arena, rectangle, 7, normal);
 
-    // Active: its own background at rest and the accent border in every state.
+    // Active: backgrounds of its own and the accent border in every state, none of them a
+    // background that a button beside it which is not active can have.
     UiButtonOptions active_options = {};
     active_options.is_active = true;
     CHECK(!button_frame(&fixture, rectangle, label, active_options, nullptr, 0, nullptr));
@@ -1369,8 +1371,33 @@ static void test_button() {
     CHECK(!button_frame(&fixture, rectangle, label, active_options, events, 1, nullptr));
     button_look_check(&fixture, &arena, rectangle, 7, active_hovered);
     events[0] = event_press(inside_x, inside_y, PointerButton::Left, 1, 0);
+    CHECK(!button_frame(&fixture, rectangle, label, active_options, events, 1, nullptr));
+    button_look_check(&fixture, &arena, rectangle, 7, active_pressed);
+    events[0] = event_move(20.0f, 20.0f);
+    CHECK(!button_frame(&fixture, rectangle, label, active_options, events, 1, nullptr));
+    button_look_check(&fixture, &arena, rectangle, 7, active);
+    events[0] = event_release(20.0f, 20.0f, PointerButton::Left);
+    CHECK(!button_frame(&fixture, rectangle, label, active_options, events, 1, nullptr));
+    events[0] = event_press(inside_x, inside_y, PointerButton::Left, 1, 0);
     events[1] = event_release(inside_x, inside_y, PointerButton::Left);
     CHECK(button_frame(&fixture, rectangle, label, active_options, events, 2, nullptr));
+    for (uint32_t theme_index = 0; theme_index < THEME_BUILT_IN_COUNT; theme_index += 1) {
+        Theme theme = {};
+        CHECK(theme_set_built_in(&theme, theme_built_in_name(theme_index)));
+        const ThemeColor plain_colors[3] = {ThemeColor::ControlBackground, ThemeColor::ControlBackgroundHovered,
+                                            ThemeColor::ControlBackgroundPressed};
+        const ThemeColor active_colors[3] = {ThemeColor::ControlBackgroundActive, ThemeColor::ControlBackgroundActiveHovered,
+                                             ThemeColor::ControlBackgroundActivePressed};
+        for (uint32_t active_index = 0; active_index < 3; active_index += 1) {
+            Color active_color = theme.colors[(uint32_t)active_colors[active_index]];
+            for (uint32_t plain_index = 0; plain_index < 3; plain_index += 1) {
+                CHECK(!colors_are_equal(active_color, theme.colors[(uint32_t)plain_colors[plain_index]]));
+            }
+            for (uint32_t other_index = 0; other_index < active_index; other_index += 1) {
+                CHECK(!colors_are_equal(active_color, theme.colors[(uint32_t)active_colors[other_index]]));
+            }
+        }
+    }
 
     // Disabled: dim, the same whatever the pointer does, never activated, and what lies under it
     // does not get the press either.
@@ -1708,41 +1735,83 @@ static void test_list_layout_of_huge_lists() {
 }
 
 struct ThumbLook {
-    float y;
-    float height;
+    float y;       // where the thumb starts along the track
+    float height;  // its length along the track
     bool is_hovered;
-    bool is_valid; // the track is all track color and thumb color, the thumb in one piece, nothing outside
+    // The track is its edge and beside it all track color and thumb color, the thumb in one piece, nothing outside.
+    bool is_valid;
 };
 
-// The thumb as it shows in the draw list of the fixture: the rows of the track that have a thumb color.
+// The scrollbar tests run for both scrollbars: they are written for the vertical one, with a
+// track at x 1000, and for the horizontal one every place is mirrored at the diagonal and moved
+// up into the frame.
+static bool is_scrollbar_horizontal;
+constexpr float SCROLLBAR_CROSS_SHIFT = 400.0f;
+
+static Rectangle scrollbar_track(Rectangle track) {
+    if (!is_scrollbar_horizontal) return track;
+    return {track.y, track.x - SCROLLBAR_CROSS_SHIFT, track.height, track.width};
+}
+
+static PlatformEvent scrollbar_press(float x, float y, PointerButton button, uint8_t press_count, uint8_t modifiers) {
+    if (!is_scrollbar_horizontal) return event_press(x, y, button, press_count, modifiers);
+    return event_press(y, x - SCROLLBAR_CROSS_SHIFT, button, press_count, modifiers);
+}
+
+static PlatformEvent scrollbar_release(float x, float y, PointerButton button) {
+    return is_scrollbar_horizontal ? event_release(y, x - SCROLLBAR_CROSS_SHIFT, button) : event_release(x, y, button);
+}
+
+static PlatformEvent scrollbar_move(float x, float y) {
+    return is_scrollbar_horizontal ? event_move(y, x - SCROLLBAR_CROSS_SHIFT) : event_move(x, y);
+}
+
+// The pixel `along` the track and `cross` pixels from the side with the edge.
+static bool track_shows(const Frame *picture, Rectangle track, float cross, float along, Color color) {
+    if (is_scrollbar_horizontal) return picture_shows(picture, track.x + along, track.y + cross, color);
+    return picture_shows(picture, track.x + cross, track.y + along, color);
+}
+
+// The thumb as it shows in the draw list of the fixture: the pixels of the track, beside its edge,
+// that have a thumb color.
 static ThumbLook thumb_look(const Fixture *fixture, Arena *arena, Rectangle track) {
     uint64_t arena_mark = arena->used_size;
     Frame picture = picture_create(fixture, arena);
     Color track_color = theme_color(fixture, ThemeColor::ScrollbarTrack);
     Color thumb_color = theme_color(fixture, ThemeColor::ScrollbarThumb);
     Color hovered_color = theme_color(fixture, ThemeColor::ScrollbarThumbHovered);
+    Color edge_color = theme_color(fixture, ThemeColor::Border);
+    float edge = ui_metrics(&fixture->atlas).border;
+    float length = is_scrollbar_horizontal ? track.width : track.height;
+    float cross_size = is_scrollbar_horizontal ? track.height : track.width;
+    float start = is_scrollbar_horizontal ? track.x : track.y;
     ThumbLook look = {};
     look.is_valid = true;
     float thumb_end = 0.0f;
-    for (float y = track.y; y < track.y + track.height; y += 1.0f) {
-        for (float x = track.x; x < track.x + track.width; x += track.width - 1.0f) {
-            bool is_thumb = picture_shows(&picture, x, y, thumb_color) || picture_shows(&picture, x, y, hovered_color);
-            look.is_valid = look.is_valid && (is_thumb || picture_shows(&picture, x, y, track_color));
+    for (float along = 0.0f; along < length; along += 1.0f) {
+        for (float cross = 0.0f; cross < edge; cross += 1.0f) {
+            look.is_valid = look.is_valid && track_shows(&picture, track, cross, along, edge_color);
+        }
+        for (float cross = edge; cross < cross_size; cross += cross_size - 1.0f - edge) {
+            bool is_hovered = track_shows(&picture, track, cross, along, hovered_color);
+            bool is_thumb = is_hovered || track_shows(&picture, track, cross, along, thumb_color);
+            look.is_valid = look.is_valid && (is_thumb || track_shows(&picture, track, cross, along, track_color));
             if (!is_thumb) continue;
+            float place = start + along;
             if (look.height == 0.0f) {
-                look.y = y;
-                look.is_hovered = picture_shows(&picture, x, y, hovered_color);
+                look.y = place;
+                look.is_hovered = is_hovered;
             }
-            look.is_valid = look.is_valid && (y == look.y || y == thumb_end || y == thumb_end - 1.0f) &&
-                            look.is_hovered == picture_shows(&picture, x, y, hovered_color);
-            thumb_end = y + 1.0f;
+            look.is_valid = look.is_valid && (place == look.y || place == thumb_end || place == thumb_end - 1.0f) &&
+                            look.is_hovered == is_hovered;
+            thumb_end = place + 1.0f;
             look.height = thumb_end - look.y;
         }
     }
-    look.is_valid = look.is_valid && picture_shows(&picture, track.x - 1.0f, track.y + 1.0f, CANVAS_COLOR) &&
-                    picture_shows(&picture, track.x + track.width, track.y + 1.0f, CANVAS_COLOR) &&
-                    picture_shows(&picture, track.x, track.y - 1.0f, CANVAS_COLOR) &&
-                    picture_shows(&picture, track.x, track.y + track.height, CANVAS_COLOR);
+    look.is_valid = look.is_valid && track_shows(&picture, track, -1.0f, 1.0f, CANVAS_COLOR) &&
+                    track_shows(&picture, track, cross_size, 1.0f, CANVAS_COLOR) &&
+                    track_shows(&picture, track, 0.0f, -1.0f, CANVAS_COLOR) &&
+                    track_shows(&picture, track, 0.0f, length, CANVAS_COLOR);
     arena_rewind(arena, arena_mark);
     return look;
 }
@@ -1751,18 +1820,21 @@ static bool scrollbar_frame(Fixture *fixture, Rectangle track, double visible_fr
                             const PlatformEvent *events, uint32_t event_count) {
     frame_begin(fixture);
     for (uint32_t index = 0; index < event_count; index += 1) CHECK(ui_handle_event(&fixture->ui, &events[index]));
-    bool is_changed =
-        ui_scrollbar(&fixture->ui, ui_id(string_literal("scrollbar"), 0), track, visible_fraction, scroll_fraction);
+    uint64_t id = ui_id(string_literal("scrollbar"), 0);
+    bool is_changed = is_scrollbar_horizontal
+                          ? ui_scrollbar_horizontal(&fixture->ui, id, track, visible_fraction, scroll_fraction)
+                          : ui_scrollbar(&fixture->ui, id, track, visible_fraction, scroll_fraction);
     ui_end_frame(&fixture->ui);
     return is_changed;
 }
 
-static void test_scrollbar_thumb() {
+static void test_scrollbar_thumb(bool is_horizontal) {
+    is_scrollbar_horizontal = is_horizontal;
     Fixture fixture = {};
     fixture_create(&fixture, 2.0f);
     Arena arena = arena_create(64 << 20);
     float row_height = ui_metrics(&fixture.atlas).row_height;
-    Rectangle track = {1000.0f, 100.0f, 30.0f, 600.0f};
+    Rectangle track = scrollbar_track({1000.0f, 100.0f, 30.0f, 600.0f});
 
     // The thumb is the visible part of the track, never smaller than a row, at the scrolled place.
     const double VISIBLE_FRACTIONS[] = {0.5, 0.25, 0.9, 0.999, 0.1, 0.01, 0.0, 1.0e-12, -3.0};
@@ -1774,10 +1846,10 @@ static void test_scrollbar_thumb() {
             CHECK(scroll_fraction == SCROLL_FRACTIONS[scroll_index]);
             ThumbLook look = thumb_look(&fixture, &arena, track);
             float expected_height = maximum(floorf((float)(600.0 * VISIBLE_FRACTIONS[visible_index]) + 0.5f), row_height);
-            float expected_y = track.y + floorf((600.0f - expected_height) * (float)SCROLL_FRACTIONS[scroll_index] + 0.5f);
+            float expected_y = 100.0f + floorf((600.0f - expected_height) * (float)SCROLL_FRACTIONS[scroll_index] + 0.5f);
             CHECK(look.is_valid && !look.is_hovered);
             CHECK(look.height == expected_height && look.y == expected_y);
-            CHECK(look.y >= track.y && look.y + look.height <= track.y + track.height);
+            CHECK(look.y >= 100.0f && look.y + look.height <= 700.0f);
             CHECK(fixture.ui.items.count == 1);
         }
     }
@@ -1786,13 +1858,14 @@ static void test_scrollbar_thumb() {
     const double FULL_FRACTIONS[] = {1.0, 1.5, 1.0e300, (double)INFINITY, (double)NAN};
     for (uint32_t index = 0; index < 5; index += 1) {
         double scroll_fraction = 0.25;
-        PlatformEvent events[3] = {event_press(1010.0f, 500.0f, PointerButton::Left, 1, 0), event_move(1010.0f, 300.0f),
-                                   event_release(1010.0f, 300.0f, PointerButton::Left)};
+        PlatformEvent events[3] = {scrollbar_press(1010.0f, 500.0f, PointerButton::Left, 1, 0),
+                                   scrollbar_move(1010.0f, 300.0f), scrollbar_release(1010.0f, 300.0f, PointerButton::Left)};
         CHECK(!scrollbar_frame(&fixture, track, FULL_FRACTIONS[index], &scroll_fraction, events, index == 0 ? 0 : 3));
         CHECK(scroll_fraction == 0.25);
         ThumbLook look = thumb_look(&fixture, &arena, track);
         CHECK(look.is_valid && look.height == 0.0f);
-        CHECK(fixture.list.instances.count == 1 && fixture.ui.items.count == 1);
+        // The track and its edge.
+        CHECK(fixture.list.instances.count == 2 && fixture.ui.items.count == 1);
     }
 
     // A scroll fraction outside [0, 1] or not a number is shown at the nearest end and left alone.
@@ -1800,7 +1873,7 @@ static void test_scrollbar_thumb() {
     const float EXPECTED_Y[] = {100.0f, 400.0f, 100.0f, 400.0f, 100.0f};
     for (uint32_t index = 0; index < 5; index += 1) {
         double scroll_fraction = BAD_FRACTIONS[index];
-        PlatformEvent away = event_move(20.0f, 20.0f);
+        PlatformEvent away = scrollbar_move(20.0f, 20.0f);
         CHECK(!scrollbar_frame(&fixture, track, 0.5, &scroll_fraction, &away, 1));
         CHECK(scroll_fraction == BAD_FRACTIONS[index] || (index == 2 && scroll_fraction != scroll_fraction));
         ThumbLook look = thumb_look(&fixture, &arena, track);
@@ -1808,15 +1881,17 @@ static void test_scrollbar_thumb() {
     }
 
     // A track lower than a row is all thumb; one without pixels is nothing.
-    Rectangle low_track = {1000.0f, 100.0f, 30.0f, floorf(row_height / 2.0f)};
+    float low_height = floorf(row_height / 2.0f);
+    Rectangle low_track = scrollbar_track({1000.0f, 100.0f, 30.0f, low_height});
     double scroll_fraction = 0.5;
     CHECK(!scrollbar_frame(&fixture, low_track, 0.1, &scroll_fraction, nullptr, 0));
     ThumbLook low_look = thumb_look(&fixture, &arena, low_track);
-    CHECK(low_look.is_valid && low_look.y == low_track.y && low_look.height == low_track.height);
-    PlatformEvent low_events[2] = {event_press(1010.0f, 105.0f, PointerButton::Left, 1, 0), event_move(1010.0f, 110.0f)};
+    CHECK(low_look.is_valid && low_look.y == 100.0f && low_look.height == low_height);
+    PlatformEvent low_events[2] = {scrollbar_press(1010.0f, 105.0f, PointerButton::Left, 1, 0),
+                                   scrollbar_move(1010.0f, 110.0f)};
     CHECK(!scrollbar_frame(&fixture, low_track, 0.1, &scroll_fraction, low_events, 2));
     CHECK(scroll_fraction == 0.5);
-    PlatformEvent low_release = event_release(1010.0f, 110.0f, PointerButton::Left);
+    PlatformEvent low_release = scrollbar_release(1010.0f, 110.0f, PointerButton::Left);
     CHECK(!scrollbar_frame(&fixture, low_track, 0.1, &scroll_fraction, &low_release, 1));
     const Rectangle EMPTY_TRACKS[] = {{1000.0f, 100.0f, 30.0f, 0.0f},
                                       {1000.0f, 100.0f, 30.0f, -5.0f},
@@ -1824,18 +1899,19 @@ static void test_scrollbar_thumb() {
                                       {1000.0f, NAN, 30.0f, 600.0f},
                                       {1000.0f, 100.0f, 30.0f, NAN}};
     for (uint32_t index = 0; index < 5; index += 1) {
-        CHECK(!scrollbar_frame(&fixture, EMPTY_TRACKS[index], 0.1, &scroll_fraction, nullptr, 0));
+        CHECK(!scrollbar_frame(&fixture, scrollbar_track(EMPTY_TRACKS[index]), 0.1, &scroll_fraction, nullptr, 0));
         CHECK(fixture.list.instances.count == 0 && scroll_fraction == 0.5);
     }
     arena_destroy(&arena);
     fixture_destroy(&fixture);
 }
 
-static void test_scrollbar_dragging() {
+static void test_scrollbar_dragging(bool is_horizontal) {
+    is_scrollbar_horizontal = is_horizontal;
     Fixture fixture = {};
     fixture_create(&fixture, 2.0f);
     Arena arena = arena_create(64 << 20);
-    Rectangle track = {1000.0f, 100.0f, 30.0f, 600.0f};
+    Rectangle track = scrollbar_track({1000.0f, 100.0f, 30.0f, 600.0f});
     double visible_fraction = 0.25; // a thumb of 150 pixels with 450 pixels to travel
     double scroll_fraction = 0.123456789;
     PlatformEvent events[8];
@@ -1846,21 +1922,21 @@ static void test_scrollbar_dragging() {
           !look.is_hovered);
 
     // The pointer over the track beside the thumb, then over the thumb.
-    events[0] = event_move(1010.0f, 650.0f);
+    events[0] = scrollbar_move(1010.0f, 650.0f);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(!thumb_look(&fixture, &arena, track).is_hovered);
-    events[0] = event_move(1010.0f, look.y + 40.0f);
+    events[0] = scrollbar_move(1010.0f, look.y + 40.0f);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(thumb_look(&fixture, &arena, track).is_hovered);
 
     // A press on the thumb changes nothing, to the last digit.
-    events[0] = event_press(1010.0f, look.y + 40.0f, PointerButton::Left, 1, 0);
+    events[0] = scrollbar_press(1010.0f, look.y + 40.0f, PointerButton::Left, 1, 0);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(scroll_fraction == 0.123456789);
     CHECK(thumb_look(&fixture, &arena, track).is_hovered);
 
     // Dragged: the thumb moves by what the pointer moved, also with the pointer beside the track.
-    events[0] = event_move(500.0f, look.y + 40.0f + 90.0f);
+    events[0] = scrollbar_move(500.0f, look.y + 40.0f + 90.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(fabs(scroll_fraction - (0.123456789 + 90.0 / 450.0)) < 1.0e-6);
     ThumbLook dragged = thumb_look(&fixture, &arena, track);
@@ -1868,63 +1944,63 @@ static void test_scrollbar_dragging() {
     // No event: no change.
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, nullptr, 0));
     // Past the ends it stops at them.
-    events[0] = event_move(500.0f, -5000.0f);
+    events[0] = scrollbar_move(500.0f, -5000.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1) && scroll_fraction == 0.0);
-    events[0] = event_move(500.0f, 5000.0f);
+    events[0] = scrollbar_move(500.0f, 5000.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1) && scroll_fraction == 1.0);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
-    events[0] = event_move(500.0f, INFINITY);
+    events[0] = scrollbar_move(500.0f, INFINITY);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1) && scroll_fraction == 1.0);
     // Back to where it was grabbed: the grip is kept through all of it.
-    events[0] = event_move(1010.0f, look.y + 40.0f);
+    events[0] = scrollbar_move(1010.0f, look.y + 40.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(fabs(scroll_fraction - 0.123456789) < 1.0e-6);
     // The release ends the drag; later moves change nothing.
-    events[0] = event_release(1010.0f, look.y + 40.0f + 45.0f, PointerButton::Left);
+    events[0] = scrollbar_release(1010.0f, look.y + 40.0f + 45.0f, PointerButton::Left);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(fabs(scroll_fraction - (0.123456789 + 0.1)) < 1.0e-6);
-    events[0] = event_move(1010.0f, 600.0f);
+    events[0] = scrollbar_move(1010.0f, 600.0f);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
 
     // A press on the track puts the middle of the thumb there, and the drag goes on from that.
     scroll_fraction = 0.0;
-    events[0] = event_press(1010.0f, 475.0f, PointerButton::Left, 1, 0);
+    events[0] = scrollbar_press(1010.0f, 475.0f, PointerButton::Left, 1, 0);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(scroll_fraction == (475.0 - 75.0 - 100.0) / 450.0);
     ThumbLook jumped = thumb_look(&fixture, &arena, track);
     CHECK(jumped.is_valid && jumped.y == 400.0f && jumped.is_hovered);
-    events[0] = event_move(1010.0f, 385.0f);
+    events[0] = scrollbar_move(1010.0f, 385.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     CHECK(fabs(scroll_fraction - (385.0 - 75.0 - 100.0) / 450.0) < 1.0e-12);
-    events[0] = event_release(1010.0f, 385.0f, PointerButton::Left);
+    events[0] = scrollbar_release(1010.0f, 385.0f, PointerButton::Left);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
     // Near the end of the track the thumb stops at the end.
-    events[0] = event_press(1010.0f, 690.0f, PointerButton::Left, 1, 0);
-    events[1] = event_release(1010.0f, 690.0f, PointerButton::Left);
+    events[0] = scrollbar_press(1010.0f, 690.0f, PointerButton::Left, 1, 0);
+    events[1] = scrollbar_release(1010.0f, 690.0f, PointerButton::Left);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 2) && scroll_fraction == 1.0);
 
     // A whole drag within one frame, and the moves after its release do not count.
     scroll_fraction = 0.0;
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, nullptr, 0));
-    events[0] = event_press(1010.0f, 110.0f, PointerButton::Left, 1, 0);
-    events[1] = event_move(1010.0f, 150.0f);
-    events[2] = event_move(1010.0f, 200.0f);
-    events[3] = event_release(1010.0f, 200.0f, PointerButton::Left);
-    events[4] = event_move(1010.0f, 400.0f);
+    events[0] = scrollbar_press(1010.0f, 110.0f, PointerButton::Left, 1, 0);
+    events[1] = scrollbar_move(1010.0f, 150.0f);
+    events[2] = scrollbar_move(1010.0f, 200.0f);
+    events[3] = scrollbar_release(1010.0f, 200.0f, PointerButton::Left);
+    events[4] = scrollbar_move(1010.0f, 400.0f);
     CHECK(scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 5));
     CHECK(scroll_fraction == 90.0 / 450.0);
     // A drag that ends where it began reports no change.
-    events[0] = event_press(1010.0f, 200.0f, PointerButton::Left, 1, 0);
-    events[1] = event_move(1010.0f, 300.0f);
-    events[2] = event_move(1010.0f, 200.0f);
+    events[0] = scrollbar_press(1010.0f, 200.0f, PointerButton::Left, 1, 0);
+    events[1] = scrollbar_move(1010.0f, 300.0f);
+    events[2] = scrollbar_move(1010.0f, 200.0f);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 3));
-    events[0] = event_release(1010.0f, 200.0f, PointerButton::Left);
+    events[0] = scrollbar_release(1010.0f, 200.0f, PointerButton::Left);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 1));
 
     // The other buttons do nothing, and moves without a button neither.
-    events[0] = event_press(1010.0f, 600.0f, PointerButton::Right, 1, 0);
-    events[1] = event_move(1010.0f, 650.0f);
-    events[2] = event_release(1010.0f, 650.0f, PointerButton::Right);
+    events[0] = scrollbar_press(1010.0f, 600.0f, PointerButton::Right, 1, 0);
+    events[1] = scrollbar_move(1010.0f, 650.0f);
+    events[2] = scrollbar_release(1010.0f, 650.0f, PointerButton::Right);
     CHECK(!scrollbar_frame(&fixture, track, visible_fraction, &scroll_fraction, events, 3));
     CHECK(scroll_fraction == 90.0 / 450.0);
     arena_destroy(&arena);
@@ -3295,23 +3371,34 @@ static void test_popup() {
     frame = popup_frame(&fixture, true, events, 2);
     CHECK(frame.was_below_activated && !frame.was_pressed_outside);
 
-    // The box: panel background and border, and what is in it is clipped to its inside.
+    // The box: panel background and an edge of two borders, one inside the rectangle and one
+    // around it, and what is in it is clipped to its inside.
     Frame picture = picture_create(&fixture, &arena);
-    CHECK(picture_shows(&picture, POPUP_BOX.x, POPUP_BOX.y, theme_color(&fixture, ThemeColor::Border)));
-    CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - 1.0f, POPUP_BOX.y + POPUP_BOX.height - 1.0f,
-                        theme_color(&fixture, ThemeColor::Border)));
+    Color edge = theme_color(&fixture, ThemeColor::PopupBorder);
+    for (uint32_t side = 0; side < 2; side += 1) {
+        float inside = side == 0 ? 0.0f : -metrics.border;
+        CHECK(picture_shows(&picture, POPUP_BOX.x + inside, POPUP_BOX.y + inside, edge));
+        CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - 1.0f - inside,
+                            POPUP_BOX.y + POPUP_BOX.height - 1.0f - inside, edge));
+        CHECK(picture_shows(&picture, POPUP_BOX.x + inside, 400.0f, edge));
+        CHECK(picture_shows(&picture, 400.0f, POPUP_BOX.y + POPUP_BOX.height - 1.0f - inside, edge));
+    }
     CHECK(picture_shows(&picture, POPUP_BOX.x + metrics.border, POPUP_BOX.y + metrics.border,
                         theme_color(&fixture, ThemeColor::PanelBackground)));
     CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - metrics.border - 1.0f, 400.0f,
                         theme_color(&fixture, ThemeColor::ListRowBackgroundSelected)));
-    CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - 1.0f, 400.0f, theme_color(&fixture, ThemeColor::Border)));
-    // Beside the box, what was drawn before the popup is dimmed: half of it is the editor background.
-    Color dimmed = theme_color(&fixture, ThemeColor::EditorBackground);
-    dimmed.red = (uint8_t)((dimmed.red * 128 + CANVAS_COLOR.red * 127) / 255);
-    dimmed.green = (uint8_t)((dimmed.green * 128 + CANVAS_COLOR.green * 127) / 255);
-    dimmed.blue = (uint8_t)((dimmed.blue * 128 + CANVAS_COLOR.blue * 127) / 255);
-    CHECK(picture_shows_nearly(&picture, POPUP_BOX.x + POPUP_BOX.width, 400.0f, dimmed));
-    CHECK(picture_shows_nearly(&picture, 400.0f, POPUP_BOX.y + POPUP_BOX.height, dimmed));
+    CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - 1.0f, 400.0f, edge));
+    // Beside the box and its edge, what was drawn before the popup is dimmed: the veil of the
+    // theme lies over it with the strength its alpha says.
+    Color veil = theme_color(&fixture, ThemeColor::PopupVeil);
+    CHECK(veil.alpha >= 48 && veil.alpha <= 160);
+    Color dimmed = veil;
+    dimmed.red = (uint8_t)((veil.red * veil.alpha + CANVAS_COLOR.red * (255 - veil.alpha)) / 255);
+    dimmed.green = (uint8_t)((veil.green * veil.alpha + CANVAS_COLOR.green * (255 - veil.alpha)) / 255);
+    dimmed.blue = (uint8_t)((veil.blue * veil.alpha + CANVAS_COLOR.blue * (255 - veil.alpha)) / 255);
+    dimmed.alpha = 255;
+    CHECK(picture_shows_nearly(&picture, POPUP_BOX.x + POPUP_BOX.width + metrics.border, 400.0f, dimmed));
+    CHECK(picture_shows_nearly(&picture, 400.0f, POPUP_BOX.y + POPUP_BOX.height + metrics.border, dimmed));
     // The first item of the popup covers the whole frame; those inside are cut to the box.
     CHECK(fixture.ui.items.count == 7);
     if (fixture.ui.items.count == 7) {
@@ -4104,8 +4191,10 @@ int32_t main() {
     test_list_row();
     test_list_layout_against_model();
     test_list_layout_of_huge_lists();
-    test_scrollbar_thumb();
-    test_scrollbar_dragging();
+    test_scrollbar_thumb(false);
+    test_scrollbar_thumb(true);
+    test_scrollbar_dragging(false);
+    test_scrollbar_dragging(true);
     test_text_field_against_model();
     test_text_field_editing();
     test_text_field_composition();

@@ -93,6 +93,11 @@ closes it. In the side panel, the arrows move the selected row and expand or col
 Return opens a file, and Escape gives the focus back to the editor. A question is answered with
 Return (the default button), Escape (the last button) or the first letter of a label.
 
+Without soft line wrap, a horizontal scrollbar appears below the text while a line in view is
+wider than the viewport or the view is scrolled sideways; its thumb can be dragged. Tabs or
+projects that do not fit into their strip scroll: with the `<` and `>` buttons at its ends, with
+scroll events over it, and by themselves when another one becomes the active one.
+
 The key bindings are fixed.
 
 ## Settings

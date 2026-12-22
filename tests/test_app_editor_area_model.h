@@ -568,7 +568,9 @@ static inline void model_check_frame(Model *model, const EditorAreaResult *resul
     Rectangle frame_clip = {0.0f, 0.0f, fixture->frame_width, fixture->frame_height};
     Rectangle area_clip = rectangle_intersect(geometry->rectangle, frame_clip);
     Rectangle viewport_clip = rectangle_intersect(geometry->viewport, area_clip);
-    Rectangle gutter_clip = rectangle_intersect(geometry->gutter, area_clip);
+    // The gutter shows its rows as far down as the viewport shows them.
+    Rectangle gutter_rows = {geometry->gutter.x, geometry->gutter.y, geometry->gutter.width, geometry->viewport.height};
+    Rectangle gutter_clip = rectangle_intersect(gutter_rows, area_clip);
     ASSERT(viewport_clip.width > 0.0f && viewport_clip.height > 0.0f && gutter_clip.width > 0.0f);
 
     // The background of the area is the first thing drawn.

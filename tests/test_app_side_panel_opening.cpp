@@ -159,6 +159,26 @@ static void test_opening_files() {
     CHECK(active_file_is("gigabyte.bin") && used_tab_count() == 5 && press_milliseconds < 100.0);
     printf("the frame of a press on a file of a gigabyte: %.3f ms of the main loop thread\n", press_milliseconds);
     send_pointer(PlatformEventKind::PointerRelease, press.x, press.y);
+
+    // A file that is gone and has a tab: its own row and the row of a link to it both show the
+    // tab, for a file inside the project and for one outside of it.
+    CHECK(unlink(test_c_string(join(project_directory, "a.txt"))) == 0);
+    CHECK(unlink(test_c_string(join(path_directory(project_directory), "outside/target.txt"))) == 0);
+    uint32_t tab_count = used_tab_count();
+    press_row(row_of("gone.txt"));
+    CHECK(active_file_is("gone.txt") && used_tab_count() == tab_count && app.focus == Focus::EditorArea);
+    press_row(row_of("a.txt"));
+    CHECK(app_active_tab(&app) == first_tab && app.focus == Focus::EditorArea);
+    press_row(row_of("gone.txt"));
+    press_row(row_of("link-file"));
+    CHECK(app_active_tab(&app) == first_tab && app.status_line.message_kind == MessageKind::Information &&
+          app.focus == Focus::EditorArea);
+    press_row(row_of("link-out"));
+    CHECK(app_active_tab(&app) == outside_tab && app.status_line.message_kind == MessageKind::Information &&
+          used_tab_count() == tab_count);
+    // A link whose target never had a tab says that it cannot be opened, as before.
+    press_row(row_of("link-nowhere"));
+    CHECK(message_starts_with("cannot open link-nowhere: ") && app_active_tab(&app) == outside_tab);
     app_end();
 }
 

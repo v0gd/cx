@@ -31,11 +31,19 @@ static String numbered_text(Arena *arena, uint32_t line_count, const uint32_t *l
     return string_builder_string(&text);
 }
 
+// What the horizontal scrollbar takes from the bottom of an area whose lines are not wrapped.
+static float strip_height(const UiMetrics *metrics) {
+    return floorf(1.5f * metrics->cell_width);
+}
+
 static bool fixture_find_thumb(const Fixture *fixture, Rectangle *thumb) {
     Rectangle track = fixture->geometry.scrollbar;
     for (uint64_t index = 0; index < fixture->list.instances.count; index += 1) {
         const DrawInstance *instance = &fixture->list.instances.items[index];
-        if (instance->kind != DrawKind::Rectangle || instance->x != track.x || instance->width != track.width) continue;
+        // The thumb fills the track beside its edge.
+        float edge = fixture->ui.metrics.border;
+        if (instance->kind != DrawKind::Rectangle || instance->x != track.x + edge) continue;
+        if (instance->width != track.width - edge) continue;
         if (!color_equals(instance->color, fixture_color(fixture, ThemeColor::ScrollbarThumb)) &&
             !color_equals(instance->color, fixture_color(fixture, ThemeColor::ScrollbarThumbHovered))) {
             continue;
@@ -83,7 +91,7 @@ static void check_marks_against_thumb(uint32_t line_count, const uint32_t *hunk_
     fixture_create(&fixture, 1.0f, numbered_text(&arena, line_count, nullptr, 0), Language::PlainText);
     fixture_set_base(&fixture, numbered_text(&arena, line_count, hunk_lines, hunk_count));
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height + strip_height(&metrics)};
     fixture_frame(&fixture);
     CHECK(fixture.diff.hunks.count == hunk_count && fixture.geometry.viewport_row_count == 40);
     Rectangle track = fixture.geometry.scrollbar;
@@ -130,7 +138,7 @@ static void test_marks_and_thumb_share_a_mapping() {
     fixture_create(&fixture, 1.0f, numbered_text(&arena, 7, nullptr, 0), Language::PlainText);
     fixture_set_base(&fixture, numbered_text(&arena, 7, left_out_lines, 2));
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height + strip_height(&metrics)};
     fixture_frame(&fixture);
     Rectangle track = fixture.geometry.scrollbar;
     Rectangle marks[4];
@@ -247,7 +255,7 @@ static void test_dragged_thumb() {
     // would jump by.
     fixture_create(&fixture, 1.0f, numbered_text(&arena, 60, nullptr, 0), Language::PlainText);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height + strip_height(&metrics)};
     Layout layout = fixture_layout(&fixture);
     view_scroll_by(&fixture.view, &layout, 13.37f, 0.0f, 40, 40);
     DragCounts counts = check_drag_over_track(&fixture, 1.0f);
@@ -287,7 +295,7 @@ static void test_dragged_thumb() {
     // Four million lines.
     memset(bytes, '\n', 4 << 20);
     fixture_create_unlexed(&fixture, 1.0f, {bytes, 4 << 20}, Language::PlainText);
-    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 500.0f, 40.0f * metrics.cell_height + strip_height(&metrics)};
     counts = check_drag_over_track(&fixture, 3.0f);
     CHECK(counts.moved_thumb_count > 200);
     fixture_destroy(&fixture);

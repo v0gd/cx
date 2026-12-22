@@ -334,6 +334,13 @@ void project_files_execute_job(Job *job) {
         project_file_index_create(parameters->index, &parameters->request, &job->arena, &job->control);
 }
 
+// The project as the messages of its git state name it: by the name of its directory.
+static void files_append_project_name(const App *app, uint32_t project_index, StringBuilder *message) {
+    String path = project_path(app, project_index);
+    String name = path_file_name(path);
+    status_line_append_path(message, name.size > 0 ? name : path);
+}
+
 static void files_report_index(App *app, uint32_t project_index) {
     ProjectFiles *files = &app->projects[project_index].files;
     const ProjectFileIndex *index = project_files_index(app, project_index);
@@ -354,7 +361,7 @@ static void files_report_index(App *app, uint32_t project_index) {
     if (index->is_ignore_truncated && !files->is_ignore_truncation_reported && !is_unreadable && !index->is_truncated) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
         string_builder_append(&message, string_literal("the ignore rules of "));
-        status_line_append_path(&message, project_path(app, project_index));
+        files_append_project_name(app, project_index, &message);
         string_builder_append(&message,
                               string_literal(" are too many or too long: some ignored files are shown as not ignored"));
         status_line_end_message(app, &message);
@@ -363,7 +370,7 @@ static void files_report_index(App *app, uint32_t project_index) {
         !index->is_truncated) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
         string_builder_append(&message, string_literal("the ignore rules of "));
-        status_line_append_path(&message, project_path(app, project_index));
+        files_append_project_name(app, project_index, &message);
         string_builder_append(&message, string_literal(" are not applied: its git repository cannot be read"));
         status_line_end_message(app, &message);
     }

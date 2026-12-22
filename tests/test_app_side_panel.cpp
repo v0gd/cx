@@ -820,7 +820,8 @@ static void test_hover_and_long_names() {
     model_expand(string_literal("src"));
     model_expand(string_literal("src/app"));
     CHECK(panel_equals_model());
-    CHECK(status_shows("src/app"));
+    // A directory is named with a slash at its end, in this tree as in the Changes tree.
+    CHECK(status_shows("src/app/"));
     ListView view = list_view(model.row_count);
     const UiMetrics *metrics = &app.ui.metrics;
     uint32_t long_row = row_of("src/app/a_file_with_a_very_long_name_that_does_not_fit_into_the_panel.cpp");
@@ -850,7 +851,7 @@ static void test_hover_and_long_names() {
     CHECK(status_shows(""));
     send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
     app_run_until_idle(&app);
-    CHECK(status_shows("empty"));
+    CHECK(status_shows("empty/"));
     send_pointer(PlatformEventKind::PointerMove, app.layout.editor_area.x + 50.0f, app.layout.editor_area.y + 50.0f);
     app_run_until_idle(&app);
     CHECK(status_shows(""));
@@ -866,7 +867,7 @@ static void test_hover_and_long_names() {
     status_line_set_message(&app, MessageKind::Information, {});
     send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
     app_run_until_idle(&app);
-    CHECK(status_shows("empty"));
+    CHECK(status_shows("empty/"));
     status_line_set_message(&app, MessageKind::Information, string_literal("saved"));
     send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
     app_run_until_idle(&app);
@@ -874,21 +875,21 @@ static void test_hover_and_long_names() {
     // Also not one of another part that says the same as the panel did.
     send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
     app_run_until_idle(&app);
-    CHECK(status_shows("empty"));
-    status_line_set_message(&app, MessageKind::Information, string_literal("empty"));
+    CHECK(status_shows("empty/"));
+    status_line_set_message(&app, MessageKind::Information, string_literal("empty/"));
     send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
     app_run_until_idle(&app);
-    CHECK(status_shows("empty"));
+    CHECK(status_shows("empty/"));
     status_line_set_message(&app, MessageKind::Information, {});
 
     // The row under a pointer that rests gets another file: the status line follows.
     send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, 0) + 3.0f);
     app_run_until_idle(&app);
-    CHECK(status_shows("empty"));
+    CHECK(status_shows("empty/"));
     make_directory("an earlier directory");
     project_files_rebuild(&app, app.active_project_index);
     app_run_until_idle(&app);
-    CHECK(row_of("an earlier directory") == 0 && status_shows("an earlier directory"));
+    CHECK(row_of("an earlier directory") == 0 && status_shows("an earlier directory/"));
     app_end();
 }
 

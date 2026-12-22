@@ -101,14 +101,14 @@ static void test_settings_read_again() {
     created_frame = atlas_created_frame();
     send_settings_change();
     CHECK(atlas_created_frame() == created_frame);
-    // A family that does not exist is reported at every read, and its atlas is kept too.
+    // A family that does not exist is reported once for the file that names it, and its atlas is kept too.
     write_settings(string_literal("font_family = No Such Family 4711\n"));
     send_settings_change();
     CHECK(app.atlas.is_fallback_font && message_starts_with("settings: the font family 'No Such Family 4711'"));
     created_frame = atlas_created_frame();
     status_line_set_message(&app, MessageKind::Information, string_literal(""));
     send_settings_change();
-    CHECK(atlas_created_frame() == created_frame && message_starts_with("settings: the font family 'No Such Family 4711'"));
+    CHECK(atlas_created_frame() == created_frame && message_is(""));
     // The chosen font size goes with the settings as before.
     write_settings(string_literal(""));
     send_settings_change();
@@ -141,15 +141,18 @@ static void test_unusable_files() {
         const char *message_start;
     };
     Case cases[] = {
-        {random, "settings line "},
+        {random, "settings: lines 1, 2, 3, 4, 5, 6, 7, 8 cannot be used; line 1: expected key = value, found '"},
         {{zeros, sizeof(zeros)}, "settings line 1: "},
         {string_literal("\xEF\xBB\xBF"), ""},
         {string_literal("\xFF\xFEt\0a\0b\0"), "settings line 1: "},
         {string_literal("tab_width = 3\r\nindent_width = 2\r\n"), ""},
-        {string_literal("= 3\n==\n   \n\t\ntab_width\ntab_width =\ntab_width = = 3\n"), "settings line 1: "},
+        {string_literal("= 3\n==\n   \n\t\ntab_width\ntab_width =\ntab_width = = 3\n"),
+         "settings: lines 1, 2, 5, 6, 7 cannot be used; line 1: expected key = value, found '= 3'"},
         {string_literal("tab_width = 99999999999999999999999999\nfont_size = -1e400\nrow_height = nan\n"),
-         "settings line 1: "},
-        {repeated("unknown_key = 1\n", 200000), "settings line 1: unknown key 'unknown_key' (and "},
+         "settings: lines 1, 2, 3 cannot be used; line 1: expected a whole number, found '"},
+        {repeated("unknown_key = 1\n", 200000),
+         "settings: lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 and 12484 more cannot be used; line 1: "
+         "unknown key 'unknown_key'"},
         {repeated("x", 100000), "settings line 1: "},
         {repeated("tab_width = 2\n", SETTINGS_FILE_SIZE_LIMIT + 14),
          "the default settings are used, cannot read settings: it is too large"},
@@ -191,7 +194,8 @@ static void test_unusable_files() {
     CHECK(mkdir(test_c_string(themes[2]), 0755) == 0);
     CHECK(file_write_all(themes[3], string_literal("inherits = loop\ntext = #010203\n")) == FileResult::Ok);
     const char *names[] = {"broken", "large", "directory", "loop"};
-    const char *starts[] = {"theme broken line ", "the dark theme is used, cannot read theme large: it is too large",
+    const char *starts[] = {"theme broken: lines 1, 2, 3, 4, 5, 6, 7, 8 cannot be used; line 1: ",
+                            "the dark theme is used, cannot read theme large: it is too large",
                             "the dark theme is used, cannot read theme directory: it is a directory", "theme loop line 1: "};
     for (uint32_t index = 0; index < 4; index += 1) {
         StringBuilder text = string_builder_create(64, &files.arena);

@@ -7,8 +7,6 @@
 
 // Cells of the strip that are kept free at its right end to move the window by.
 constexpr float TITLE_STRIP_DRAG_CELL_COUNT = 6.0f;
-// Cells of a project's name that stay when the buttons have to share too little room.
-constexpr float TITLE_STRIP_LABEL_CELL_MINIMUM = 3.0f;
 
 static String project_label(const App *app, uint32_t project_index) {
     String name = path_file_name(project_path(app, project_index));
@@ -39,22 +37,21 @@ void title_strip_draw(App *app, Rectangle rectangle) {
     // When the names do not fit, every button gets the same share and cuts its name.
     float width_limit = 1.0e9f;
     if (natural_width > available_width && app->project_count > 0) {
-        float minimum_width = strip_button_width(app, {}) + TITLE_STRIP_LABEL_CELL_MINIMUM * metrics->cell_width;
-        width_limit = maximum(floorf(available_width / (float)app->project_count) + metrics->border, minimum_width);
+        float minimum_width = strip_button_width(app, {}) + (float)STRIP_BUTTON_LABEL_CELL_MINIMUM * metrics->cell_width;
+        // Neighbours share a border, and the last button has one of its own.
+        width_limit = maximum(floorf((available_width - metrics->border) / (float)app->project_count) + metrics->border,
+                              minimum_width);
     }
 
     // Neighbours share a border, so a button advances by its width less one border.
     float total_width = app->project_count > 0 ? metrics->border : 0.0f;
-    float active_start_x = 0.0f;
-    float active_end_x = 0.0f;
+    float button_widths[APP_PROJECT_LIMIT];
+    uint32_t active_position = INVALID_INDEX;
     for (uint32_t position = 0; position < app->project_count; position += 1) {
         uint32_t project_index = app->project_order[position];
-        float width = minimum(strip_button_width(app, project_label(app, project_index)), width_limit);
-        if (project_index == app->active_project_index) {
-            active_start_x = total_width - metrics->border;
-            active_end_x = active_start_x + width;
-        }
-        total_width += width - metrics->border;
+        button_widths[position] = minimum(strip_button_width(app, project_label(app, project_index)), width_limit);
+        if (project_index == app->active_project_index) active_position = position;
+        total_width += button_widths[position] - metrics->border;
     }
     // Buttons that do not fit at their smallest width either scroll, like tabs.
     Rectangle buttons = {first_button_x, rectangle.y, minimum(total_width, available_width), rectangle.height};
@@ -63,30 +60,26 @@ void title_strip_draw(App *app, Rectangle rectangle) {
     float delta_x = 0.0f;
     float delta_y = 0.0f;
     if (ui_item_scroll(ui, buttons_id, &delta_x, &delta_y)) app->title_strip_scroll_x -= delta_x + delta_y;
-    if (app->should_show_active_project && app->active_project_index != INVALID_INDEX) {
-        if (active_end_x > app->title_strip_scroll_x + buttons.width)
-            app->title_strip_scroll_x = active_end_x - buttons.width;
-        if (active_start_x < app->title_strip_scroll_x) app->title_strip_scroll_x = active_start_x;
-    }
+    StripRow row =
+        strip_row_begin(app, buttons_id, {buttons.x, button_y, buttons.width, button_height}, button_widths,
+                        app->project_count, active_position, app->should_show_active_project, &app->title_strip_scroll_x);
     app->should_show_active_project = false;
-    float scroll_limit = maximum(total_width - buttons.width, 0.0f);
-    if (!(app->title_strip_scroll_x >= 0.0f)) app->title_strip_scroll_x = 0.0f;
-    app->title_strip_scroll_x = floorf(minimum(app->title_strip_scroll_x, scroll_limit));
 
     uint32_t pressed_project_index = INVALID_INDEX;
     uint32_t pressed_event_index = 0;
     uint32_t closed_project_index = INVALID_INDEX;
     draw_list_push_clip(ui->draw_list, buttons);
-    float x = first_button_x - app->title_strip_scroll_x;
+    float start_x = 0.0f;
     for (uint32_t position = 0; position < app->project_count; position += 1) {
         uint32_t project_index = app->project_order[position];
         String label = project_label(app, project_index);
-        float width = minimum(strip_button_width(app, label), width_limit);
-        Rectangle button = {x, button_y, width, button_height};
-        x += width - metrics->border;
-        if (button.x + button.width <= buttons.x || button.x >= buttons.x + buttons.width) continue;
+        float width = button_widths[position];
         StripButtonOptions options = {};
         options.is_active = project_index == app->active_project_index;
+        Rectangle button = {};
+        bool is_drawn = strip_row_button_rectangle(app, &row, start_x, width, options.is_active, &button);
+        start_x += width - metrics->border;
+        if (!is_drawn) continue;
         StripButtonResult result =
             strip_button_draw(app, ui_id(string_literal("project"), project_index), button, label, options);
         if (result.was_pressed && result.press_event_index >= pressed_event_index) {
@@ -96,7 +89,7 @@ void title_strip_draw(App *app, Rectangle rectangle) {
         if (result.was_close_requested) closed_project_index = project_index;
     }
     draw_list_pop_clip(ui->draw_list);
-    x = buttons.x + buttons.width;
+    float x = buttons.x + buttons.width;
     if (app->project_count > 0) x += metrics->padding_x;
     if (ui_button(ui, ui_id(string_literal("add project"), 0), {x, button_y, plus_width, button_height}, string_literal("+"),
                   {})) {

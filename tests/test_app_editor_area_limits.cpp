@@ -224,7 +224,7 @@ static void test_ten_thousand_carets() {
     fixture_create(&fixture, 1.0f, string_builder_string(&text), Language::Cpp);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
     fixture.frame_width = 200.0f * metrics.cell_width;
-    fixture.frame_height = 60.0f * metrics.cell_height;
+    fixture.frame_height = 60.0f * metrics.cell_height + floorf(1.5f * metrics.cell_width);
     fixture.rectangle = {0.0f, 0.0f, fixture.frame_width, fixture.frame_height};
     view_select_range(&fixture.view, &fixture.document, 0, 0);
     for (uint32_t index = 1; index < VIEW_SELECTION_LIMIT; index += 1) {
@@ -427,7 +427,7 @@ static void test_ordinary_frames() {
     fixture_create(&fixture, 2.0f, text, Language::Cpp);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
     fixture.frame_width = 130.0f * metrics.cell_width;
-    fixture.frame_height = 60.0f * metrics.cell_height;
+    fixture.frame_height = 60.0f * metrics.cell_height + floorf(1.5f * metrics.cell_width);
     fixture.rectangle = {0.0f, 0.0f, fixture.frame_width, fixture.frame_height};
     fixture_scroll_to_fraction(&fixture, 0.4);
     fixture_frame(&fixture);
@@ -654,6 +654,8 @@ static void test_largest_window() {
             const DrawInstance *instance = &fixture.list.instances.items[instance_index - 1];
             if (instance->kind == DrawKind::Rectangle || instance->x < fixture.geometry.viewport.x) continue;
             uint32_t row = (uint32_t)((instance->y - fixture.geometry.viewport.y) / cell_height);
+            // Of the row that the bottom of the viewport cuts, only the glyphs that reach into it are instances.
+            if (row >= fixture.geometry.viewport_row_count) continue;
             if (drawn_row_count == 0) drawn_row_count = row + 1;
             if (row == 0) first_row_glyph_count += 1;
             if (row + 1 == drawn_row_count) last_row_glyph_count += 1;

@@ -276,11 +276,16 @@ static PlatformEvent scroll_event(const Fixture *fixture, float delta_x, float d
     return event;
 }
 
+// What the horizontal scrollbar takes from the bottom of an area whose lines are not wrapped.
+static float strip_height(const Fixture *fixture) {
+    return floorf(1.5f * ui_metrics(&fixture->atlas).cell_width);
+}
+
 static void test_scroll_events() {
     Arena arena = arena_create(4 << 20);
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, numbered_text(&arena, 300), Language::PlainText);
-    fixture.rectangle = {40.0f, 30.0f, 400.0f, 20.0f * ui_metrics(&fixture.atlas).cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 400.0f, 20.0f * ui_metrics(&fixture.atlas).cell_height + strip_height(&fixture)};
     fixture_frame(&fixture);
     Layout layout = fixture_layout(&fixture);
     UiMetrics metrics = fixture.ui.metrics;
@@ -341,11 +346,11 @@ static void test_drag_scrolls() {
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, numbered_text(&arena, 300), Language::PlainText);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    fixture.rectangle = {40.0f, 200.0f, 400.0f, 20.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 200.0f, 400.0f, 20.0f * metrics.cell_height + strip_height(&fixture)};
     fixture_frame(&fixture);
     Layout layout = fixture_layout(&fixture);
     // The last pixel row of the viewport: a pointer one pixel below it is one pixel away.
-    float bottom = fixture.rectangle.y + fixture.rectangle.height - 1.0f;
+    float bottom = fixture.geometry.viewport.y + fixture.geometry.viewport.height - 1.0f;
 
     PlatformEvent press =
         pointer_event(PlatformEventKind::PointerPress, pixel_x(&fixture, 2.0f), pixel_y(&fixture, 1.0f), 0, 1);
@@ -421,7 +426,7 @@ static void test_scrollbar() {
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, numbered_text(&arena, 400), Language::PlainText);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    fixture.rectangle = {40.0f, 30.0f, 400.0f, 40.0f * metrics.cell_height};
+    fixture.rectangle = {40.0f, 30.0f, 400.0f, 40.0f * metrics.cell_height + strip_height(&fixture)};
     fixture_frame(&fixture);
     Layout layout = fixture_layout(&fixture);
     Rectangle track = fixture.geometry.scrollbar;

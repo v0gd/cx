@@ -196,8 +196,13 @@ static void test_built_in_themes() {
         CHECK(memcmp(parsed.colors, built_in.colors, sizeof(parsed.colors)) == 0);
         CHECK(memcmp(parsed.token_colors, built_in.token_colors, sizeof(parsed.token_colors)) == 0);
         CHECK(memcmp(parsed.token_styles, built_in.token_styles, sizeof(parsed.token_styles)) == 0);
-        // No color is left at its zero value, and text can be told from its background.
+        // No color is left at its zero value, and text can be told from its background. Only the
+        // veil of a popup lets through what is under it.
         for (uint32_t color_index = 0; color_index < (uint32_t)ThemeColor::Count; color_index += 1) {
+            if (color_index == (uint32_t)ThemeColor::PopupVeil) {
+                CHECK(built_in.colors[color_index].alpha > 0 && built_in.colors[color_index].alpha < 0xFF);
+                continue;
+            }
             CHECK(built_in.colors[color_index].alpha == 0xFF);
         }
         for (uint32_t kind = 0; kind < (uint32_t)TokenKind::Count; kind += 1) {

@@ -775,8 +775,7 @@ static bool picker_field_rectangle(Rectangle *rectangle) {
 
 // The rectangles over the whole window in the color that dims what a popup covers.
 static uint32_t veil_instance_count() {
-    Color veil = app.theme.colors[(uint32_t)ThemeColor::EditorBackground];
-    veil.alpha = 128;
+    Color veil = app.theme.colors[(uint32_t)ThemeColor::PopupVeil];
     uint32_t count = 0;
     for (uint64_t index = 0; index < app.draw_list.instances.count; index += 1) {
         const DrawInstance *instance = &app.draw_list.instances.items[index];

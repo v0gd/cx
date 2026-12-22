@@ -341,11 +341,13 @@ static void test_deep_chain() {
     memcpy(cut_text + cut_size, "\xE2\x80\xA6", 3);
     CHECK(row_has_text(PROJECT_FILE_DEPTH_LIMIT, PROJECT_FILE_DEPTH_LIMIT, {cut_text, cut_size + 3}, FontStyle::Italic,
                        ThemeColor::TextDim));
-    // The status line has the whole path of the deepest directory.
+    // The status line has the whole path of the deepest directory, which ends in a slash as that of every directory.
     float x = view.rows.x + view.rows.width / 2.0f;
     send_pointer(PlatformEventKind::PointerMove, x, row_y(&view, PROJECT_FILE_DEPTH_LIMIT - 1) + view.row_height / 2.0f);
     run_idle();
-    CHECK(string_equals(status_line_message(&app), {path, 2 * PROJECT_FILE_DEPTH_LIMIT - 1}));
+    String hover_message = status_line_message(&app);
+    CHECK(hover_message.size == 2 * PROJECT_FILE_DEPTH_LIMIT && hover_message.data[hover_message.size - 1] == '/' &&
+          string_equals(string_slice(hover_message, 0, hover_message.size - 1), {path, 2 * PROJECT_FILE_DEPTH_LIMIT - 1}));
     save_frame("side_panel_deep_chain");
     // Up the chain again by Left, which goes from each directory to the one it lies in.
     press_key(Key::Up, 0);

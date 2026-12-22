@@ -121,14 +121,15 @@ static void test_selections_by_hand() {
 
 // A caret where a wrapped row ends and the next begins is shown at one of the two places, as
 // Selection.is_caret_at_row_end says.
-// The main selection that is the selected match of a search has the color of the current match,
-// whoever has the keyboard focus; the other selections keep theirs.
+// The main selection that is the selected match of a search has the color of the current match
+// and its outline, whoever has the keyboard focus; the other selections keep theirs.
 static void test_selected_match() {
     Fixture fixture = {};
     Arena arena = arena_create(1 << 20);
     fixture_create(&fixture, 1.0f, string_literal("one two one\none\n"), Language::PlainText);
     Color current_color = fixture_color(&fixture, ThemeColor::SearchMatchCurrentBackground);
     Color match_color = fixture_color(&fixture, ThemeColor::SearchMatchBackground);
+    Color border_color = fixture_color(&fixture, ThemeColor::SearchMatchCurrentBorder);
     fixture.area.search_pattern = string_literal("one");
     view_select_range(&fixture.view, &fixture.document, 4, 7);
     CHECK(view_add_selection(&fixture.view, &fixture.document, 8, 11) == ViewResult::Ok);
@@ -143,9 +144,24 @@ static void test_selected_match() {
         CHECK(string_equals(fixture_row_mask(&fixture, 0, selection_color, &arena), mask_expect("....###", &arena)));
         CHECK(string_equals(fixture_row_mask(&fixture, 0, match_color, &arena), mask_expect("###.....###", &arena)));
         CHECK(fixture_count_color(&fixture, current_color) == 1 && fixture_count_color(&fixture, selection_color) == 1);
+        // Its outline: four strips of one border along the inside of its three cells.
+        float border = fixture.ui.metrics.border;
+        float cell_width = fixture.ui.metrics.cell_width;
+        float cell_height = fixture.ui.metrics.cell_height;
+        float left = fixture_cell_x(&fixture, 8);
+        float top = fixture_row_y(&fixture, 0);
+        CHECK(fixture_count_color(&fixture, border_color) == 4);
+        CHECK(fixture_count_rectangles(&fixture, {left, top, 3.0f * cell_width, border}, border_color) == 1);
+        CHECK(fixture_count_rectangles(&fixture, {left, top + cell_height - border, 3.0f * cell_width, border},
+                                       border_color) == 1);
+        CHECK(fixture_count_rectangles(&fixture, {left, top + border, border, cell_height - 2.0f * border}, border_color) == 1);
+        CHECK(fixture_count_rectangles(&fixture,
+                                       {left + 3.0f * cell_width - border, top + border, border, cell_height - 2.0f * border},
+                                       border_color) == 1);
         fixture.area.is_main_selection_match = false;
         fixture_frame(&fixture);
         CHECK(fixture_count_color(&fixture, current_color) == 0 && fixture_count_color(&fixture, selection_color) == 2);
+        CHECK(fixture_count_color(&fixture, border_color) == 0);
     }
     fixture_destroy(&fixture);
     arena_destroy(&arena);
@@ -265,9 +281,9 @@ static void test_selections_against_model() {
     Fixture fixture = {};
     fixture_create(&fixture, 1.0f, string_builder_string(&text), Language::PlainText);
     UiMetrics metrics = ui_metrics(&fixture.atlas);
-    // 60 cells of viewport, all of them in a mask.
+    // 60 cells of viewport, all of them in a mask, and 30 rows above the strip of the horizontal scrollbar.
     fixture.rectangle = {30.0f, 20.0f, 65.0f * metrics.cell_width + floorf(1.5f * metrics.cell_width),
-                         30.0f * metrics.cell_height};
+                         30.0f * metrics.cell_height + floorf(1.5f * metrics.cell_width)};
     Color selection_color = fixture_color(&fixture, ThemeColor::SelectionBackground);
     Color caret_color = fixture_color(&fixture, ThemeColor::Caret);
     ModelRow *rows = arena_allocate_array<ModelRow>(&arena, 64);

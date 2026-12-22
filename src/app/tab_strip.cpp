@@ -37,46 +37,34 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
     float delta_y = 0.0f;
     if (ui_item_scroll(ui, strip_id, &delta_x, &delta_y)) project->tab_strip_scroll_x -= delta_x + delta_y;
 
-    // Neighbours share a border, so a button advances by its width less one border.
-    float total_width = metrics->border;
-    float active_start_x = 0.0f;
-    float active_end_x = 0.0f;
+    float button_widths[PROJECT_TAB_LIMIT];
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         const Tab *tab = &app->tabs[project->tab_indices[position]];
         uint8_t label_bytes[TAB_LABEL_SIZE_LIMIT];
-        float width = strip_button_width(app, tab_strip_label(app, tab->document_index, label_bytes));
-        if (position == project->active_tab_position) {
-            active_start_x = total_width - metrics->border;
-            active_end_x = active_start_x + width;
-        }
-        total_width += width - metrics->border;
+        button_widths[position] = strip_button_width(app, tab_strip_label(app, tab->document_index, label_bytes));
     }
-    if (project->should_show_active_tab && project->tab_count > 0) {
-        if (active_end_x > project->tab_strip_scroll_x + rectangle.width) {
-            project->tab_strip_scroll_x = active_end_x - rectangle.width;
-        }
-        if (active_start_x < project->tab_strip_scroll_x) project->tab_strip_scroll_x = active_start_x;
-    }
+    Rectangle row_rectangle = {rectangle.x, rectangle.y, rectangle.width, rectangle.height - metrics->border};
+    StripRow row = strip_row_begin(app, strip_id, row_rectangle, button_widths, project->tab_count,
+                                   project->tab_count > 0 ? project->active_tab_position : INVALID_INDEX,
+                                   project->should_show_active_tab, &project->tab_strip_scroll_x);
     project->should_show_active_tab = false;
-    float scroll_limit = maximum(total_width - rectangle.width, 0.0f);
-    if (!(project->tab_strip_scroll_x >= 0.0f)) project->tab_strip_scroll_x = 0.0f;
-    project->tab_strip_scroll_x = floorf(minimum(project->tab_strip_scroll_x, scroll_limit));
 
     uint32_t pressed_tab_index = INVALID_INDEX;
     uint32_t pressed_event_index = 0;
     uint32_t closed_tab_index = INVALID_INDEX;
-    float x = rectangle.x - project->tab_strip_scroll_x;
+    float start_x = 0.0f;
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         uint32_t tab_index = project->tab_indices[position];
         const Tab *tab = &app->tabs[tab_index];
         uint8_t label_bytes[TAB_LABEL_SIZE_LIMIT];
         String label = tab_strip_label(app, tab->document_index, label_bytes);
-        float width = strip_button_width(app, label);
-        Rectangle button = {x, rectangle.y, width, rectangle.height - metrics->border};
-        x += width - metrics->border;
-        if (button.x + button.width <= rectangle.x || button.x >= rectangle.x + rectangle.width) continue;
+        float width = button_widths[position];
         StripButtonOptions options = {};
         options.is_active = position == project->active_tab_position;
+        Rectangle button = {};
+        bool is_drawn = strip_row_button_rectangle(app, &row, start_x, width, options.is_active, &button);
+        start_x += width - metrics->border;
+        if (!is_drawn) continue;
         options.is_dim = !app->documents[tab->document_index].is_loaded;
         options.has_mark = app_document_is_unsaved(app, tab->document_index);
         StripButtonResult result = strip_button_draw(app, ui_id(string_literal("tab"), tab_index), button, label, options);

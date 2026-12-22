@@ -10,6 +10,20 @@
 // A theme is every color the editor draws with, the font style of each kind of syntax token, and
 // the font size. The font family belongs to the settings.
 //
+// In the built-in themes every color of text in the editor area (text, escapes, every token) has a
+// contrast of at least THEME_TEXT_CONTRAST_MINIMUM (the WCAG contrast ratio) on every background
+// the editor area puts under it: the editor background, the current line, both selections, both
+// search matches, the diff backgrounds and their emphasis; the escape text also on the escape
+// background, and the line numbers on the editor background. So have the text of a control on
+// each of the control backgrounds, the text colors of messages on the panel background, and text
+// on list rows and in text fields. Dim text has it on the panel and editor backgrounds, in a text
+// field, on a list row under the pointer and on a control at rest; it does not on a control that
+// is under the pointer, pressed or active, nor on a selected list row (2.6 to 4.2 there), and
+// disabled text has it nowhere. The edge of a popup has a contrast of 3, as WCAG asks of a line,
+// against the box of the popup and against every background of the page as the veil shows it:
+// those above, the backgrounds of controls that are not pressed, of list rows and of scrollbar
+// tracks. A theme file may choose otherwise.
+//
 // A theme file uses the key = value format of app/key_value.h. The keys are the names below in
 // lower case with underscores: `editor_background = #1E1F22`. A color is "#RRGGBB" or "#RRGGBBAA",
 // digits of either case. Token keys are `token_<kind>` and take a color followed by any of the
@@ -30,7 +44,9 @@ enum struct ThemeColor : uint8_t {
     ControlBackground,
     ControlBackgroundHovered,
     ControlBackgroundPressed,
-    ControlBackgroundActive,      // a toggle that is on, the tab that is shown
+    ControlBackgroundActive,      // a toggle that is on, the tab that is shown, the default button
+    ControlBackgroundActiveHovered,
+    ControlBackgroundActivePressed,
     ControlBorder,
     ControlText,
     InputBackground,              // text fields
@@ -48,9 +64,12 @@ enum struct ThemeColor : uint8_t {
     EscapeBackground,
     SearchMatchBackground,
     SearchMatchCurrentBackground,
+    SearchMatchCurrentBorder,     // the outline that tells the current match from the others at a glance
     ScrollbarTrack,
     ScrollbarThumb,
     ScrollbarThumbHovered,
+    PopupVeil,                    // over everything behind an open popup; its alpha is how much it dims
+    PopupBorder,                  // the edge of a popup's box
 
     DiffAddedBackground,          // a whole document line that is not in the base
     DiffAddedEmphasis,            // the bytes of such a line that its paired base line does not have
@@ -76,6 +95,7 @@ struct Theme {
 };
 
 constexpr uint32_t THEME_BUILT_IN_COUNT = 2;   // "dark" and "light"
+constexpr double THEME_TEXT_CONTRAST_MINIMUM = 4.5;
 constexpr uint64_t THEME_FILE_SIZE_LIMIT = 256 * 1024;
 
 String theme_built_in_name(uint32_t built_in_index);
@@ -93,3 +113,5 @@ bool theme_set_built_in(Theme *theme, String name);
 void theme_parse(Theme *theme, String name, String text, Arena *arena, KeyValueProblems *problems);
 
 bool color_parse(String text, Color *color);
+// The WCAG contrast ratio of two colors, 1 to 21, whichever is the lighter; alpha is ignored.
+double color_contrast(Color a, Color b);

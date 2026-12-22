@@ -16,33 +16,45 @@ void app_create_glyph_atlas(App *app) {
     app->is_draw_needed = true;
 }
 
-// What was wrong with the settings and the theme: the first problem in words, and how many there are.
+// What was wrong with the settings and the theme, one part per file or failure, with "; " between
+// the parts.
 struct SettingsReport {
     uint8_t text[STATUS_MESSAGE_SIZE_LIMIT];
     uint64_t text_size;
-    uint32_t problem_count;
 };
 
 static StringBuilder settings_report_begin(SettingsReport *report) {
-    report->problem_count += 1;
-    if (report->problem_count > 1) return {};
-    return {report->text, 0, sizeof(report->text), false};
+    StringBuilder text = {report->text, report->text_size, sizeof(report->text), false};
+    if (text.size > 0) string_builder_append(&text, string_literal("; "));
+    return text;
 }
 
 static void settings_report_end(SettingsReport *report, const StringBuilder *text) {
-    if (text->data != nullptr) report->text_size = text->size;
+    report->text_size = text->size;
 }
 
 static void settings_report_add_problems(SettingsReport *report, String file_name, const KeyValueProblems *problems) {
     if (problems->count == 0) return;
     StringBuilder text = settings_report_begin(report);
     string_builder_append(&text, file_name);
+    if (problems->count + problems->dropped_count > 1) {
+        string_builder_append(&text, string_literal(": lines "));
+        for (uint32_t index = 0; index < problems->count; index += 1) {
+            if (index > 0) string_builder_append(&text, string_literal(", "));
+            string_builder_append_uint64(&text, problems->items[index].line_number);
+        }
+        if (problems->dropped_count > 0) {
+            string_builder_append(&text, string_literal(" and "));
+            string_builder_append_uint64(&text, problems->dropped_count);
+            string_builder_append(&text, string_literal(" more"));
+        }
+        string_builder_append(&text, string_literal(" cannot be used;"));
+    }
     string_builder_append(&text, string_literal(" line "));
     string_builder_append_uint64(&text, problems->items[0].line_number);
     string_builder_append(&text, string_literal(": "));
     string_builder_append(&text, problems->items[0].text);
     settings_report_end(report, &text);
-    report->problem_count += problems->count - 1 + problems->dropped_count;
 }
 
 static void settings_report_add_failure(SettingsReport *report, String prefix, String name, FileResult result) {
@@ -63,9 +75,11 @@ static bool theme_name_is_file_name(String name) {
     return true;
 }
 
-static void app_read_theme(App *app, String settings_directory, SettingsReport *report) {
+// `*text_hash` tells one theme file from another: the bytes that were read, or why none were.
+static void app_read_theme(App *app, String settings_directory, SettingsReport *report, uint64_t *text_hash) {
     Arena *scratch = &app->frame_arena;
     String name = app->settings.theme_name;
+    *text_hash = 0;
     if (theme_set_built_in(&app->theme, name)) return;
     bool has_dark_theme = theme_set_built_in(&app->theme, string_literal("dark"));
     ASSERT(has_dark_theme);
@@ -81,6 +95,7 @@ static void app_read_theme(App *app, String settings_directory, SettingsReport *
                      ? FileResult::ArenaFull
                      : file_read_all(string_builder_string(&path), THEME_FILE_SIZE_LIMIT, scratch, &text);
     }
+    *text_hash = hash_bytes(text.data, text.size) + (uint64_t)result + 1;
     if (result != FileResult::Ok) {
         settings_report_add_failure(report, string_literal("the dark theme is used, cannot read theme "), name, result);
         return;
@@ -132,8 +147,13 @@ void app_read_settings(App *app) {
     if (is_soft_wrap_toggled && text_hash == app->settings_text_hash) {
         app->settings.should_wrap_lines = !app->settings.should_wrap_lines;
     }
+    uint64_t theme_text_hash = 0;
+    app_read_theme(app, directory, &report, &theme_text_hash);
+    bool is_read_before =
+        app->has_read_settings && text_hash == app->settings_text_hash && theme_text_hash == app->theme_text_hash;
+    app->has_read_settings = true;
     app->settings_text_hash = text_hash;
-    app_read_theme(app, directory, &report);
+    app->theme_text_hash = theme_text_hash;
     bool is_atlas_kept = has_atlas && atlas_font_size == app_font_size(app) &&
                          atlas_row_height_factor == app->settings.row_height_factor &&
                          string_equals(atlas_font_family, app->settings.font_family);
@@ -150,7 +170,7 @@ void app_read_settings(App *app) {
     platform_set_window_is_dark(app->theme.is_dark);
     app_documents_apply_settings(app);
     app->is_draw_needed = true;
-    if (report.problem_count == 0) {
+    if (report.text_size == 0) {
         // What an earlier read reported is put right: its message goes, unless another took its place.
         bool is_report_shown =
             app->settings_message_sequence != 0 && app->settings_message_sequence == app->status_line.message_sequence;
@@ -158,14 +178,8 @@ void app_read_settings(App *app) {
         app->settings_message_sequence = 0;
         return;
     }
-    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
-    string_builder_append(&message, {report.text, report.text_size});
-    if (report.problem_count > 1) {
-        string_builder_append(&message, string_literal(" (and "));
-        string_builder_append_uint64(&message, report.problem_count - 1);
-        string_builder_append(&message, string_literal(" more)"));
-    }
-    status_line_end_message(app, &message);
+    if (is_read_before) return;
+    status_line_set_message(app, MessageKind::Warning, {report.text, report.text_size});
     app->settings_message_sequence = app->status_line.message_sequence;
 }
 

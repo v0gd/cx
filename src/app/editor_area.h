@@ -11,16 +11,21 @@
 #include "view/layout.h"
 #include "view/view.h"
 
-// The editor area shows one view: a gutter, the rows of the viewport and a scrollbar. It draws
-// only the rows that are visible and maps the pointer onto them. It owns nothing: the application
-// lends it a view and everything the view shows for the duration of a frame.
+// The editor area shows one view: a gutter, the rows of the viewport, a scrollbar and, where
+// lines are not wrapped, a horizontal scrollbar. It draws only the rows that are visible and maps
+// the pointer onto them. It owns nothing: the application lends it a view and everything the view
+// shows for the duration of a frame.
 //
 //     +--------+-------------------------------------------+--+
 //     | gutter | viewport                                  |sb|
 //     | m 1234 | text rows                                 |  |
+//     |        +-------------------------------------------+  |
+//     |        | horizontal scrollbar                      |  |
+//     +--------+-------------------------------------------+--+
 //
 // Gutter: one cell for the hunk marker, the line number right-aligned, one empty cell. The first
-// row of a line carries its number; further rows of the line and ghost rows carry none.
+// row of a line carries its number; further rows of the line and ghost rows carry none. It shows
+// its rows as far down as the viewport reaches.
 //
 // What a row looks like, from back to front:
 //   - background: the removed background on ghost rows; the added background on rows of document
@@ -29,8 +34,9 @@
 //   - emphasis: on a document line and a ghost line that are paired (HunkDetail), the bytes
 //     diff_intraline reports, widened to whole clusters, in the two emphasis colors;
 //   - search matches, then selections. The match the application stands at is its main selection
-//     (is_main_selection_match), drawn in ThemeColor::SearchMatchCurrentBackground whoever has
-//     the keyboard focus, so that it stands out among the other matches;
+//     (is_main_selection_match), drawn in ThemeColor::SearchMatchCurrentBackground with an
+//     outline in ThemeColor::SearchMatchCurrentBorder along the inside of its cells in each row,
+//     whoever has the keyboard focus, so that it stands out among the other matches;
 //   - the text: each cluster in the color and font style of its token; escapes as their digits in
 //     the escape colors; a tab character as empty cells; ghost rows in their own token colors too
 //     (see "Ghost lines" below). Bytes of a line behind SYNTAX_LINE_SIZE_LIMIT are plain text;
@@ -59,6 +65,19 @@
 // track are the ends of the scrolling. Ghost rows share the place of the line they stand above
 // (view/layout.h): the thumb does not move while the view scrolls through them, and dragging the
 // thumb passes over them.
+//
+// Horizontal scrollbar. Without soft wrap the viewport ends one and a half cell widths above the
+// bottom of the area, and that strip below it is the track (EditorAreaGeometry.horizontal_scrollbar):
+// the room is taken from the viewport whether the scrollbar is shown or not, so that it never
+// covers a row and no row moves when it comes and goes. It is shown, and takes presses, only
+// while the view is scrolled sideways or a row of the frame has more cells than the viewport;
+// otherwise the strip is editor background and belongs to the item of the area. The track stands
+// for the cells that are known: from 0 to the cell behind the end of the widest row of the frame
+// (measured for the rows within EDITOR_AREA_WIDEST_ROW_WORK_LIMIT), or to the right edge of the
+// viewport where the view is scrolled further than that. The thumb is the part the viewport
+// shows. A thumb that is dragged moves with the pointer and the view follows it by parts of a
+// cell; the track keeps the extent it had at the press until the release, whatever rows come
+// into view meanwhile. With soft wrap there is no strip.
 //
 // Ghost lines. A base line has no stored start state, so the ghost lines of a hunk are lexed in
 // sequence: the first one from the start state `syntax_states` holds for the document line the hunk
@@ -92,6 +111,9 @@
 //     scrollbar looks up the rows around the place of its thumb, O(log pieces + log hunks) and
 //     O(SEGMENT_SIZE_LIMIT) with soft wrap, plus half the rows of the viewport at the end of the
 //     track;
+//   - the horizontal scrollbar: the rows of the frame are read and measured to their ends once,
+//     O(SEGMENT_SIZE_LIMIT) each and EDITOR_AREA_WIDEST_ROW_WORK_LIMIT in all, except in the
+//     frames of a drag of its thumb;
 //   - the scrollbar: for the end of its track half the rows of the viewport are walked back from
 //     the last row of the document, at the cost of rows as above. Not in a document with more
 //     lines than the track has pixels times two more than the viewport has rows: there that end
@@ -116,6 +138,11 @@
 // Hunks visited for the marks on the scrollbar; with more hunks every k-th is drawn. Marks that
 // fall on the same pixels as the mark before them are left out.
 constexpr uint32_t EDITOR_AREA_SCROLLBAR_MARK_LIMIT = 4096;
+// The work a frame does to measure its rows for the widest one: 1 for each byte that is a cluster
+// of printable ASCII and 8 for each other byte, 0.4 ms at worst. The rows below those that use it
+// up are not measured, so that the track of the horizontal scrollbar can end in front of their
+// ends. That takes 64 rows of SEGMENT_SIZE_LIMIT letters each, or 8 such rows of other bytes.
+constexpr uint64_t EDITOR_AREA_WIDEST_ROW_WORK_LIMIT = 1 << 19;
 constexpr uint32_t EDITOR_AREA_ROW_LIMIT = VIEW_ROW_COUNT_LIMIT;
 constexpr uint32_t EDITOR_AREA_CELL_LIMIT = 4096;
 // Instances of the draw list (DRAW_INSTANCE_LIMIT) that the area does not use, so that the strips,
@@ -213,6 +240,7 @@ struct EditorAreaGeometry {
     Rectangle gutter;
     Rectangle viewport;
     Rectangle scrollbar;
+    Rectangle horizontal_scrollbar;   // below the viewport; without size with soft wrap
     uint32_t line_number_cell_count;
     uint32_t viewport_row_count;    // whole rows that fit into the viewport, at most EDITOR_AREA_ROW_LIMIT
     uint32_t viewport_cell_count;   // whole cells that fit into the viewport, at most EDITOR_AREA_CELL_LIMIT
@@ -220,8 +248,10 @@ struct EditorAreaGeometry {
 
 // Divides `rectangle`. The gutter is as wide as the digits of `line_count` need, at least three,
 // and has no line numbers when the settings turn them off. The scrollbar is one and a half cells
-// wide. In a rectangle too narrow for all three the gutter comes first, then the scrollbar. A
-// width or height that is negative or not a number counts as 0.
+// wide. In a rectangle too narrow for all three the gutter comes first, then the scrollbar. The
+// horizontal scrollbar is as high as the scrollbar is wide and takes its room from the bottom of
+// the viewport ("Horizontal scrollbar" above); a rectangle too low for it and one row has none.
+// A width or height that is negative or not a number counts as 0.
 EditorAreaGeometry editor_area_geometry(const UiMetrics *metrics, Rectangle rectangle, uint64_t line_count,
                                         const Settings *settings);
 
@@ -262,8 +292,8 @@ struct EditorAreaResult {
 // adds a selection, the press count selects a word or a line), a move with the button held
 // extends the selection and scrolls when the pointer is outside the viewport; a press in the
 // gutter selects the line and a drag there selects lines. Scrolling moves the view by pixels
-// (view_scroll_by); the scrollbar moves it to the place of its thumb ("Scrollbar" above). The
-// pointer is a text beam over the viewport.
+// (view_scroll_by); the scrollbar moves it to the place of its thumb ("Scrollbar" above) and the
+// horizontal scrollbar to the cell of its thumb. The pointer is a text beam over the viewport.
 //
 // A drag held above or below the viewport scrolls by 15 rows per second for every row height
 // between the pointer and the viewport. One held left or right of the viewport scrolls by 15 cells
@@ -276,5 +306,6 @@ struct EditorAreaResult {
 // scrolls.
 //
 // `id` names the item of gutter and viewport; the scrollbar is the item ui_id("editor area
+// scrollbar", id) and the horizontal scrollbar, while it is shown, ui_id("editor area horizontal
 // scrollbar", id). Draws inside geometry->rectangle only.
 EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const EditorAreaGeometry *geometry);

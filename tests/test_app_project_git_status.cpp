@@ -212,11 +212,61 @@ static void test_comparing() {
     app_end();
 }
 
+// In a row that gets narrower the items give way one at a time in the one order of
+// app/status_line.h, and none comes back.
+static void test_items_give_way_in_order() {
+    String directory = repository_with_hunks("order");
+    app_begin(1800, 400, 1.0f, &directory, 1);
+    open_file(directory, "poem.txt");
+    CHECK(run("key Shift+Right\nkey Option+Command+Down\nwait"));
+    draw();
+    const char *order[] = {"UTF-8",      "LF",   "4 spaces",        "Plain Text",   "+2",
+                           "base: HEAD", "main", "1 byte selected", "2 selections", "line 2, column 2"};
+    const uint32_t order_count = sizeof(order) / sizeof(order[0]);
+    for (uint32_t index = 0; index < order_count; index += 1) {
+        const StatusItem *item = status_item_starting_with(order[index]);
+        CHECK(item != nullptr && !item->is_left_out);
+        if (item == nullptr) {
+            fprintf(stderr, "no item %s among", order[index]);
+            for (uint32_t shown = 0; shown < app.status_line.item_count; shown += 1) {
+                fprintf(stderr, " [%.*s]", (int)app.status_line.items[shown].text_size,
+                        (const char *)app.status_line.items[shown].text);
+            }
+            fprintf(stderr, "\n");
+            app_end();
+            return;
+        }
+    }
+    uint32_t left_out_count = 0;
+    for (uint32_t width = 1800; width >= 60; width -= 6) {
+        char step[64];
+        snprintf(step, sizeof(step), "resize %u 400\nwait", width);
+        CHECK(run(step));
+        draw();
+        uint32_t count = 0;
+        while (count < order_count && status_item_starting_with(order[count])->is_left_out) count += 1;
+        for (uint32_t index = count; index < order_count; index += 1) {
+            CHECK(!status_item_starting_with(order[index])->is_left_out);
+        }
+        CHECK(count >= left_out_count && count <= left_out_count + 1);
+        left_out_count = count;
+        // A continuation goes with its item.
+        for (uint32_t index = 1; index < app.status_line.item_count; index += 1) {
+            const StatusItem *item = &app.status_line.items[index];
+            if (item->is_continuation) CHECK(item->is_left_out == app.status_line.items[index - 1].is_left_out);
+        }
+    }
+    CHECK(left_out_count == order_count);
+    app_end();
+}
+
 int main() {
     project_git_tests_begin();
 
     test_items();
     end_test("items");
+    test_items_give_way_in_order();
+    end_test("items give way in order");
     test_comparing();
     end_test("comparing");
 

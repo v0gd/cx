@@ -111,6 +111,8 @@ struct App {
     // user toggled since, and the hash of the bytes it had then.
     bool should_wrap_lines_by_settings;
     uint64_t settings_text_hash;
+    uint64_t theme_text_hash;         // the same for the theme file; 0 for a built-in theme
+    bool has_read_settings;
     uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
     bool should_read_settings;        // the watch reported a change: the next update reads the settings again
     // StatusLine.message_sequence of the message in which app_read_settings last reported problems;
@@ -302,14 +304,17 @@ void app_destroy(App *app);
 
 // Settings and theme. Reads the settings file and the theme it names from the user's settings
 // directory (user_directory_path), applies them to everything that depends on them (glyph atlas,
-// appearance of the window, indentation of the documents) and reports in the status line the first
-// problem it found and how many there are. A file that does not exist is no problem: the defaults
-// and the built-in dark theme are used. The glyph atlas is created anew only when the font family,
-// the font size or the row height changed, and a read without problems removes the report of an
-// earlier read while it is still shown. Called at start and whenever the watch on the settings
-// directory reports a change, which it also does when nothing changed (platform_watch_directory):
-// a read that finds the settings file with the bytes it had before leaves the soft wrap as the
-// user toggled it. A part may call it too. On the main loop thread it reads two files of at most
+// appearance of the window, indentation of the documents) and reports in the status line, as one
+// warning, what it found: for each of the two files the lines that cannot be used, the first
+// KEY_VALUE_PROBLEM_LIMIT by number, and what is wrong with the first of them ("theme mine: lines
+// 1, 4, 7 cannot be used; line 1: unknown built-in theme 'solarized'"). A file that does not exist
+// is no problem: the defaults and the built-in dark theme are used. The glyph atlas is created
+// anew only when the font family, the font size or the row height changed, and a read without
+// problems removes the report of an earlier read while it is still shown. Called at start and
+// whenever the watch on the settings directory reports a change, which it also does when nothing
+// changed (platform_watch_directory): a read that finds the settings file with the bytes it had
+// before leaves the soft wrap as the user toggled it, and one that finds both files so reports
+// nothing again. A part may call it too. On the main loop thread it reads two files of at most
 // SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
 void app_read_settings(App *app);
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event);

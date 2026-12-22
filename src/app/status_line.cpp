@@ -10,6 +10,7 @@ StringBuilder status_line_begin_message(App *app, MessageKind kind) {
     StatusLine *line = &app->status_line;
     if (line->message_size > 0 && kind < line->message_kind) return {};
     line->message_size = 0;
+    line->message_path_size = 0;
     line->message_kind = kind;
     line->message_sequence += 1;
     app->is_draw_needed = true;
@@ -25,13 +26,34 @@ void status_line_end_message(App *app, const StringBuilder *message) {
     uint64_t size = minimum<uint64_t>(message->size, STATUS_MESSAGE_SIZE_LIMIT);
     // A message that was cut may end inside a code point, which would be drawn as escapes.
     if (message->is_truncated) size = utf8_step_start({line->message, size}, size);
-    line->message_size = (uint32_t)size;
+    uint32_t kept_size = 0;
+    uint32_t path_offset = INVALID_INDEX;
+    line->message_path_offset = 0;
+    line->message_path_size = 0;
+    for (uint64_t offset = 0; offset <= size; offset += 1) {
+        // The end of a message that was cut inside a path ends the path.
+        bool is_mark = offset == size || line->message[offset] == 0;
+        if (!is_mark) {
+            line->message[kept_size] = line->message[offset];
+            kept_size += 1;
+        } else if (path_offset == INVALID_INDEX) {
+            path_offset = kept_size;
+        } else {
+            if (kept_size - path_offset > line->message_path_size) {
+                line->message_path_offset = path_offset;
+                line->message_path_size = kept_size - path_offset;
+            }
+            path_offset = INVALID_INDEX;
+        }
+    }
+    line->message_size = kept_size;
 }
 
 void status_line_set_message(App *app, MessageKind kind, String text) {
     if (text.size == 0) {
         StatusLine *line = &app->status_line;
         line->message_size = 0;
+        line->message_path_size = 0;
         line->message_kind = kind;
         line->message_sequence += 1;
         app->is_draw_needed = true;
@@ -43,20 +65,24 @@ void status_line_set_message(App *app, MessageKind kind, String text) {
 }
 
 void status_line_append_path(StringBuilder *message, String path) {
+    string_builder_append_byte(message, 0);
     if (path.size > STATUS_MESSAGE_PATH_SIZE_LIMIT) {
-        uint64_t start_offset = path.size - STATUS_MESSAGE_PATH_SIZE_LIMIT;
-        // Forward to where a code point starts: at most three continuation bytes are skipped.
-        while (start_offset < path.size && (path.data[start_offset] & 0xC0) == 0x80) start_offset += 1;
+        uint64_t start_offset = 0;
+        while (path.size - start_offset > STATUS_MESSAGE_PATH_SIZE_LIMIT) {
+            start_offset += cluster_next(path.data + start_offset, path.size - start_offset).size;
+        }
         string_builder_append(message, string_literal("\xE2\x80\xA6"));
         path = string_slice(path, start_offset, path.size);
     }
     string_builder_append(message, path);
+    string_builder_append_byte(message, 0);
 }
 
 void status_line_dismiss_problem(App *app) {
     StatusLine *line = &app->status_line;
     if (line->message_kind == MessageKind::Information || line->message_size == 0) return;
     line->message_size = 0;
+    line->message_path_size = 0;
     line->message_sequence += 1;
     app->is_draw_needed = true;
 }
@@ -200,6 +226,61 @@ static void status_line_add_document_items(App *app, const AppDocument *entry) {
     status_line_add_item(app, language_name(entry->language), ThemeColor::TextDim);
 }
 
+static uint32_t cluster_drawn_cell_count(Cluster cluster) {
+    return cluster.kind == ClusterKind::TabCharacter ? 1 : cluster.cell_count;
+}
+
+// The cells the message needs with its path shortened as far as it goes.
+static uint32_t status_line_message_cell_minimum(const StatusLine *line) {
+    String message = {line->message, line->message_size};
+    uint32_t path_cell_count = text_cell_count(
+        string_slice(message, line->message_path_offset, line->message_path_offset + line->message_path_size));
+    return text_cell_count(message) - (path_cell_count - minimum(path_cell_count, STATUS_MESSAGE_PATH_CELL_MINIMUM));
+}
+
+String status_line_fit_message(const StatusLine *line, uint32_t cell_limit, uint8_t *bytes, uint64_t capacity) {
+    String message = {line->message, line->message_size};
+    if (text_cell_count(message) <= cell_limit || line->message_path_size == 0) return message;
+    uint64_t path_end_offset = line->message_path_offset + line->message_path_size;
+    String path = string_slice(message, line->message_path_offset, path_end_offset);
+    uint32_t path_cell_count = text_cell_count(path);
+    // Counted apart from the path: a cluster that reaches over an end of the path only makes the
+    // whole narrower than its parts.
+    uint32_t rest_cell_count = text_cell_count(string_slice(message, 0, line->message_path_offset)) +
+                               text_cell_count(string_slice(message, path_end_offset, message.size));
+    uint32_t path_room = maximum<uint32_t>(cell_limit - minimum(cell_limit, rest_cell_count), 1);
+    if (path_room >= path_cell_count) return message;
+
+    // A path that status_line_append_path cut at its start gives way there, not at a second place.
+    String ellipsis = string_literal("\xE2\x80\xA6");
+    bool is_cut_at_start = string_starts_with(path, ellipsis);
+    uint32_t head_cell_limit = is_cut_at_start ? 0 : (path_room - 1) / 3;
+    uint32_t tail_cell_limit = path_room - 1 - head_cell_limit;
+    uint64_t head_end_offset = 0;
+    uint64_t tail_start_offset = path.size;
+    uint32_t cell = 0;
+    for (uint64_t offset = 0; offset < path.size;) {
+        Cluster cluster = cluster_next(path.data + offset, path.size - offset);
+        // The tail starts at the first cluster boundary from which the rest of the path fits.
+        if (path_cell_count - cell <= tail_cell_limit && tail_start_offset == path.size) tail_start_offset = offset;
+        cell += cluster_drawn_cell_count(cluster);
+        offset += cluster.size;
+        if (cell <= head_cell_limit) head_end_offset = offset;
+    }
+    StringBuilder fitted = {bytes, 0, capacity, false};
+    string_builder_append(&fitted, string_slice(message, 0, line->message_path_offset + head_end_offset));
+    string_builder_append(&fitted, ellipsis);
+    string_builder_append(&fitted, string_slice(message, line->message_path_offset + tail_start_offset, message.size));
+    return fitted.is_truncated ? message : string_builder_string(&fitted);
+}
+
+static void status_line_leave_out(StatusLine *line, const float *widths, uint32_t index, float items_room,
+                                  float *items_width) {
+    if (index >= line->item_count || !(*items_width > items_room)) return;
+    line->items[index].is_left_out = true;
+    *items_width -= widths[index];
+}
+
 void status_line_draw(App *app, Rectangle rectangle) {
     Ui *ui = &app->ui;
     const UiMetrics *metrics = &ui->metrics;
@@ -208,12 +289,15 @@ void status_line_draw(App *app, Rectangle rectangle) {
     uint32_t tab_index = app_active_tab(app);
     project_git_add_status_items(app);
     uint32_t git_item_count = line->item_count;
+    uint32_t caret_place_index = INVALID_INDEX;
     uint32_t property_first_index = line->item_count;
     if (tab_index != INVALID_INDEX) {
         const Tab *tab = &app->tabs[tab_index];
         const AppDocument *entry = &app->documents[tab->document_index];
         status_line_add_progress_item(app, entry);
+        uint32_t item_count = line->item_count;
         if (entry->is_loaded) status_line_add_caret_items(app, tab, entry);
+        if (line->item_count > item_count) caret_place_index = item_count;
         property_first_index = line->item_count;
         if (entry->is_loaded) status_line_add_document_items(app, entry);
     }
@@ -225,11 +309,14 @@ void status_line_draw(App *app, Rectangle rectangle) {
 
     float text_y = rectangle.y + metrics->border + metrics->padding_y;
     float message_x = rectangle.x + metrics->padding_x;
+    float row_width = rectangle.x + rectangle.width - message_x;
     String message = status_line_message(app);
     float message_room = 0.0f;
     if (message.size > 0) {
         float wanted_width = (float)text_cell_count(message) * metrics->cell_width + metrics->padding_x;
-        message_room = minimum(wanted_width, floorf(rectangle.width * STATUS_MESSAGE_WIDTH_SHARE));
+        float minimum_width = (float)status_line_message_cell_minimum(line) * metrics->cell_width + metrics->padding_x;
+        float share_width = floorf(rectangle.width * STATUS_MESSAGE_WIDTH_SHARE);
+        message_room = minimum(minimum(wanted_width, maximum(share_width, minimum_width)), row_width);
     }
     // The width of an item with its continuations, at the index of the item.
     float widths[STATUS_ITEM_LIMIT] = {};
@@ -245,14 +332,20 @@ void status_line_draw(App *app, Rectangle rectangle) {
         widths[item_index] += width;
         items_width += width;
     }
-    float items_room = rectangle.x + rectangle.width - message_x - message_room;
-    const uint32_t range_starts[3] = {property_first_index, 0, git_item_count};
-    const uint32_t range_ends[3] = {line->item_count, git_item_count, property_first_index};
-    for (uint32_t range = 0; range < 3; range += 1) {
-        for (uint32_t index = range_starts[range]; index < range_ends[range] && items_width > items_room; index += 1) {
-            line->items[index].is_left_out = true;
-            items_width -= widths[index];
-        }
+    float items_room = row_width - message_room;
+    for (uint32_t index = property_first_index; index < line->item_count; index += 1) {
+        status_line_leave_out(line, widths, index, items_room, &items_width);
+    }
+    for (uint32_t index = git_item_count; index > 0; index -= 1) {
+        status_line_leave_out(line, widths, index - 1, items_room, &items_width);
+    }
+    // Behind the line and column stand the selections and the selected bytes; in front of them the progress.
+    for (uint32_t index = property_first_index; index > git_item_count; index -= 1) {
+        if (index - 1 != caret_place_index) status_line_leave_out(line, widths, index - 1, items_room, &items_width);
+    }
+    bool is_message_cut_first = message.size > 0 && line->message_kind == MessageKind::Information;
+    if (!is_message_cut_first || (caret_place_index != INVALID_INDEX && widths[caret_place_index] > row_width)) {
+        status_line_leave_out(line, widths, caret_place_index, items_room, &items_width);
     }
     for (uint32_t index = 1; index < line->item_count; index += 1) {
         if (line->items[index].is_continuation) line->items[index].is_left_out = line->items[index - 1].is_left_out;
@@ -274,9 +367,7 @@ void status_line_draw(App *app, Rectangle rectangle) {
             Rectangle button = {item_x + metrics->border, rectangle.y + metrics->border, width - metrics->border,
                                 rectangle.height - metrics->border};
             UiItemState state = ui_item(ui, ui_id(string_literal("status item"), first_index), button, false);
-            ThemeColor background = ThemeColor::ControlBackground;
-            if (state.is_hovered) background = ThemeColor::ControlBackgroundHovered;
-            if (state.is_pressed) background = ThemeColor::ControlBackgroundPressed;
+            ThemeColor background = ui_control_background(false, state.is_hovered, state.is_pressed);
             draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
             if (state.was_activated) app_defer_command(app, first_item->command);
         }
@@ -298,7 +389,9 @@ void status_line_draw(App *app, Rectangle rectangle) {
         if (line->message_kind == MessageKind::Warning) color = ThemeColor::WarningText;
         if (line->message_kind == MessageKind::Error) color = ThemeColor::ErrorText;
         uint32_t cell_limit = (uint32_t)minimum(message_width / metrics->cell_width, 4096.0f);
-        app_draw_text(app, message_x, text_y, message, color, FontStyle::Regular, cell_limit);
+        uint8_t fitted_bytes[STATUS_MESSAGE_FITTED_SIZE_LIMIT];
+        String fitted = status_line_fit_message(line, cell_limit, fitted_bytes, sizeof(fitted_bytes));
+        app_draw_text(app, message_x, text_y, fitted, color, FontStyle::Regular, cell_limit);
     }
     draw_list_pop_clip(ui->draw_list);
 }

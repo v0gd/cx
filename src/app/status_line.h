@@ -28,9 +28,20 @@ struct App;
 //     when it was loaded shows both, that one first ("CRLF and LF"), and its lines keep the
 //     line terminators they have.
 // The message comes first: it gets the room it needs, up to STATUS_MESSAGE_WIDTH_SHARE of the row.
-// Items that do not fit into the rest are left out, those the user can do without first: the
-// encoding, the line terminator, the indentation and the language, then what project_git adds,
-// and last the progress and the items of the caret; within each of the three from the left.
+// A message that needs more gives up its path (status_line_append_path) before anything else of
+// it: the path is shortened in the middle, at cluster boundaries, to a third of its room in front
+// of "…" and the rest behind it (one that status_line_append_path cut at its start, to its end
+// behind that "…"). With STATUS_MESSAGE_PATH_CELL_MINIMUM cells of its path the message takes what
+// it still needs beyond its share from the items. Where the row has not even that much, the path
+// gives way further, down to the "…" alone, and only then the end of the message is cut and ends
+// in "…": what stands behind the path, the reason, is whole as long as a cell of the path is shown.
+//
+// Items that do not fit beside the message are left out one at a time, in this one order, those
+// the user can do without first: the encoding, the line terminator, the indentation, the
+// language; what project_git adds, from the right (the counts of the tab, the base, the branch);
+// the selected bytes, the number of selections, the progress, and last the line and column. The
+// line and column give way to a warning or an error, which the next thing the user does removes;
+// a message that only informs is cut in front of them instead.
 //
 // A message stays until the next one replaces it; a warning or an error also goes away with the
 // next thing the user does: a command, text, a press of a pointer button, the answer to a
@@ -39,11 +50,12 @@ struct App;
 // is dropped. So a note of something that happens by itself never hides a failure the user has
 // not seen; of two failures of the same weight the later one is shown. An empty message removes
 // the one that is shown, whatever its kind. Messages are built in a fixed buffer: one that is
-// longer is cut, and the row shows as much of it as fits in front of the items, ending in "…".
+// longer is cut.
 
 constexpr uint32_t STATUS_MESSAGE_SIZE_LIMIT = 1024;
 constexpr float STATUS_MESSAGE_WIDTH_SHARE = 0.6f;
 constexpr uint32_t STATUS_MESSAGE_PATH_SIZE_LIMIT = 256;
+constexpr uint32_t STATUS_MESSAGE_PATH_CELL_MINIMUM = 16;
 
 // From the lightest to the heaviest.
 enum struct MessageKind : uint8_t {
@@ -67,6 +79,10 @@ struct StatusItem {
 struct StatusLine {
     uint8_t message[STATUS_MESSAGE_SIZE_LIMIT];
     uint32_t message_size;
+    // The path in the message that gives way when the row is too narrow, the longest when
+    // several were appended; size 0 without one.
+    uint32_t message_path_offset;
+    uint32_t message_path_size;
     MessageKind message_kind;
     // Counts the messages from 1, so that who wrote one can tell later whether it is still shown.
     uint32_t message_sequence;
@@ -85,9 +101,20 @@ struct StatusLine {
 StringBuilder status_line_begin_message(App *app, MessageKind kind);
 void status_line_end_message(App *app, const StringBuilder *message);
 void status_line_set_message(App *app, MessageKind kind, String text);
-// Appends a path to a message. Of a path longer than STATUS_MESSAGE_PATH_SIZE_LIMIT bytes only the
-// end is appended, behind "…", so that a long path leaves room for the reason behind it.
+// Appends a path to a message: the one way a path or a file name of any length gets into a
+// message, because it tells the status line which part gives way in a narrow row. Of a path longer
+// than STATUS_MESSAGE_PATH_SIZE_LIMIT bytes only the end is appended, from a cluster boundary of
+// the path on and behind "…", which costs O(path.size). The path is put
+// between two 0 bytes, which no path contains; status_line_end_message and status_line_set_message
+// take them out again, also from text that was built elsewhere and is set as a message later.
 void status_line_append_path(StringBuilder *message, String path);
+// The message as a row with `cell_limit` cells for it shows it, apart from the cut at its end:
+// whole when it fits or has no path, else with its path shortened as said above. The result is
+// the message itself or text in `bytes`; a buffer of STATUS_MESSAGE_FITTED_SIZE_LIMIT bytes holds
+// every result, and with a smaller one that is too small the message is returned as it is.
+// O(message size).
+constexpr uint32_t STATUS_MESSAGE_FITTED_SIZE_LIMIT = STATUS_MESSAGE_SIZE_LIMIT + 3;
+String status_line_fit_message(const StatusLine *line, uint32_t cell_limit, uint8_t *bytes, uint64_t capacity);
 // Removes the message when it is a warning or an error: called for everything the user does.
 void status_line_dismiss_problem(App *app);
 String status_line_message(const App *app);

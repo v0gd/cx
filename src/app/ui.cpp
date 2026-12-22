@@ -357,15 +357,23 @@ static void ui_text_inside(Ui *ui, Rectangle bounds, float x, float y, String te
     if (!is_inside) draw_list_pop_clip(ui->draw_list);
 }
 
+ThemeColor ui_control_background(bool is_active, bool is_hovered, bool is_pressed) {
+    if (is_active) {
+        return is_pressed   ? ThemeColor::ControlBackgroundActivePressed
+               : is_hovered ? ThemeColor::ControlBackgroundActiveHovered
+                            : ThemeColor::ControlBackgroundActive;
+    }
+    return is_pressed   ? ThemeColor::ControlBackgroundPressed
+           : is_hovered ? ThemeColor::ControlBackgroundHovered
+                        : ThemeColor::ControlBackground;
+}
+
 bool ui_button(Ui *ui, uint64_t id, Rectangle rectangle, String label, UiButtonOptions options) {
     UiItemState state = ui_item(ui, id, rectangle, false);
     if (options.is_disabled) state = {};
     if (ui->draw_list == nullptr) return false;
 
-    ThemeColor background = options.is_active ? ThemeColor::ControlBackgroundActive : ThemeColor::ControlBackground;
-    if (state.is_hovered) {
-        background = state.is_pressed ? ThemeColor::ControlBackgroundPressed : ThemeColor::ControlBackgroundHovered;
-    }
+    ThemeColor background = ui_control_background(options.is_active, state.is_hovered, state.is_hovered && state.is_pressed);
     ThemeColor border = options.is_active ? ThemeColor::Accent : ThemeColor::ControlBorder;
     ThemeColor text_color = ThemeColor::ControlText;
     if (options.is_disabled) {
@@ -448,68 +456,92 @@ static uint8_t ui_item_held_press_count_at_frame_start(const Ui *ui, uint64_t id
     return ui->pressed_item_id == id ? ui->pressed_press_count : 0;
 }
 
-bool ui_scrollbar(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction) {
+static bool ui_scrollbar_along(Ui *ui, uint64_t id, Rectangle track, bool is_horizontal, double visible_fraction,
+                               double *scroll_fraction) {
     UiItemState state = ui_item(ui, id, track, false);
     if (ui->draw_list == nullptr) return false;
     draw_list_add_rectangle(ui->draw_list, track, ui_color(ui, ThemeColor::ScrollbarTrack));
+    float track_start = is_horizontal ? track.x : track.y;
+    float track_size = is_horizontal ? track.width : track.height;
+    float edge = minimum(ui->metrics.border, is_horizontal ? track.height : track.width);
+    Rectangle edge_rectangle =
+        is_horizontal ? Rectangle{track.x, track.y, track.width, edge} : Rectangle{track.x, track.y, edge, track.height};
+    draw_list_add_rectangle(ui->draw_list, edge_rectangle, ui_color(ui, ThemeColor::Border));
 
     // Without a thumb the whole track stands in for it: there is nowhere to travel, and a press is
     // still remembered in case the content grows while it is held.
-    double track_height = track.height > 0.0f ? (double)track.height : 0.0;
-    bool has_thumb = visible_fraction < 1.0 && track_height > 0.0;
-    double thumb_height = track_height;
+    double track_length = track_size > 0.0f ? (double)track_size : 0.0;
+    bool has_thumb = visible_fraction < 1.0 && track_length > 0.0;
+    double thumb_length = track_length;
     if (has_thumb) {
-        thumb_height =
-            minimum(floor(maximum(track_height * maximum(visible_fraction, 0.0), (double)ui->metrics.row_height) + 0.5),
-                    track_height);
+        thumb_length =
+            minimum(floor(maximum(track_length * maximum(visible_fraction, 0.0), (double)ui->metrics.row_height) + 0.5),
+                    track_length);
     }
-    double travel = track_height - thumb_height;
+    double travel = track_length - thumb_length;
     double start_fraction = *scroll_fraction == *scroll_fraction ? clamp(*scroll_fraction, 0.0, 1.0) : 0.0;
     double fraction = start_fraction;
 
     // A drag is relative to its press, so that the pointer back at that place gives the same
     // fraction to the last bit: a list of a billion rows shows any difference.
     bool is_held = ui_item_held_press_count_at_frame_start(ui, id) != 0;
-    float pressed_pointer_y = ui->pressed_pointer_y;
+    float pressed_pointer_position = ui->pressed_pointer_position;
     double pressed_scroll_fraction = ui->pressed_scroll_fraction;
     for (uint32_t index = 0; index < ui->pointer_event_count; index += 1) {
         const UiPointerEvent *event = &ui->pointer_events[index];
         if (event->item_id != id) continue;
+        double position = is_horizontal ? (double)event->x : (double)event->y;
         bool is_left_button = event->kind != UiPointerEventKind::Move && event->button == PointerButton::Left;
         if (event->kind == UiPointerEventKind::Press && is_left_button) {
             is_held = true;
-            double thumb_y = (double)track.y + floor(travel * fraction + 0.5);
-            bool is_on_thumb = (double)event->y >= thumb_y && (double)event->y < thumb_y + thumb_height;
-            pressed_pointer_y = event->y;
+            double thumb_start = (double)track_start + floor(travel * fraction + 0.5);
+            bool is_on_thumb = position >= thumb_start && position < thumb_start + thumb_length;
+            pressed_pointer_position = (float)position;
             pressed_scroll_fraction = fraction;
             if (!is_on_thumb && travel > 0.0) {
-                pressed_scroll_fraction = ((double)event->y - thumb_height / 2.0 - (double)track.y) / travel;
+                pressed_scroll_fraction = (position - thumb_length / 2.0 - (double)track_start) / travel;
             }
         }
         if (is_held && travel > 0.0) {
             // Not a number after a press that this scrollbar did not see or that met a track
             // without a place, and for a pointer without one.
-            double dragged_fraction = pressed_scroll_fraction + ((double)event->y - (double)pressed_pointer_y) / travel;
+            double dragged_fraction = pressed_scroll_fraction + (position - (double)pressed_pointer_position) / travel;
             if (dragged_fraction == dragged_fraction) fraction = clamp(dragged_fraction, 0.0, 1.0);
         }
         if (event->kind == UiPointerEventKind::Release && is_left_button) is_held = false;
     }
     if (ui->pressed_item_id == id) {
-        ui->pressed_pointer_y = pressed_pointer_y;
+        ui->pressed_pointer_position = pressed_pointer_position;
         ui->pressed_scroll_fraction = pressed_scroll_fraction;
         ui->has_pressed_scroll_fraction = true;
     }
     if (!has_thumb) return false;
 
-    float thumb_y = track.y + (float)floor(travel * fraction + 0.5);
-    Rectangle thumb = {track.x, thumb_y, track.width, (float)thumb_height};
+    float thumb_start = track_start + (float)floor(travel * fraction + 0.5);
+    Rectangle thumb = is_horizontal ? Rectangle{thumb_start, track.y + edge, (float)thumb_length, track.height - edge}
+                                    : Rectangle{track.x + edge, thumb_start, track.width - edge, (float)thumb_length};
+    // The pointer on the edge beside the thumb is on the thumb: a press there drags it.
+    Rectangle thumb_item = is_horizontal ? Rectangle{thumb_start, track.y, (float)thumb_length, track.height}
+                                         : Rectangle{track.x, thumb_start, track.width, (float)thumb_length};
     bool is_thumb_hovered =
-        state.is_pressed || (state.is_hovered && rectangle_contains(thumb, ui->pointer_x, ui->pointer_y));
+        state.is_pressed || (state.is_hovered && rectangle_contains(thumb_item, ui->pointer_x, ui->pointer_y));
     draw_list_add_rectangle(ui->draw_list, thumb,
                             ui_color(ui, is_thumb_hovered ? ThemeColor::ScrollbarThumbHovered : ThemeColor::ScrollbarThumb));
     if (fraction == start_fraction) return false;
     *scroll_fraction = fraction;
     return true;
+}
+
+bool ui_scrollbar_is_dragged(const Ui *ui, uint64_t id) {
+    return ui->has_pressed_scroll_fraction && ui_item_held_press_count_at_frame_start(ui, id) != 0;
+}
+
+bool ui_scrollbar(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction) {
+    return ui_scrollbar_along(ui, id, track, false, visible_fraction, scroll_fraction);
+}
+
+bool ui_scrollbar_horizontal(Ui *ui, uint64_t id, Rectangle track, double visible_fraction, double *scroll_fraction) {
+    return ui_scrollbar_along(ui, id, track, true, visible_fraction, scroll_fraction);
 }
 
 // Room for the cleaned text that may be kept, one more cluster and the code point behind it, so
@@ -948,11 +980,13 @@ bool ui_popup_begin(Ui *ui, uint64_t id, Rectangle rectangle) {
         if (event->item_id != id || event->kind != UiPointerEventKind::Press) continue;
         if (!rectangle_contains(rectangle, event->x, event->y)) was_pressed_outside = true;
     }
-    Color veil = ui_color(ui, ThemeColor::EditorBackground);
-    veil.alpha = 128;
-    draw_list_add_rectangle(ui->draw_list, {0.0f, 0.0f, ui->draw_list->width, ui->draw_list->height}, veil);
-    ui_box(ui, rectangle, ThemeColor::PanelBackground, ThemeColor::Border);
-    draw_list_push_clip(ui->draw_list, rectangle_inset(rectangle, ui->metrics.border, ui->metrics.border));
+    draw_list_add_rectangle(ui->draw_list, {0.0f, 0.0f, ui->draw_list->width, ui->draw_list->height},
+                            ui_color(ui, ThemeColor::PopupVeil));
+    float border = ui->metrics.border;
+    draw_list_add_rectangle(ui->draw_list, rectangle, ui_color(ui, ThemeColor::PanelBackground));
+    draw_list_add_border(ui->draw_list, rectangle_inset(rectangle, -border, -border), 2.0f * border,
+                         ui_color(ui, ThemeColor::PopupBorder));
+    draw_list_push_clip(ui->draw_list, rectangle_inset(rectangle, border, border));
     return was_pressed_outside;
 }
 

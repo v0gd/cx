@@ -1,7 +1,9 @@
 #include "app/side_panel.h"
 
+#include <limits.h>
 #include <math.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "app/app.h"
 #include "app/key_value.h"
@@ -850,6 +852,29 @@ static void files_toggle_row(App *app, uint32_t project_index, uint32_t row_inde
     }
 }
 
+// The path the target of the symbolic link `path` has or had: the directory of the target as it is
+// on disk and the target's name, which is the path of a document that was opened through the link.
+// False when `path` is no symbolic link or the directory of its target does not exist. A target
+// that is a symbolic link itself is not followed.
+static bool files_link_target_path(String path, Arena *arena, String *target_path) {
+    const char *c_path = string_to_c_string(path, arena);
+    char target[PATH_MAX];
+    if (c_path == nullptr) return false;
+    ssize_t target_size = readlink(c_path, target, sizeof(target));
+    if (target_size <= 0 || (uint64_t)target_size >= sizeof(target)) return false;
+    String target_text = {(const uint8_t *)target, (uint64_t)target_size};
+    String name = path_file_name(target_text);
+    String directory = path_directory(target_text);
+    if (target[0] != '/') {
+        directory = directory.size > 0 ? path_join(path_directory(path), directory, arena) : path_directory(path);
+    }
+    String resolved_directory = {};
+    if (name.size == 0 || directory.data == nullptr) return false;
+    if (file_path_resolve(directory, arena, &resolved_directory) != FileResult::Ok) return false;
+    *target_path = path_join(resolved_directory, name, arena);
+    return target_path->data != nullptr;
+}
+
 // Opens the file of a row in a tab of the project. A few system calls on the calling thread,
 // whatever the size of the file.
 static void files_open_row(App *app, uint32_t project_index, uint32_t row_index) {
@@ -870,12 +895,19 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
     if (result == FileResult::Ok) result = file_identity_read(resolved_path, &identity);
     if (result == FileResult::Ok && !identity.is_present) result = FileResult::NotFound;
     bool is_directory = result == FileResult::Ok && (identity.mode & S_IFMT) == S_IFDIR;
-    // The document of a file that is gone may be all that is left of it: its tab is still shown.
-    if ((result != FileResult::Ok || is_directory) && path.data != nullptr &&
-        app_document_find(app, path) != INVALID_INDEX) {
-        resolved_path = path;
-        result = FileResult::Ok;
-        is_directory = false;
+    // The document of a file that is gone may be all that is left of it: its tab is still shown,
+    // also by the row of a symbolic link to that file.
+    if ((result != FileResult::Ok || is_directory) && path.data != nullptr) {
+        String document_path = path;
+        String target_path = {};
+        if (app_document_find(app, path) == INVALID_INDEX && files_link_target_path(path, arena, &target_path)) {
+            document_path = target_path;
+        }
+        if (app_document_find(app, document_path) != INVALID_INDEX) {
+            resolved_path = document_path;
+            result = FileResult::Ok;
+            is_directory = false;
+        }
     }
     if (result != FileResult::Ok) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);
@@ -1257,14 +1289,17 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
     draw_list_pop_clip(ui->draw_list);
     arena_rewind(arena, used_size);
 
-    uint8_t hover_bytes[PROJECT_FILE_PATH_SIZE_LIMIT];
+    uint8_t hover_bytes[STATUS_MESSAGE_SIZE_LIMIT];
     StringBuilder hover_text = {hover_bytes, 0, sizeof(hover_bytes), false};
     if (hovered_row != INVALID_INDEX && kind == SidePanelTreeKind::Changes) {
         side_panel_changes_append_hover_text(tree, hovered_row, &hover_text);
     } else if (hovered_row != INVALID_INDEX) {
+        uint8_t path_bytes[PROJECT_FILE_PATH_SIZE_LIMIT];
         uint64_t path_size = 0;
-        if (tree_row_path(tree, kind, hovered_row, hover_bytes, sizeof(hover_bytes), &path_size))
-            hover_text.size = path_size;
+        if (tree_row_path(tree, kind, hovered_row, path_bytes, sizeof(path_bytes), &path_size)) {
+            status_line_append_path(&hover_text, {path_bytes, path_size});
+            if (rows->items[hovered_row].is_directory) string_builder_append_byte(&hover_text, '/');
+        }
     }
     panel_set_hover_message(app, panel, tree, hovered_row, string_builder_string(&hover_text));
 

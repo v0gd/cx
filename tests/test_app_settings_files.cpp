@@ -51,10 +51,10 @@ static void test_settings_at_start() {
     CHECK(app.settings_watch_id != INVALID_INDEX && app.atlas.font_size == app.theme.font_size);
     app_end();
 
-    // Mistakes are skipped and counted; the first one is named.
+    // Mistakes are skipped; the lines are named, and what is wrong with the first.
     write_settings("tab_width = 3\nfnot_size = 12\nindent_width = 2\nwrap_lines = maybe\nno equals sign\nfont_size = 15\n");
     app_begin(1000, 400, 1.0f, &path, 1);
-    CHECK(message_is("settings line 2: unknown key 'fnot_size' (and 2 more)"));
+    CHECK(message_is("settings: lines 2, 4, 5 cannot be used; line 2: unknown key 'fnot_size'"));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
     CHECK(app.settings.tab_width == 3 && app.settings.indent_width == 2 && !app.settings.should_wrap_lines);
     CHECK(app.atlas.font_size == 15.0f && status_has_item("2 spaces"));
@@ -120,14 +120,72 @@ static void test_themes() {
     }
     write_settings("font_family = No Such Family 4711\ntab_width = 99\n");
     app_begin(1000, 400, 1.0f, &path, 1);
-    CHECK(message_starts_with("settings line 2: ") &&
-          string_ends_with(status_line_message(&app), string_literal("(and 1 more)")));
+    CHECK(message_is("settings line 2: out of range, using the nearest allowed value for 'tab_width'; settings: the font "
+                     "family 'No Such Family 4711' does not exist or is not monospaced; the system font is used"));
     CHECK(app.atlas.is_fallback_font && app.settings.tab_width == TAB_WIDTH_LIMIT);
     app_end();
     write_settings("font_family = No Such Family 4711\n");
     app_begin(1000, 400, 1.0f, &path, 1);
     CHECK(message_is(
         "settings: the font family 'No Such Family 4711' does not exist or is not monospaced; the system font is used"));
+    app_end();
+    unlink(test_c_string(settings_path));
+}
+
+// Every line that cannot be used is named at once, for both files, and a report of the watch
+// that finds both files with the bytes they had says nothing again.
+static void test_problems_are_said_once_and_whole() {
+    String path = join(tree, "text.txt");
+    CHECK(test_file_write(path, string_literal("some text\n")));
+    const char *theme_text = "inherits = solarized\ntext = #102030\n\ncaret = white\n# a comment\nno equals sign\n"
+                             "border = #1\n\n\n\n\ntoken_keyword = #102030 heavy\n";
+    write_theme("mine", theme_text);
+    write_settings("theme = mine\n");
+    app_begin(1400, 400, 1.0f, &path, 1);
+    const char *theme_report = "theme mine: lines 1, 4, 6, 7, 12 cannot be used; line 1: unknown built-in theme 'solarized'";
+    CHECK(message_is(theme_report) && app.status_line.message_kind == MessageKind::Warning);
+    save_frame("settings_problems_all_lines_1x");
+
+    // The warning goes with the next thing the user does, as every warning does, and a report
+    // of the watch about files that did not change does not bring it back.
+    CHECK(run("key Right\nwait") && message_is(""));
+    send_settings_change();
+    CHECK(run("wait") && message_is(""));
+    write_theme("mine", theme_text);
+    write_settings("theme = mine\n");
+    send_settings_change();
+    CHECK(run("wait") && message_is(""));
+    // A file that changed is reported again, with the problems of both.
+    write_settings("theme = mine\ntab_width = many\n");
+    send_settings_change();
+    CHECK(run("wait"));
+    CHECK(message_is("settings line 2: expected a whole number, found 'many'; theme mine: lines 1, 4, 6, 7, 12 cannot be "
+                     "used; line 1: unknown built-in theme 'solarized'"));
+    CHECK(run("key Right\nwait") && message_is(""));
+    send_settings_change();
+    CHECK(run("wait") && message_is(""));
+    write_theme("mine", "text = #102030\ncaret = white\n");
+    send_settings_change();
+    CHECK(run("wait"));
+    CHECK(message_is("settings line 2: expected a whole number, found 'many'; theme mine line 2: expected a color such as "
+                     "#1E1F22, found 'white'"));
+    // Put right, the report goes; and nothing is said about files without problems that are read again.
+    write_theme("mine", "text = #102030\n");
+    write_settings("theme = mine\n");
+    send_settings_change();
+    CHECK(run("wait") && message_is(""));
+    send_settings_change();
+    CHECK(run("wait") && message_is(""));
+    app_end();
+
+    // More lines than the report holds numbers of.
+    StringBuilder many = string_builder_create(4096, &files.arena);
+    for (uint32_t index = 0; index < 40; index += 1) string_builder_append(&many, string_literal("unknown = 1\n"));
+    CHECK(file_write_all(settings_path, string_builder_string(&many)) == FileResult::Ok);
+    app_begin(1400, 400, 1.0f, &path, 1);
+    CHECK(
+        message_is("settings: lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 and 24 more cannot be used; line "
+                   "1: unknown key 'unknown'"));
     app_end();
     unlink(test_c_string(settings_path));
 }
@@ -215,6 +273,7 @@ int main() {
 
     test_settings_at_start();
     test_themes();
+    test_problems_are_said_once_and_whole();
     test_open_settings();
     test_font_size_and_soft_wrap();
 
