@@ -123,8 +123,10 @@ enum struct PlatformEventKind : uint8_t {
     // Fields: is_focused.
     WindowFocus,
     // The user asked to close the window or quit, or the system asks because of a logout, restart
-    // or shutdown. The request stays pending, and the system waits, until the application calls
-    // platform_answer_quit_request.
+    // or shutdown, or the process got SIGTERM, SIGHUP or SIGINT (Control+C in the terminal it was
+    // started from, that terminal closing); a headless process has no user to ask and ends at
+    // such a signal as every process does. The request stays pending, and the system waits, until
+    // the application calls platform_answer_quit_request.
     QuitRequest,
     // The user asked to open a file or directory: Finder, the Dock, or a drop on the window.
     // Requests the application was launched with are delivered by the first call of

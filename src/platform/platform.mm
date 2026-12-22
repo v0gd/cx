@@ -56,6 +56,12 @@ static NSAppleEventDescriptor *quit_replies[QUIT_EVENT_LIMIT];
 static NSAppleEventManagerSuspensionID quit_suspensions[QUIT_EVENT_LIMIT];
 static uint32_t quit_event_count;
 
+// The signals that end a process unless it says otherwise: with a window they ask to quit as the
+// menu does. One that the process was started with ignored (nohup) stays ignored.
+constexpr uint32_t QUIT_SIGNAL_COUNT = 3;
+static const int32_t QUIT_SIGNALS[QUIT_SIGNAL_COUNT] = {SIGTERM, SIGHUP, SIGINT};
+static dispatch_source_t quit_signal_sources[QUIT_SIGNAL_COUNT];
+
 void platform_quit_request_begin() {
     if (is_quit_request_pending) return;
     is_quit_request_pending = true;
@@ -75,6 +81,32 @@ static void quit_request_answer(bool should_quit) {
     }
     quit_event_count = 0;
     is_quit_request_pending = false;
+}
+
+static void quit_signals_create() {
+    for (uint32_t index = 0; index < QUIT_SIGNAL_COUNT; index += 1) {
+        if (signal(QUIT_SIGNALS[index], SIG_IGN) == SIG_IGN) continue;
+        dispatch_source_t source =
+            dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, (uintptr_t)QUIT_SIGNALS[index], 0, dispatch_get_main_queue());
+        if (source == nil) {
+            signal(QUIT_SIGNALS[index], SIG_DFL);
+            continue;
+        }
+        dispatch_source_set_event_handler(source, ^{
+          platform_quit_request_begin();
+        });
+        dispatch_resume(source);
+        quit_signal_sources[index] = source;
+    }
+}
+
+static void quit_signals_destroy() {
+    for (uint32_t index = 0; index < QUIT_SIGNAL_COUNT; index += 1) {
+        if (quit_signal_sources[index] == nil) continue;
+        dispatch_source_cancel(quit_signal_sources[index]);
+        quit_signal_sources[index] = nil;
+        signal(QUIT_SIGNALS[index], SIG_DFL);
+    }
 }
 
 static ClipboardResult clipboard_write_system(String text) {
@@ -476,6 +508,7 @@ bool platform_create(const PlatformOptions *options) {
         application_delegate = [PlatformApplicationDelegate new];
         NSApp.delegate = application_delegate;
         if (has_application_launched) [application_delegate installQuitEventHandler];
+        quit_signals_create();
         menu_bar_create();
         CFRunLoopSourceContext context = {};
         context.perform = first_thread_requests_run;
@@ -507,6 +540,7 @@ void platform_destroy() {
     platform_renderer_destroy();
     if (!shared->is_headless) {
         @autoreleasepool {
+            quit_signals_destroy();
             quit_request_answer(true);
             platform_window_destroy();
             CFRunLoopRemoveSource(CFRunLoopGetMain(), request_source, kCFRunLoopCommonModes);

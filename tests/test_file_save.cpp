@@ -198,9 +198,10 @@ static void test_save_keeps_metadata() {
     CHECK(chflags(test_c_string(path), UF_HIDDEN | UF_NODUMP) == 0);
     test_command_run_with_path(&files, "/bin/chmod +a 'everyone allow read,execute'", path);
     test_command_run_with_path(&files, "/bin/chmod +a 'everyone deny writeextattr'", path);
-    const char *attribute_names[] = {"user.comment",       "com.apple.metadata:kMDItemWhereFroms", "com.apple.quarantine",
-                                     "com.apple.FinderInfo", "com.apple.TextEncoding",              "cx.never#N",
-                                     "cx.content#C",       "cx.large",                             "cx.empty"};
+    const char *attribute_names[] = {"user.comment",         "com.apple.metadata:kMDItemWhereFroms", "com.apple.quarantine",
+                                     "com.apple.FinderInfo", "com.apple.TextEncoding",               "cx.never#N",
+                                     "cx.content#C",         "cx.large",                             "cx.empty",
+                                     "cx.backup#B",          "com.apple.ResourceFork"};
     constexpr uint32_t ATTRIBUTE_COUNT = sizeof(attribute_names) / sizeof(attribute_names[0]);
     uint64_t seed = 0xA77B;
     String attribute_values[ATTRIBUTE_COUNT];
@@ -217,6 +218,8 @@ static void test_save_keeps_metadata() {
         CHECK(setxattr(test_c_string(path), attribute_names[index], attribute_values[index].data, attribute_values[index].size, 0,
                        0) == 0);
     }
+    // Writing the resource fork took the bit that lends the identity of the owner away once more.
+    CHECK(chmod(test_c_string(path), 04751) == 0);
     struct timeval old_times[2] = {{1420070400, 0}, {1420070400, 250000}};
     CHECK(utimes(test_c_string(path), old_times) == 0);
     struct timespec creation_time = {1262304000, 123456000};
@@ -249,9 +252,9 @@ static void test_save_keeps_metadata() {
     CHECK(new_status.st_mtimespec.tv_sec >= now.tv_sec - 2 && new_status.st_mtimespec.tv_sec <= now.tv_sec + 60);
     CHECK(string_equals(access_control_list_text(&files, path), old_list));
     for (uint32_t index = 0; index < ATTRIBUTE_COUNT; index += 1) {
-        // The system itself says which attributes belong to the content and are not carried over.
-        bool is_kept = xattr_preserve_for_intent(attribute_names[index], XATTR_OPERATION_INTENT_SAVE) != 0 ||
-                       strcmp(attribute_names[index], "com.apple.quarantine") == 0;
+        // What the system hands on to a copy stays as well as what it hands on to a new version:
+        // what it ties to the content (the resource fork, the Finder's information) is the user's.
+        bool is_kept = strcmp(attribute_names[index], "cx.never#N") != 0 && strcmp(attribute_names[index], "cx.backup#B") != 0;
         String value = attribute_value(&files, path, attribute_names[index]);
         uint64_t failure_count_before = test_failure_count;
         CHECK((value.data != nullptr) == is_kept);
@@ -260,7 +263,8 @@ static void test_save_keeps_metadata() {
     }
     CHECK(attribute_value(&files, path, "user.comment").data != nullptr);
     CHECK(attribute_value(&files, path, "cx.large").size == 300000);
-    CHECK(attribute_value(&files, path, "com.apple.FinderInfo").data == nullptr);
+    CHECK(attribute_value(&files, path, "com.apple.FinderInfo").size == 32);
+    CHECK(attribute_value(&files, path, "com.apple.ResourceFork").size == 30);
     CHECK(attribute_value(&files, path, "cx.never#N").data == nullptr);
 
     // An attribute at the limit is carried over, one byte more is not.

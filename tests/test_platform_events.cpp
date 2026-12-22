@@ -1938,6 +1938,22 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         CHECK(window_find_event(PlatformEventKind::QuitRequest, "the quit Apple event as QuitRequest; refused, the process goes on") != nullptr);
         platform_answer_quit_request(false);
     }
+
+    // The signals that would end the process ask as the menu does.
+    const int32_t quit_signals[] = {SIGTERM, SIGHUP, SIGINT};
+    for (uint32_t signal_index = 0; signal_index < 3; signal_index += 1) {
+        kill(getpid(), quit_signals[signal_index]);
+        uint64_t wait_start = time_now_nanoseconds();
+        const PlatformEvent *quit_request = nullptr;
+        while (quit_request == nullptr && seconds_since(wait_start) < PATIENCE_SECONDS) {
+            window_collect_events(start_nanoseconds, 0.05);
+            for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
+                if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
+            }
+        }
+        CHECK(window_find_event(PlatformEventKind::QuitRequest, "a signal as QuitRequest; refused, the process goes on") != nullptr);
+        platform_answer_quit_request(false);
+    }
 }
 
 static void window_check_clipboard() {

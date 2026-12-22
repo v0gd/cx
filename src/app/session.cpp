@@ -1,6 +1,7 @@
 #include "app/session.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "app/app.h"
@@ -279,6 +280,17 @@ static bool session_set_file_aside(String path, Arena *scratch) {
     return is_set_aside;
 }
 
+// file_write_all, and the file for the user alone afterwards. Uses `scratch`.
+static FileResult session_file_write(String path, String text, Arena *scratch) {
+    FileResult result = file_write_all(path, text);
+    if (result != FileResult::Ok) return result;
+    uint64_t used_size = scratch->used_size;
+    const char *name = string_to_c_string(path, scratch);
+    if (name != nullptr) chmod(name, 0600);
+    arena_rewind(scratch, used_size);
+    return result;
+}
+
 static void session_execute_write(Job *job) {
     const SessionJobParameters *parameters = &job->session_parameters;
     SessionJobResult *result = &job->session_result;
@@ -298,7 +310,7 @@ static void session_execute_write(Job *job) {
         return;
     }
     if (parameters->should_set_file_aside) result->is_file_set_aside = session_set_file_aside(path, &job->arena);
-    result->write_result = file_write_all(path, text);
+    result->write_result = session_file_write(path, text, &job->arena);
     result->is_written = result->write_result == FileResult::Ok;
 }
 
@@ -406,7 +418,7 @@ void session_destroy(App *app) {
         bool is_same = session->written_text.data != nullptr && string_equals(text, session->written_text);
         if (has_text && !is_same && session_file_path(&session->scratch, &path) == FileResult::Ok) {
             if (session->should_set_file_aside) session_set_file_aside(path, &session->scratch);
-            file_write_all(path, text);
+            session_file_write(path, text, &session->scratch);
         }
     }
     array_destroy(&session->tab_states);

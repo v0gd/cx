@@ -341,7 +341,8 @@ static void attributes_keep(FileOperations *operations, int32_t old_descriptor, 
     for (int64_t name_offset = 0; name_offset < names_size;) {
         const char *name = names + name_offset;
         name_offset += (int64_t)strlen(name) + 1;
-        if (xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) == 0 && strcmp(name, "com.apple.quarantine") != 0) {
+        if (xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) == 0 &&
+            xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_COPY) == 0) {
             continue;
         }
         int64_t value_size = file_operation_read_attribute(operations, old_descriptor, name, nullptr, 0);
@@ -449,10 +450,19 @@ static FileResult save_put_in_place(Save *save, const char *temporary_name, uint
     return FileResult::Ok;
 }
 
-static FileResult save_swap_in(Save *save, const char *temporary_name, uint32_t volume_interfaces) {
+static FileResult save_swap_in(Save *save, const char *temporary_name, const struct stat *temporary_status,
+                               uint32_t volume_interfaces) {
     FileOperations *operations = save->operations;
     const FileSaveRequest *request = save->request;
     const FileTarget *target = &save->target;
+    if (!request->should_overwrite_changed_file) {
+        struct stat status;
+        if (file_operation_read_status_at(operations, target->directory_descriptor, target->name, &status) != 0) {
+            return errno == ENOENT ? FileResult::ChangedOnDisk : file_result_from_errno(errno);
+        }
+        FileIdentity identity = file_identity_from_status(&status);
+        if (!file_identity_equals(&identity, &request->expected_identity)) return FileResult::ChangedOnDisk;
+    }
     if ((volume_interfaces & VOL_CAP_INT_RENAME_SWAP) != 0) {
         if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) == 0) {
             FileResult result = FileResult::Ok;
@@ -475,6 +485,16 @@ static FileResult save_swap_in(Save *save, const char *temporary_name, uint32_t 
             if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, RENAME_SWAP) != 0) {
                 return FileResult::Ok;
             }
+            // Whoever replaced or wrote the path while it held the new file meant the path: what
+            // came back under the temporary name is theirs then, and returns to the path.
+            struct stat returned_status;
+            if (file_operation_read_status_at(operations, target->directory_descriptor, temporary_name, &returned_status) == 0) {
+                FileIdentity returned_identity = file_identity_from_status(&returned_status);
+                FileIdentity temporary_identity = file_identity_from_status(temporary_status);
+                if (!file_identity_equals(&returned_identity, &temporary_identity)) {
+                    file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, 0);
+                }
+            }
             return result;
         }
         if (errno == ENOENT) {
@@ -482,14 +502,6 @@ static FileResult save_swap_in(Save *save, const char *temporary_name, uint32_t 
             return save_put_in_place(save, temporary_name, volume_interfaces);
         }
         if (errno != ENOTSUP) return file_result_from_errno(errno);
-    }
-    if (!request->should_overwrite_changed_file) {
-        struct stat status;
-        if (file_operation_read_status_at(operations, target->directory_descriptor, target->name, &status) != 0) {
-            return errno == ENOENT ? FileResult::ChangedOnDisk : file_result_from_errno(errno);
-        }
-        FileIdentity identity = file_identity_from_status(&status);
-        if (!file_identity_equals(&identity, &request->expected_identity)) return FileResult::ChangedOnDisk;
     }
     if (file_operation_rename(operations, target->directory_descriptor, temporary_name, target->name, 0) != 0) {
         return file_result_from_errno(errno);
@@ -545,7 +557,7 @@ static FileResult save_replace(Save *save, bool *is_refused) {
     }
     if (result == FileResult::Ok && job_control_is_cancel_requested(save->control)) result = FileResult::Cancelled;
     if (result == FileResult::Ok) {
-        result = target->has_old_file ? save_swap_in(save, temporary_name, volume_interfaces)
+        result = target->has_old_file ? save_swap_in(save, temporary_name, &status, volume_interfaces)
                                       : save_put_in_place(save, temporary_name, volume_interfaces);
         *is_refused = result == FileResult::AccessDenied && target->has_old_file;
     }

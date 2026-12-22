@@ -194,8 +194,10 @@ struct FileSaveOutcome {
 //   3. Reads the temporary file back and compares it with what the snapshot encodes to:
 //      VerifyFailed on a difference.
 //   4. Gives the temporary file, in this order: every extended attribute of the old file that
-//      xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SAVE) keeps, plus
-//      com.apple.quarantine (first, because the permission bits and the access control list may
+//      xattr_preserve_for_intent keeps for XATTR_OPERATION_INTENT_SAVE or for
+//      XATTR_OPERATION_INTENT_COPY, which leaves out only what the system hands on to neither:
+//      the resource fork, the Finder's information and com.apple.quarantine belong to the file
+//      and stay (first, because the permission bits and the access control list may
 //      forbid writing them), its owner and group (fchown; when they cannot be kept the save goes on
 //      and has_changed_owner is set), its permission bits (fchmod), its flags UF_HIDDEN and
 //      UF_NODUMP (fchflags), its creation time (fsetattrlist with ATTR_CMN_CRTIME) and its access
@@ -213,13 +215,16 @@ struct FileSaveOutcome {
 //      could lead to another file by then.
 //   5. Checks again and replaces in one step where the volume can. A file expected not to exist is
 //      put in place with renamex_np(RENAME_EXCL) on a volume with VOL_CAP_INT_RENAME_EXCL; EEXIST
-//      gives ChangedOnDisk. Otherwise, on a
+//      gives ChangedOnDisk. Otherwise stat() once more (ChangedOnDisk when the file is not
+//      expected_identity and should_overwrite_changed_file is false, with nothing swapped), then, on a
 //      volume with VOL_CAP_INT_RENAME_SWAP: renamex_np(RENAME_SWAP), then fstatat() of the old file,
 //      now under the temporary name; when it is not expected_identity and
 //      should_overwrite_changed_file is false, the two are swapped back and the result is
-//      ChangedOnDisk, else the old file is unlinked. Without the capability the step needs, or when
-//      the call answers ENOTSUP all the same: stat() once more
-//      directly before rename(). Then the directory is forced to stable storage. The rename is the
+//      ChangedOnDisk, else the old file is unlinked. What comes back under the temporary name
+//      from a swap back is removed only when it is the temporary file as it was written: when
+//      another program replaced or wrote the path meanwhile, its file returns to the path.
+//      Without the capability the step needs, or when the call answers ENOTSUP all the same:
+//      rename(). Then the directory is forced to stable storage. The rename is the
 //      point of no return: from then on cancel requests are ignored, and a failure to sync the
 //      directory does not change the result, which is Ok.
 //
@@ -309,19 +314,23 @@ FileResult user_directory_path(UserDirectory directory, Arena *arena, String *pa
 // error would (EIO, the call is not made), or ends the process on the spot the way a crash would
 // (SIGKILL before the call is made; a test runs that in a child process and looks at what is left),
 // or fails as something the file system does not support (ENOTSUP, the call is not made, and a
-// sync does not go on to fsync()).
+// sync does not go on to fsync()), or waits (before that call and before every call after it, it
+// writes a byte to file_fault_wait_descriptors[0] and reads one from file_fault_wait_descriptors[1];
+// a test that holds the other ends changes files as another program would between the two).
 // A call and its repetitions after a signal or a short transfer are one operation; close() is none.
 enum struct FileFaultKind : uint8_t {
     None,
     Fail,
     Exit,
     Unsupported,
+    Wait,
 };
 struct FileFault {
     FileFaultKind kind;
     uint64_t operation_index;
 };
 extern FileFault file_fault;
+extern int32_t file_fault_wait_descriptors[2];
 // How many operations the most recent file_save or file_write_all counted, for a test to learn
 // from a call without a fault which indices exist.
 extern std::atomic<uint64_t> file_fault_operation_count;

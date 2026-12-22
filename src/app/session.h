@@ -23,7 +23,8 @@ struct Job;
 // tab is kept as its file.
 //
 // The session file is "session" in the user's state directory (user_directory_path), replaced as
-// a whole by file_write_all. It is written SESSION_WRITE_DELAY_NANOSECONDS after the last
+// a whole by file_write_all and given mode 0600 after every write, because it names the user's
+// files. It is written SESSION_WRITE_DELAY_NANOSECONDS after the last
 // session_request_write and once more when the application ends; never when its text would be
 // what the file holds already, so an idle editor writes nothing. While a session is still being
 // restored, the tabs of it that wait to be opened are part of what is written, behind the tabs

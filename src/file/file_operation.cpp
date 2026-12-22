@@ -12,6 +12,7 @@
 #include "base/string.h"
 
 FileFault file_fault = {};
+int32_t file_fault_wait_descriptors[2] = {-1, -1};
 std::atomic<uint64_t> file_fault_operation_count = {};
 
 // pread() and pwrite() refuse more than INT_MAX bytes in one call.
@@ -61,6 +62,18 @@ bool file_operation_is_failing(FileOperations *operations) {
     if (operations == nullptr) return false;
     uint64_t operation_index = operations->count;
     operations->count += 1;
+    if (file_fault.kind == FileFaultKind::Wait) {
+        if (operation_index < file_fault.operation_index) return false;
+        uint8_t byte = 0;
+        ssize_t result;
+        do {
+            result = write(file_fault_wait_descriptors[0], &byte, 1);
+        } while (result < 0 && errno == EINTR);
+        do {
+            result = read(file_fault_wait_descriptors[1], &byte, 1);
+        } while (result < 0 && errno == EINTR);
+        return false;
+    }
     if (file_fault.kind == FileFaultKind::None || file_fault.operation_index != operation_index) return false;
     if (file_fault.kind == FileFaultKind::Exit) {
         kill(getpid(), SIGKILL);

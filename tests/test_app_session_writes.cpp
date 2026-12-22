@@ -214,6 +214,29 @@ static void test_idle_editor_writes_nothing() {
     CHECK(test_identity_is_exactly(&identity, &later_identity));
 }
 
+// The session file names the user's files: it is for the user alone, whatever the umask is and
+// whatever bits an older file had.
+static void test_session_file_is_for_the_user_alone() {
+    String directory = make_directory("alone");
+    String paths[] = {make_file(directory, "alone.txt", make_lines("alone", 30))};
+    mode_t old_mask = umask(0);
+    app_begin(900, 500, 2.0f, paths, 1);
+    CHECK(run("key Down\nwait"));
+    session_pass_delay();
+    struct stat status;
+    CHECK(stat(test_c_string(session_file()), &status) == 0 && (status.st_mode & 07777) == 0600);
+    CHECK(chmod(test_c_string(session_file()), 0664) == 0);
+    CHECK(run("key Down\nwait"));
+    session_pass_delay();
+    CHECK(stat(test_c_string(session_file()), &status) == 0 && (status.st_mode & 07777) == 0600);
+    // The write at the end as well.
+    CHECK(chmod(test_c_string(session_file()), 0664) == 0);
+    CHECK(run("key Down\nwait"));
+    app_end();
+    CHECK(stat(test_c_string(session_file()), &status) == 0 && (status.st_mode & 07777) == 0600);
+    umask(old_mask);
+}
+
 // The state directory is a file, and then a link to nowhere: the session is not written, which
 // is said once; the editor works, and the file that is in the way is left as it is.
 static void test_state_directory_in_the_way() {
@@ -348,6 +371,7 @@ int main(int argument_count, char **arguments) {
     app_tests_begin();
     test_killed_while_writing();
     test_idle_editor_writes_nothing();
+    test_session_file_is_for_the_user_alone();
     test_state_directory_in_the_way();
     test_state_directory_on_a_full_volume();
     test_end_while_saving_and_asking();
