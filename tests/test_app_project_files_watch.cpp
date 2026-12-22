@@ -2,7 +2,10 @@
 #include "test_app_project_files_model.h"
 
 // The watch of the platform left on: what the system reports for real changes must be enough for
-// the index to equal the model again, and a project in which nothing changes starts no build.
+// the index to equal the model again, and a project of which the system reports nothing starts no
+// build. A busy system reports a change many seconds late and after younger ones (the report of a
+// step was seen 35 s after the report of a directory that was made a second later), so no check
+// here takes a report for proof that the older ones have arrived.
 
 static Arena model_arena;
 static Arena tree_arena;
@@ -25,6 +28,23 @@ static void run_for(uint64_t nanoseconds) {
         app_run_frame(&app, events, event_count);
         app_run_until_idle(&app);
     }
+}
+
+// One frame with what the platform reports within `seconds`, with the time of the application
+// advanced to what is due as app_run_until_idle does. Returns how many reports of watches the
+// frame took.
+static uint32_t run_frame_counting_reports(double seconds) {
+    static PlatformEvent events[64];
+    if (app_wait_timeout_seconds(&app) > 0.0 && app.jobs.started_count == 0) {
+        app.headless_time_nanoseconds = maximum(app.headless_time_nanoseconds, app.next_due_nanoseconds);
+    }
+    uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(64, app_event_capacity(&app)), seconds);
+    uint32_t report_count = 0;
+    for (uint32_t index = 0; index < event_count; index += 1) {
+        if (events[index].kind == PlatformEventKind::DirectoryChange) report_count += 1;
+    }
+    app_run_frame(&app, events, event_count);
+    return report_count;
 }
 
 // Runs until the index of the project says that its directory cannot be read, however long a
@@ -57,9 +77,9 @@ static void test_changes_reported_by_the_system() {
     uint32_t project_index = app.active_project_index;
     const ProjectFiles *project_files = &app.projects[project_index].files;
     CHECK(app.projects[project_index].watch_id != INVALID_INDEX);
-    // What creating the tree still reports arrives before the first step.
+    // The watch reports before the first step.
     app_watch_settle(project_index);
-    CHECK(project_equals_tree(project_index, root));
+    CHECK(run_until_equal(project_index, root));
 
     const char *const steps[] = {
         // A directory renamed with its content, and two that change places.
@@ -90,11 +110,21 @@ static void test_changes_reported_by_the_system() {
         if (!is_equal) fprintf(stderr, "after: %s\n", steps[step]);
     }
 
-    // Ten seconds in which nothing changes: no build. Everything the steps made the system report
-    // has arrived, so a busy machine brings no late report into these seconds.
-    uint64_t build_count = project_files->build_count;
-    uint64_t generation = project_files_index(&app, project_index)->generation;
-    run_for(10000000000ull);
+    // Ten seconds in which the system reports nothing: no build. A report of the steps that comes
+    // late starts the seconds anew.
+    uint64_t build_count = 0;
+    uint64_t generation = 0;
+    bool is_quiet = false;
+    uint64_t quiet_start = time_now_nanoseconds();
+    while (!is_quiet && test_seconds_since(quiet_start) < TEST_PATIENCE_SECONDS) {
+        app_run_until_idle(&app);
+        build_count = project_files->build_count;
+        generation = project_files_index(&app, project_index)->generation;
+        is_quiet = true;
+        uint64_t start = time_now_nanoseconds();
+        while (is_quiet && test_seconds_since(start) < 10.0) is_quiet = run_frame_counting_reports(0.02) == 0;
+    }
+    CHECK(is_quiet);
     CHECK(project_files->build_count == build_count && !project_files_is_building(&app, project_index));
     CHECK(project_files_index(&app, project_index)->generation == generation);
 
@@ -117,8 +147,8 @@ static void test_changes_reported_by_the_system() {
     build_count = project_files->build_count;
     test_git_run(arena, root, "touch again/more");
     app_watch_settle(project_index);
-    CHECK(project_file_index_find(project_files_index(&app, project_index), string_literal("again/more")) != INVALID_INDEX);
     CHECK(run_until_equal(project_index, root));
+    CHECK(project_file_index_find(project_files_index(&app, project_index), string_literal("again/more")) != INVALID_INDEX);
     app_end();
     arena_rewind(arena, 0);
 }
