@@ -1698,7 +1698,12 @@ static void test_reserve_beside_other_threads() {
     uint64_t save_failure_count = 0;
     uint64_t random_state = 0x5a7e;
     uint64_t started_count = 0;
-    for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
+    uint32_t round_count = 0;
+    uint64_t rounds_start = time_now_nanoseconds();
+    // A busy machine delays the starts: the rounds go on until enough of them have asked the system.
+    while (round_count < ROUND_COUNT ||
+           ((platform_test_asked_watch_start_count() < 8 || started_count < 4) && deadline_is_ahead(rounds_start))) {
+        round_count += 1;
         int32_t descriptors[SAVE_DESCRIPTOR_COUNT];
         for (uint32_t index = 0; index < SAVE_DESCRIPTOR_COUNT; index += 1) {
             descriptors[index] = dup(0);
@@ -1724,7 +1729,7 @@ static void test_reserve_beside_other_threads() {
     printf("measure: beside a thread that held up to %u descriptors in %llu rounds, %llu starts of watches asked the system "
            "under a limit of %llu open files; %llu of %u times fourteen descriptors could not be opened\n",
            HOG_DESCRIPTOR_LIMIT, (unsigned long long)hog_round_count.load(), (unsigned long long)asked_count,
-           (unsigned long long)limit, (unsigned long long)save_failure_count, ROUND_COUNT);
+           (unsigned long long)limit, (unsigned long long)save_failure_count, round_count);
     CHECK(save_failure_count == 0 && hog_failure_count.load() == 0);
     CHECK(asked_count >= 8 && started_count >= 4 && hog_round_count.load() > ROUND_COUNT / 4);
     hooks_reset();
