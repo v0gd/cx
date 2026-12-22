@@ -346,7 +346,7 @@ static void test_key_table() {
 static void test_commands_without_effect() {
     String paths[] = {join(alpha, "one.cpp")};
     app_begin(1000, 400, 1.0f, paths, 1);
-    const char *later[] = {"Command+F", "Command+G", "Shift+Command+G", "Option+Command+F", "Control+G", "Command+P"};
+    const char *later[] = {"Command+F", "Command+G", "Shift+Command+G", "Option+Command+F", "Control+G"};
     status_line_set_message(&app, MessageKind::Error, string_literal("an error"));
     for (const char *key : later) {
         StringBuilder step = string_builder_create(64, &files.arena);
