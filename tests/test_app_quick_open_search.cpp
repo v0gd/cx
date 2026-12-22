@@ -389,7 +389,8 @@ static void test_one_letter_pattern() {
            slowest_byte, slowest_milliseconds);
 }
 
-// A pattern at its limit over paths that it matches in very many ways: the most work a file can be.
+// A pattern at its limit over paths that it matches in very many ways, beyond
+// QUICK_OPEN_PLACE_LIMIT: each is given the score of its last placement.
 static void test_maximum_pattern() {
     uint64_t seed = 0x80;
     uint32_t file_count = test_is_measuring() ? 20000 : 600;

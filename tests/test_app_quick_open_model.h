@@ -84,19 +84,6 @@ static inline bool model_is_match(String pattern, String path) {
     return placed_count == pattern.size;
 }
 
-static inline bool model_match(String pattern, String path, int32_t *score) {
-    *score = 0;
-    if (!model_is_match(pattern, path)) return false;
-    String text = model_scored_text(path);
-    for (uint64_t index = 0; index <= pattern.size; index += 1) memset(model_is_known[index], 0, text.size + 1);
-    uint64_t name_offset = model_name_offset(text);
-    for (uint64_t offset = 0; offset < text.size; offset += 1) {
-        model_text_points[offset] = (int8_t)model_points(text, name_offset, offset);
-    }
-    *score = model_best_score(pattern, text, 0, 0);
-    return true;
-}
-
 // The score of the placement `offsets` of `pattern` in `path`, or MODEL_SCORE_NONE when it is not
 // a placement in the scored bytes of the path.
 static inline int32_t model_placement_score(String pattern, String path, const uint32_t *offsets) {
@@ -113,6 +100,35 @@ static inline int32_t model_placement_score(String pattern, String path, const u
         if (index > 0 && offset == (uint64_t)offsets[index - 1] + 1) score += QUICK_OPEN_SCORE_CONSECUTIVE;
     }
     return score;
+}
+
+static inline bool model_match(String pattern, String path, int32_t *score) {
+    *score = 0;
+    if (!model_is_match(pattern, path)) return false;
+    String text = model_scored_text(path);
+    for (uint64_t index = 0; index <= pattern.size; index += 1) memset(model_is_known[index], 0, text.size + 1);
+    uint64_t name_offset = model_name_offset(text);
+    for (uint64_t offset = 0; offset < text.size; offset += 1) {
+        model_text_points[offset] = (int8_t)model_points(text, name_offset, offset);
+    }
+    *score = model_best_score(pattern, text, 0, 0);
+    // With more places than QUICK_OPEN_PLACE_LIMIT the score is that of the last place of each byte.
+    uint32_t last_offsets[QUICK_OPEN_PATTERN_SIZE_LIMIT];
+    uint64_t place_count = 0;
+    uint64_t first_offset = 0;
+    uint64_t last_offset = text.size;
+    for (uint64_t index = pattern.size; index > 0; index -= 1) {
+        last_offset -= 1;
+        while (model_lower(pattern.data[index - 1]) != model_lower(text.data[last_offset])) last_offset -= 1;
+        last_offsets[index - 1] = (uint32_t)(path.size - text.size + last_offset);
+    }
+    for (uint64_t index = 0; index < pattern.size; index += 1) {
+        while (model_lower(pattern.data[index]) != model_lower(text.data[first_offset])) first_offset += 1;
+        place_count += last_offsets[index] - (path.size - text.size) - first_offset + 1;
+        first_offset += 1;
+    }
+    if (place_count > QUICK_OPEN_PLACE_LIMIT) *score = model_placement_score(pattern, path, last_offsets);
+    return true;
 }
 
 struct ModelMatch {

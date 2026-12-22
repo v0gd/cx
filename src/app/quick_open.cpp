@@ -74,6 +74,12 @@ static void quick_open_close(App *app) {
     quick_open->is_choice_waiting = false;
     quick_open->row_count = 0;
     if (quick_open->has_job) job_request_cancel(app, quick_open->job_index);
+    if (quick_open->field.composition_size > 0) platform_end_text_composition();
+    ui_text_field_set_composition(&quick_open->field, {});
+    // The input method is back at the caret of the editor area, which tells only what changes.
+    Rectangle editor_caret = app->editing.text_input_rectangle;
+    if (editor_caret.height > 0.0f) platform_set_text_input_rectangle(editor_caret);
+    quick_open->text_input_rectangle = {};
     if (app->focus == Focus::QuickOpen) app->focus = Focus::EditorArea;
     app->is_draw_needed = true;
 }
@@ -337,6 +343,8 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
         quick_open_close(app);
         return true;
     }
+    // The caret of the field does not blink away under the typing.
+    app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     if (event->kind == PlatformEventKind::TextInput) {
         ui_text_field_insert_text(&quick_open->field, event->text);
         return true;
@@ -350,7 +358,8 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
     Key key = event->key;
     uint8_t modifiers = event->modifiers;
     int64_t page_row_count = maximum<uint32_t>(quick_open->visible_row_count, 1);
-    if (key == Key::Escape) {
+    const KeyBinding *binding = command_find_key_binding(key, modifiers);
+    if (key == Key::Escape || (binding != nullptr && binding->command == Command::QuickOpen)) {
         quick_open_close(app);
     } else if (key == Key::Return) {
         status_line_dismiss_problem(app);
@@ -369,8 +378,8 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
         quick_open_copy_field(app, key == Key::X);
     } else if (key == Key::V && modifiers == MODIFIER_COMMAND) {
         quick_open_paste_field(app);
-    } else if (!ui_text_field_handle_key(&quick_open->field, key, modifiers)) {
-        return (modifiers & (MODIFIER_COMMAND | MODIFIER_CONTROL)) == 0;
+    } else {
+        ui_text_field_handle_key(&quick_open->field, key, modifiers);
     }
     return true;
 }
@@ -406,6 +415,7 @@ bool quick_open_handle_command(App *app, Command command) {
     quick_open->should_show_selected_row = false;
     quick_open_list_tabs(app);
     app->focus = Focus::QuickOpen;
+    app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
     app->is_draw_needed = true;
     return true;
 }
@@ -522,7 +532,10 @@ void quick_open_handle_job(App *app, uint32_t job_index) {
     project_files_return_index(app, parameters->index);
     ASSERT(quick_open->has_job && quick_open->job_index == job_index);
     quick_open->has_job = false;
-    if (app->is_closing || !quick_open->is_open) return;
+    if (app->is_closing || !quick_open->is_open || !quick_open_has_project(app)) return;
+    // Text that came in this frame is in the field already: what was found for the text before it
+    // is not shown, and a Return before it does not open a row of it.
+    quick_open_follow_field(app);
     String pattern = {parameters->pattern, parameters->pattern_size};
     bool is_wanted = quick_open->project_index == job->project_index &&
                      quick_open->project_generation == parameters->project_generation &&
@@ -676,6 +689,17 @@ static void quick_open_append_note(const QuickOpen *quick_open, StringBuilder *t
     }
 }
 
+// Where the caret of the field stands in front of a composition, as ui_text_field has drawn it.
+static Rectangle field_caret_rectangle(const Ui *ui, Rectangle rectangle, const UiTextField *field) {
+    const UiMetrics *metrics = &ui->metrics;
+    uint32_t caret_cell = text_cell_count(string_slice(ui_text_field_text(field), 0, field->caret_offset));
+    float text_x = floorf(rectangle.x + metrics->border + metrics->padding_x);
+    float x = text_x + (float)(caret_cell - minimum(caret_cell, field->first_cell)) * metrics->cell_width;
+    float right = rectangle.x + rectangle.width - metrics->border - metrics->padding_x;
+    return {minimum(x, maximum(right, text_x)), floorf(rectangle.y + (rectangle.height - metrics->cell_height) / 2.0f),
+            metrics->cell_width, metrics->cell_height};
+}
+
 void quick_open_draw(App *app, Rectangle rectangle) {
     QuickOpen *quick_open = &app->quick_open;
     if (!quick_open->is_open) return;
@@ -685,24 +709,27 @@ void quick_open_draw(App *app, Rectangle rectangle) {
     float gap = floorf(metrics->row_height / 2.0f);
     float room_cell_count = floorf((rectangle.width - frame_width) / metrics->cell_width);
     uint32_t cell_count = (uint32_t)clamp(room_cell_count, 1.0f, (float)QUICK_OPEN_CELL_LIMIT);
-    float width = minimum((float)cell_count * metrics->cell_width + frame_width, rectangle.width);
-    float x = floorf(rectangle.x + (rectangle.width - width) / 2.0f);
-    // Right below the title strip: half a row lower, its edge would cut through the labels of
-    // the strips below.
-    float y = rectangle.y + app->layout.title_strip.height;
+    // The rows that have room below the title strip, under the field.
+    float room_height = rectangle.height - app->layout.title_strip.height - 2.0f * (metrics->border + gap);
+    float room_row_count = floorf(room_height / metrics->row_height) - 1.0f;
+    uint32_t visible_row_limit = (uint32_t)clamp(room_row_count, 0.0f, (float)QUICK_OPEN_VISIBLE_ROW_LIMIT);
+    // The place of the popup with all the rows it can have: the field stays where it is while the
+    // rows come and go.
+    Rectangle full = app_popup_rectangle(app, cell_count, visible_row_limit + 1);
+    float x = full.x;
+    float y = full.y;
+    float width = full.width;
     float field_y = y + metrics->border + gap;
     float list_y = field_y + metrics->row_height + gap;
 
     // A row that says why there are none stands in for the rows.
     bool has_notice = quick_open->is_pattern_too_long || (quick_open->row_count == 0 && quick_open->pattern_size > 0 &&
                                                           quick_open_has_current_rows(quick_open));
-    float room_row_count = floorf((rectangle.y + rectangle.height - list_y - metrics->border) / metrics->row_height);
-    uint32_t visible_row_limit = (uint32_t)clamp(room_row_count, 0.0f, (float)QUICK_OPEN_VISIBLE_ROW_LIMIT);
     uint32_t visible_row_count = minimum(has_notice ? 1u : quick_open->row_count, visible_row_limit);
     quick_open->visible_row_count = visible_row_count;
     float list_height = (float)visible_row_count * metrics->row_height;
     float height = list_y + list_height + metrics->border - y;
-    Rectangle popup = {x, y, width, minimum(height, maximum(rectangle.y + rectangle.height - y, 0.0f))};
+    Rectangle popup = {x, y, width, minimum(height, full.height)};
 
     bool was_pressed_outside = ui_popup_begin(ui, ui_id(string_literal("quick open"), 0), popup);
     uint8_t note_bytes[64];
@@ -718,6 +745,11 @@ void quick_open_draw(App *app, Rectangle rectangle) {
                        metrics->row_height};
     ui_text_field(ui, ui_id(string_literal("quick open field"), 0), field, &quick_open->field,
                   app->focus == Focus::QuickOpen, string_literal("open a file by a part of its path"));
+    if (app->focus == Focus::QuickOpen) {
+        // Told in every frame: the editor area below may have told its own caret since.
+        quick_open->text_input_rectangle = field_caret_rectangle(ui, field, &quick_open->field);
+        platform_set_text_input_rectangle(quick_open->text_input_rectangle);
+    }
     if (note_cell_count > 0 && note_cell_count < reserved_cell_count) {
         ui_text(ui, field.x + field.width + metrics->cell_width, field_y + metrics->padding_y,
                 string_builder_string(&note_text), ThemeColor::TextDim, FontStyle::Regular, note_cell_count);

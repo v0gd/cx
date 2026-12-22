@@ -5,6 +5,7 @@
 
 #include "app/quick_open.h"
 #include "app_test_helpers.h"
+#include "platform/platform_test.h"
 #include "test_app_quick_open_model.h"
 #include "test_git_fixture.h"
 
@@ -115,12 +116,13 @@ static void send_key(Key key, uint8_t modifiers) {
     app_run_frame(&app, &event, 1);
 }
 
+// Reports that `directory` of the active project changed, the way its watch does, and runs the
+// frame that receives it: no test waits for the system to notice a change.
 static void send_directory_change(String directory) {
-    PlatformEvent event = {};
-    event.kind = PlatformEventKind::DirectoryChange;
-    event.watch_id = app.projects[app.active_project_index].watch_id;
-    event.text = directory;
-    app_run_frame(&app, &event, 1);
+    platform_test_add_watch_change(app.projects[app.active_project_index].watch_id, directory, false);
+    PlatformEvent events[64];
+    uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(64, app_event_capacity(&app)), 0.0);
+    app_run_frame(&app, events, event_count);
 }
 
 // Replaces the text of the field and waits for the rows.

@@ -15,12 +15,16 @@ struct App;
 struct Job;
 
 // Quick open: the popup that opens a file of the active project by typing a part of its path.
-// Command+P opens it right below the title strip: a text field and below it the best matches, one
-// row each, the file name first and its directory behind it in dim text, the matched bytes
-// emphasized. With an empty field the rows are the tabs of the project, the one shown most
-// recently first and without the active one, so that Command+P, Return goes back to the previous
-// file. More rows than QUICK_OPEN_VISIBLE_ROW_LIMIT scroll, with the wheel, the scrollbar and the
-// selected row.
+// Command+P opens it: a text field and below it the best matches, one row each, the file name
+// first and its directory behind it in dim text, the matched bytes emphasized. With an empty field
+// the rows are the tabs of the project, the one shown most recently first and without the active
+// one, so that Command+P, Return goes back to the previous file; tabs that were never shown follow
+// in the order of the tab strip. More rows than QUICK_OPEN_VISIBLE_ROW_LIMIT scroll, with the
+// wheel, the scrollbar and the selected row.
+//
+// The popup stands where every popup stands (app_popup_rectangle), at the place of the popup with
+// all the rows the window has room for below the title strip: the field keeps its place while
+// rows come and go, and a popup with few rows ends higher than its place does.
 //
 // Beside the field, in a popup wide enough for both, stands what the rows are: "231 of 48,210
 // files", the files that match of those that were searched; "searching" while the rows are not
@@ -29,16 +33,20 @@ struct Job;
 //
 // Keys while it is open: Up, Down, PageUp and PageDown move the selected row (Command+Up and
 // Command+Down to the first and the last); Return, or a press on a row, opens the file of the row
-// in a tab (app_open_path), or shows its tab, and closes the popup; Escape, Command+P and a press
-// beside the popup close it. Return while the search for the pattern still runs opens the first
-// row when the rows arrive, so that typing and Return never opens a row of the pattern before.
-// Command+X, Command+C and Command+V are the clipboard of the field. Every other key with Command
-// or Control is a command of the key table like anywhere else; the rest is swallowed.
+// in a tab (app_open_path), or shows its tab, and closes the popup; Escape, the key of the command
+// QuickOpen (Command+P) and a press beside the popup close it. A file that cannot be opened, or
+// has no room in the tab strip, leaves the popup open under the message that says why. Return
+// while the search for the pattern still runs opens the first row when the rows arrive, so that
+// typing and Return never opens a row of the pattern before. Command+X, Command+C and Command+V
+// are the clipboard of the field. Every other key is the field's or does nothing: what lies below
+// a popup reacts to no key until the popup is dismissed, as it reacts to no press (ui_popup_begin).
 //
 // A text that ends in ":<line>" or ":<line>:<column>" opens the file at that place: the line
 // counts from 1 and a larger one is the last line; the column counts clusters from 1 as the status
-// line does, within the first SEGMENT_SIZE_LIMIT bytes of the line. The colon, the numbers and a
-// suffix that is still being typed ("name:", "name:12:") are not part of the pattern. With an
+// line does, within the first SEGMENT_SIZE_LIMIT bytes of the line, and a larger one is the end of
+// the line; 0 counts as 1. The colon, the numbers and a suffix that is still being typed ("name:",
+// "name:12:") are not part of the pattern; of more than two numbers the last two are the place
+// ("a:1:2:3" is the pattern "a:1"), and what else holds a colon is pattern ("a:b", ":x"). With an
 // empty pattern and a line the rows begin with the active tab, so that ":12" goes to line 12 of
 // the file that is shown.
 //
@@ -54,8 +62,18 @@ struct Job;
 //                                 an ASCII lower case letter,
 //   QUICK_OPEN_SCORE_FILE_NAME    when it lies in the file name, behind the last "/".
 // A higher score comes first; of equal scores the shorter path, and of equal sizes the path that
-// sorts first by bytes (string_compare). So the order of the rows depends on the pattern and the
-// paths alone.
+// sorts first by bytes (string_compare), both of the whole path, also where only its last bytes
+// are scored. So the order of the rows depends on the pattern and the paths alone: not on the
+// order of the entries of an index, and not on the case of the pattern.
+//
+// The work for one path is bounded. Each byte of the pattern has a first and a last place it can
+// have in a placement of the whole pattern, and the sums are compared for the places from the one
+// to the other. When that is more than QUICK_OPEN_PLACE_LIMIT places for all bytes of the pattern
+// together, the path matches all the same, but its score is the sum of one placement alone, the
+// one that puts every byte at its last place, where the file name is; these are then the
+// emphasized bytes. No pattern of up to 8 bytes reaches the limit, none of up to 32 bytes in a
+// path of up to 128, and none that a path holds in few ways, whatever their sizes: what reaches it
+// is a long pattern of bytes that the path repeats over and over.
 //
 // Files and symbolic links are searched, directories are not. Ignored files
 // (ProjectFileEntry.is_ignored) are left out unless no other file matches; the count then says
@@ -64,26 +82,40 @@ struct Job;
 //
 // A search reads a whole index, so it is a job. A change of the pattern requests cancellation of
 // the search that runs, and the next one starts when that job was taken: at most one job of this
-// part exists at any time. The rows of the previous search stay until the new ones arrive. A new
+// part exists at any time, and when the job table has none free the search starts as soon as one
+// is. The rows of the previous search stay until the new ones arrive, under the note "searching";
+// what a search found for a pattern that the field does not hold any more is never shown. A new
 // index of the project (ProjectFileIndex.generation) starts a search as well, without cancelling
 // the one that runs, so that rows keep arriving while the index is replaced again and again; the
 // selected row stays on its path when that is still among the rows.
 //
-// Measured in the optimized build (tests/test_app_quick_open.cpp prints the numbers): in a project
-// of 100,000 files, from a key press to the frame that shows its rows 3 to 7 ms, and 8 to 13 ms
-// for a pattern of one letter; a frame of a window of 1440 by 900 points costs 0.4 to 0.6 ms with
-// the popup and its 16 rows, and 0.5 to 0.8 ms without the popup.
+// Measured in the optimized build (tests/test_app_quick_open.cpp and
+// tests/test_app_quick_open_popup.cpp print the numbers): in a project of 100,000 files, from a
+// key press to the frame that shows its rows 3 to 7 ms, and 8 to 13 ms for a pattern of one
+// letter; a frame of a window of 1440 by 900 points at scale 2 costs 0.4 to 0.6 ms with the popup
+// and its 16 rows, and 0.35 to 0.55 ms without the popup. Typed at ten letters a second, the rows
+// of each pattern stand there before the next letter comes: 2.5 to 8 ms after the key press in
+// 100,000 files, 20 to 65 ms in a million. A search that outlasts the pause between two letters
+// is ended by the second and never shown: in a million files only a pattern of one byte that
+// every path holds takes that long (quick_open_search_index), and the popup says "searching" over
+// the rows before until the rows of the two letters come.
 //
 // State: QuickOpen, one for the application (App.quick_open). Only this part writes it. Of the
 // core's state it writes App.focus (Focus::QuickOpen while the popup is open, Focus::EditorArea
-// when it closes). The popup closes by itself when another part takes the focus, and when the
-// project it was opened for is not the active one any more.
+// when it closes, wherever the focus was before), App.caret_blink_start_nanoseconds with every
+// key it takes, and the selection and the scroll request of a tab it opened at a place (Tab.view,
+// Tab.should_scroll_to_caret). While it has the focus it tells the platform where the caret of
+// the field is (platform_set_text_input_rectangle), and when it closes, where the editor area
+// last said its caret is (Editing.text_input_rectangle, which it only reads); a composition of
+// the input method that is in progress then is ended. The popup closes by itself when another part
+// takes the focus, and when the project it was opened for is not the active one any more.
 
 // A longer pattern is not searched: the popup says so and shows no rows.
 constexpr uint32_t QUICK_OPEN_PATTERN_SIZE_LIMIT = 128;
 // The best matches a search keeps and the popup can show; the others are only counted.
 constexpr uint32_t QUICK_OPEN_MATCH_LIMIT = 256;
 constexpr uint32_t QUICK_OPEN_SCORED_PATH_SIZE_LIMIT = 512;
+constexpr uint32_t QUICK_OPEN_PLACE_LIMIT = 4096;
 // Rows of the popup that are visible at once; a low window shows fewer.
 constexpr uint32_t QUICK_OPEN_VISIBLE_ROW_LIMIT = 16;
 // The cells of text in a row of the popup; a narrow window has fewer.
@@ -95,13 +127,14 @@ constexpr int32_t QUICK_OPEN_SCORE_FILE_NAME = 2;
 
 // Whether `pattern` matches `path`, and the score when it does. `offsets`, unless it is null,
 // receives for each byte of the pattern the offset in `path` of the byte it is placed on in one
-// placement that has the score. An empty pattern matches with the score 0; a pattern longer than
-// QUICK_OPEN_PATTERN_SIZE_LIMIT matches nothing. False as well when `offsets` are asked for and
-// `offset_capacity` is below pattern.size, or `scratch` has no room for the table of the
-// placements, 2 bytes for each byte of the pattern times each scored byte of the path; `scratch`
-// is left as it was found and may be null without `offsets`.
-// O(pattern.size * min(path.size, QUICK_OPEN_SCORED_PATH_SIZE_LIMIT)) at worst, 0.08 ms at both
-// limits; a path that does not match costs one pass over its scored bytes.
+// placement that has the score; which one of several depends on the pattern and the path alone.
+// An empty pattern matches with the score 0; a pattern longer than QUICK_OPEN_PATTERN_SIZE_LIMIT
+// matches nothing. False as well when `offsets` are asked for and `offset_capacity` is below
+// pattern.size, or `scratch` has no room for the table of the sums, 2 bytes for each byte of the
+// pattern times each scored byte of the path (a path beyond QUICK_OPEN_PLACE_LIMIT needs none);
+// `scratch` is left as it was found and may be null without `offsets`.
+// A path that does not match costs one pass over its scored bytes; one that matches two more, and
+// O(places) for the sums, at most QUICK_OPEN_PLACE_LIMIT of them: 7 to 8 us at the limit.
 bool quick_open_path_match(String pattern, String path, Arena *scratch, int32_t *score, uint32_t *offsets,
                            uint32_t offset_capacity);
 
@@ -141,12 +174,13 @@ enum struct QuickOpenSearchResult : uint8_t {
 // is among the best so far a copy of its path and O(log QUICK_OPEN_MATCH_LIMIT) comparisons of
 // paths. Measured in the optimized build (tests/test_app_quick_open_search.cpp prints the
 // numbers): a million files of a source tree take 28 to 48 ms for patterns of several letters that
-// few files match, 70 to 76 ms for one that a fifth of them match, and 150 to 190 ms for one
-// letter, which every path matches; a hundred thousand files take 3 to 6 ms, 7 to 10 ms and 15 to
-// 18 ms. The worst case is a tree in which every path has QUICK_OPEN_SCORED_PATH_SIZE_LIMIT bytes
-// or more and matches a pattern at its limit in many ways: 0.08 ms a file, 80 s for a million of
-// them, during which the popup says "searching" and the next key press ends the search.
-// Cancellation is looked at every 0.4 ms of such work at most, and before the first entry.
+// few files match, 70 to 76 ms for one that a fifth of them match, and 130 to 190 ms for one byte
+// that every path holds; a hundred thousand files take 2.5 to 7 ms, 7 to 10 ms and 13 to 18 ms. The
+// worst case is a tree in which every path has exactly QUICK_OPEN_PLACE_LIMIT places for a pattern
+// at its size limit: 7 to 8 us a file, 7 to 8 s for a million of them, during which the popup
+// says "searching" and the next key press ends the search (tests/test_app_quick_open_model.cpp
+// reaches it and prints the numbers). Cancellation is looked at every 0.5 ms of such work at most,
+// and before the first entry.
 QuickOpenSearchResult quick_open_search_index(const ProjectFileIndex *index, String pattern, Arena *arena,
                                               QuickOpenSearch *search, JobControl *control);
 
@@ -226,6 +260,9 @@ struct QuickOpen {
     bool should_show_selected_row;  // the selected row moved: the next frame scrolls it into view
     uint32_t visible_row_count;     // whole rows the popup had room for when it was drawn last
     QuickOpenNote note;             // as it was drawn last
+    // Where the platform was told that text is put in: the caret of the field as it was drawn
+    // last. All zero while the popup is closed.
+    Rectangle text_input_rectangle;
 
     // When each tab was shown last: a tab is shown while it is the active tab of the active
     // project. A tab that was never seen counts as 0, the oldest.
@@ -252,19 +289,20 @@ void quick_open_destroy(App *app);
 // pattern.
 void quick_open_update(App *app);
 void quick_open_execute_job(Job *job);
-// Here: copies the rows, at most QUICK_OPEN_MATCH_LIMIT paths and their offsets (0.6 MB at the
-// limits, a few KB for ordinary paths), and looks for the path of the selected row among them.
+// Here: reads the field as quick_open_update does, so that text of this frame counts, then copies
+// the rows, at most QUICK_OPEN_MATCH_LIMIT paths and their offsets (0.6 MB at the limits, a few KB
+// for ordinary paths), and looks for the path of the selected row among them.
 void quick_open_handle_job(App *app, uint32_t job_index);
 // A KeyPress, TextInput or TextComposition, before the core looks at it. True when the part took
-// it, which it does only while App.focus is Focus::QuickOpen. A key acts on the text as the events
-// before it in the same frame left it; when its project was closed or left meanwhile, the event
-// closes the popup and does nothing else. O(PROJECT_TAB_LIMIT) as quick_open_update, and for a paste
-// O(UI_TEXT_FIELD_INSERT_SIZE_LIMIT).
+// it, which it does with every such event while App.focus is Focus::QuickOpen, and with none
+// otherwise. A key acts on the text as the events before it in the same frame left it; when its
+// project was closed or left meanwhile, the event closes the popup and does nothing else.
+// O(PROJECT_TAB_LIMIT) as quick_open_update, and for a paste O(UI_TEXT_FIELD_INSERT_SIZE_LIMIT).
 bool quick_open_handle_key(App *app, const PlatformEvent *event);
 // QuickOpen: opens the popup, or closes it when it is open. False when the command is not carried
 // out: without an active project, with a message, and while a question is open.
 bool quick_open_handle_command(App *app, Command command);
 // The popup, when it is open: `rectangle` is the whole window, and the call comes after
-// everything the popup covers was drawn (ui_popup_begin). O(visible rows * cells of a row), and
-// for each visible row one pass over its path.
+// everything the popup covers was drawn (ui_popup_begin). O(visible rows * cells of a row), for
+// each visible row one pass over its path, and one pass over the text of the field.
 void quick_open_draw(App *app, Rectangle rectangle);

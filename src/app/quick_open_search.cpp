@@ -1,7 +1,7 @@
 #include "app/quick_open.h"
 
 constexpr int32_t SCORE_NONE = INT32_MIN / 2;
-// The work between two looks at the job control, in bytes compared and cells of the score table.
+// The work between two looks at the job control, in bytes compared and sums of the score table.
 constexpr uint64_t SEARCH_WORK_PER_LOOK = 1u << 18;
 constexpr uint32_t SEARCH_DEPTH_COUNT = 256;
 
@@ -21,6 +21,7 @@ static bool byte_is_boundary(uint8_t before, uint8_t byte) {
 struct Placement {
     String text;
     uint32_t pattern_size;
+    uint32_t place_count;
     uint8_t pattern[QUICK_OPEN_PATTERN_SIZE_LIMIT];
     uint16_t first_offsets[QUICK_OPEN_PATTERN_SIZE_LIMIT];
     uint16_t last_offsets[QUICK_OPEN_PATTERN_SIZE_LIMIT];
@@ -46,6 +47,10 @@ static bool placement_create(Placement *placement, String pattern, String text) 
         if (ascii_to_lower(text.data[offset - 1]) != placement->pattern[unplaced_count - 1]) continue;
         placement->last_offsets[unplaced_count - 1] = (uint16_t)(offset - 1);
         unplaced_count -= 1;
+    }
+    placement->place_count = 0;
+    for (uint32_t index = 0; index < pattern_size; index += 1) {
+        placement->place_count += placement->last_offsets[index] - placement->first_offsets[index] + 1u;
     }
     uint64_t separator = string_find_last_byte(text, '/');
     uint64_t name_offset = separator == INVALID_OFFSET ? 0 : separator + 1;
@@ -132,6 +137,16 @@ static void placement_read_offsets(const Placement *placement, const int16_t *ta
     }
 }
 
+static int32_t placement_last_score(const Placement *placement) {
+    int32_t score = 0;
+    for (uint32_t index = 0; index < placement->pattern_size; index += 1) {
+        uint32_t offset = placement->last_offsets[index];
+        score += placement->points[offset];
+        if (index > 0 && placement->last_offsets[index - 1] + 1u == offset) score += QUICK_OPEN_SCORE_CONSECUTIVE;
+    }
+    return score;
+}
+
 bool quick_open_path_match(String pattern, String path, Arena *scratch, int32_t *score, uint32_t *offsets,
                            uint32_t offset_capacity) {
     *score = 0;
@@ -141,11 +156,19 @@ bool quick_open_path_match(String pattern, String path, Arena *scratch, int32_t 
     String text = {path.data + (path.size - scored_size), scored_size};
     Placement placement;
     if (!placement_create(&placement, pattern, text)) return false;
+    bool is_limited = placement.place_count > QUICK_OPEN_PLACE_LIMIT;
     if (offsets == nullptr) {
-        *score = placement_score(&placement, nullptr);
+        *score = is_limited ? placement_last_score(&placement) : placement_score(&placement, nullptr);
         return true;
     }
     if (scratch == nullptr || offset_capacity < pattern.size) return false;
+    if (is_limited) {
+        *score = placement_last_score(&placement);
+        for (uint32_t index = 0; index < placement.pattern_size; index += 1) {
+            offsets[index] = (uint32_t)(path.size - scored_size + placement.last_offsets[index]);
+        }
+        return true;
+    }
     uint64_t used_size = scratch->used_size;
     int16_t *table = arena_allocate_array<int16_t>(scratch, pattern.size * text.size);
     if (table == nullptr) return false;
@@ -315,7 +338,8 @@ QuickOpenSearchResult quick_open_search_index(const ProjectFileIndex *index, Str
         if (pattern_place_first(lowered_pattern, pattern_size, placed_counts[depth - 1], name, name_size) < pattern_size) {
             continue;
         }
-        work += (uint64_t)pattern_size * minimum<uint64_t>(file_path.size, QUICK_OPEN_SCORED_PATH_SIZE_LIMIT);
+        work += minimum((uint64_t)pattern_size * minimum<uint64_t>(file_path.size, QUICK_OPEN_SCORED_PATH_SIZE_LIMIT),
+                        (uint64_t)QUICK_OPEN_PLACE_LIMIT);
         int32_t score = 0;
         if (quick_open_path_match(pattern, file_path, nullptr, &score, nullptr, 0)) match_table_add(table, score, file_path);
     }
