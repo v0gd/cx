@@ -184,7 +184,9 @@ struct SyntaxStates {
     SyntaxStaleRange stale_ranges[SYNTAX_STALE_RANGE_LIMIT];
     uint32_t stale_range_count;
     // Set when a state could not be recorded because there are SYNTAX_RUN_LIMIT runs. Lexing ends
-    // there: the lines behind keep what is recorded for them until syntax_states_reset.
+    // there, at the first line of the first stale range: the lines behind keep what is recorded
+    // for them. syntax_states_apply_change clears it, so that lexing tries again after every
+    // change: the lines the change made stale are lexed, and the line that found no room once more.
     bool is_truncated;
 };
 
@@ -197,7 +199,8 @@ void syntax_states_reset(SyntaxStates *states, uint64_t line_count);
 // Follows one document change (the three line values of a DocumentChange). Call once per change, in
 // order. Lines behind the change move with it, the lines it inserted take the start state recorded
 // for `first_line` as a guess, and lines [first_line, first_line + inserted_newline_count] become
-// stale. O(log runs) plus the runs between this change and the previous place of work.
+// stale. Clears is_truncated. O(log runs) plus the runs between this change and the previous place
+// of work.
 void syntax_states_apply_change(SyntaxStates *states, uint64_t first_line, uint64_t removed_newline_count,
                                 uint64_t inserted_newline_count);
 // The line to lex next, which is the first line of the first stale range, or INVALID_LINE when

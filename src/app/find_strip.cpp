@@ -214,6 +214,7 @@ void find_strip_close(App *app) {
     FindStrip *strip = &app->find_strip;
     if (!strip->is_open) return;
     strip->is_open = false;
+    strip->search_kind = FindStripSearchKind::None;
     if (app->focus == Focus::FindStrip && !strip->is_line_popup_open) app->focus = Focus::EditorArea;
     find_strip_follow_focus(app);
     app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);

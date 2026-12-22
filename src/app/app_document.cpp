@@ -352,6 +352,7 @@ void app_document_install(App *app, uint32_t document_index, Document *document,
 
     entry->language = app_document_detect_language(app, document_index);
     syntax_states_create(&entry->syntax_states, document_line_count(&entry->document));
+    entry->is_syntax_limit_reported = false;
     entry->syntax_change_sequence = entry->document.change_sequence;
     app_document_apply_indentation(app, document_index);
 }
@@ -457,6 +458,24 @@ static void app_document_advance_syntax(AppDocument *entry, SyntaxBudget *budget
     }
 }
 
+static void app_document_report_syntax_limit(App *app, uint32_t document_index) {
+    AppDocument *entry = &app->documents[document_index];
+    const SyntaxStates *states = &entry->syntax_states;
+    if (!states->is_truncated) {
+        if (syntax_states_next_line(states) == INVALID_LINE) entry->is_syntax_limit_reported = false;
+        return;
+    }
+    if (entry->is_syntax_limit_reported) return;
+    entry->is_syntax_limit_reported = true;
+    StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
+    string_builder_append(&message, app_document_name(app, document_index));
+    string_builder_append(
+        &message, string_literal(" has too many comments and strings that span lines: the colors are right up to line "));
+    string_builder_append_uint64(&message, states->stale_ranges[0].first_line + 1);
+    string_builder_append(&message, string_literal(" only"));
+    status_line_end_message(app, &message);
+}
+
 bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds) {
     SyntaxBudget budget = {};
     budget.end_nanoseconds = app->is_headless ? UINT64_MAX : time_now_nanoseconds() + budget_nanoseconds;
@@ -472,6 +491,7 @@ bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds) {
         AppDocument *entry = &app->documents[visible_document_index];
         app_document_follow_syntax(entry);
         app_document_advance_syntax(entry, &budget, line_bytes);
+        if (entry->language != Language::PlainText) app_document_report_syntax_limit(app, visible_document_index);
         is_visible_unfinished =
             entry->language != Language::PlainText && syntax_states_next_line(&entry->syntax_states) != INVALID_LINE;
     }

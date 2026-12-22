@@ -216,12 +216,15 @@ struct App {
 //                (app_read_settings), the answer to the core's question and its next question
 //                (app_documents_update_questions), the closing that waits for answers and saves
 //                (closing_update), editing_update (an unfinished undo), the files of documents
-//                and their reloads (app_documents_update_reload), the syntax states
-//                (app_documents_update_syntax), then project_files, project_git, side_panel,
-//                find_strip, quick_open and session, in this order, then the blinking caret. An
+//                and their reloads (app_documents_update_reload), then project_files,
+//                project_git, side_panel, find_strip, quick_open and session, in this order, the
+//                syntax states (app_documents_update_syntax), then the blinking caret. An
 //                update starts jobs, applies results in steps and asks for frames
 //                (app_request_frame, app_request_frame_at); it draws nothing. A part that asked a
-//                question takes the answer in its update (question_take_answer).
+//                question takes the answer in its update (question_take_answer). The syntax
+//                states come last because their pass fills the frame up: it gets what the events,
+//                the jobs and the updates before it have left of 1.5 ms of this thread's
+//                processor time, and 0.25 ms in a frame that has used more or is going to draw.
 //   4. draw      Only when something changed (is_draw_needed) or a Ui frame was begun by an event:
 //                layout, glyph_atlas_begin_frame, then the title strip, the side panel, the tab
 //                strip, the editor area of the active tab (editing_draw), the find strip, the

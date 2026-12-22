@@ -125,6 +125,9 @@ struct AppDocument {
     SyntaxStates syntax_states;
     // The document changes up to here are reflected in syntax_states.
     uint64_t syntax_change_sequence;
+    // The status line has said that syntax_states is_truncated; it says so again only after a
+    // pass has reached the last line in between, or for a document that was loaded again.
+    bool is_syntax_limit_reported;
     // The indentation of this document: what was detected in it when the settings ask for that
     // and it has indented lines, and otherwise the settings (app_documents_apply_settings).
     uint32_t indent_width;
@@ -219,6 +222,13 @@ bool app_document_reload(App *app, uint32_t document_index);
 // at most DOCUMENT_EDITS_PER_CALL_LIMIT (about 3 ms): when the change log does not reach back, or
 // holds more changes than that or than the document has lines, the states are reset and lexed
 // again within the budget of the frames that follow. O(APP_DOCUMENT_LIMIT) otherwise.
+//
+// What the user sees of a pass: the rows in front of the line it has reached have their colors;
+// the rows behind keep the colors of the start states recorded before, until it reaches them. A
+// pass lexes 120 to 190 MB a second, so after a change that opens or closes a comment the last
+// rows of a document of 500 MB are right 3 to 4 seconds later, those of 3 GB after 25. A pass that ends at
+// SYNTAX_RUN_LIMIT (SyntaxStates.is_truncated) leaves the rows behind that line as they are: the
+// status line says up to which line the colors are right, once, for the document of the active tab.
 bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds);
 
 // Changes on disk. The identity of a document's file is looked at by a job (one job for all

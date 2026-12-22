@@ -86,6 +86,7 @@ void syntax_states_apply_change(SyntaxStates *states, uint64_t first_line, uint6
                                 uint64_t inserted_newline_count) {
     uint64_t line_count = states->line_count;
     if (line_count == 0) return;
+    states->is_truncated = false;
     first_line = minimum(first_line, line_count - 1);
     uint64_t removed_count = minimum(removed_newline_count, line_count - 1 - first_line);
     // INVALID_LINE must stay out of reach of every line number.

@@ -19,6 +19,7 @@ constexpr uint64_t APP_RASTERIZATION_BUDGET_NANOSECONDS = 4000000;
 constexpr uint64_t APP_MAIN_LOOP_STACK_SIZE = 16ull << 20;
 constexpr uint32_t APP_FETCHED_EVENT_LIMIT = 256;
 constexpr uint64_t APP_SYNTAX_BUDGET_NANOSECONDS = 1500000;
+constexpr uint64_t APP_SYNTAX_DRAWN_BUDGET_NANOSECONDS = 250000;
 // How often the progress of a running job is drawn anew, and the editor area while the syntax
 // states of its document are still being computed.
 constexpr uint64_t APP_PROGRESS_INTERVAL_NANOSECONDS = 100000000;
@@ -563,7 +564,7 @@ static void app_update_caret(App *app) {
     app->is_caret_visible = is_visible;
 }
 
-static void app_update(App *app) {
+static void app_update(App *app, uint64_t frame_start_nanoseconds) {
     if (app->should_read_settings) {
         app->should_read_settings = false;
         app_read_settings(app);
@@ -572,24 +573,27 @@ static void app_update(App *app) {
     closing_update(app);
     editing_update(app);
     app_documents_update_reload(app);
-    if (app_documents_update_syntax(app, APP_SYNTAX_BUDGET_NANOSECONDS)) {
-        app_request_frame(app);
-        uint64_t now = app_time_nanoseconds(app);
-        if (now >= app->syntax_drawn_nanoseconds + APP_PROGRESS_INTERVAL_NANOSECONDS) {
-            app->syntax_drawn_nanoseconds = now;
-            app->is_draw_needed = true;
-        }
-        app->is_syntax_unfinished = true;
-    } else if (app->is_syntax_unfinished) {
-        app->is_syntax_unfinished = false;
-        app->is_draw_needed = true;
-    }
     project_files_update(app);
     project_git_update(app);
     side_panel_update(app);
     find_strip_update(app);
     quick_open_update(app);
     session_update(app);
+    if (app->is_syntax_unfinished &&
+        app_time_nanoseconds(app) >= app->syntax_drawn_nanoseconds + APP_PROGRESS_INTERVAL_NANOSECONDS) {
+        app->syntax_drawn_nanoseconds = app_time_nanoseconds(app);
+        app->is_draw_needed = true;
+    }
+    uint64_t used_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - frame_start_nanoseconds;
+    uint64_t syntax_budget = APP_SYNTAX_BUDGET_NANOSECONDS - minimum(used_nanoseconds, APP_SYNTAX_BUDGET_NANOSECONDS);
+    if (app->is_draw_needed) syntax_budget = 0;
+    if (app_documents_update_syntax(app, maximum(syntax_budget, APP_SYNTAX_DRAWN_BUDGET_NANOSECONDS))) {
+        app_request_frame(app);
+        app->is_syntax_unfinished = true;
+    } else if (app->is_syntax_unfinished) {
+        app->is_syntax_unfinished = false;
+        app->is_draw_needed = true;
+    }
     app_update_caret(app);
     app_update_window_title(app);
 
@@ -623,7 +627,7 @@ void app_run_frame(App *app, const PlatformEvent *events, uint32_t event_count) 
     app->is_input_held = false;
     app->is_work_outstanding = false;
     app->next_due_nanoseconds = UINT64_MAX;
-    app_update(app);
+    app_update(app, events_start);
     uint64_t draw_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     if (app->is_draw_needed && !app->should_quit) {
         app_draw(app);

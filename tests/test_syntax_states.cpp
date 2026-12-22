@@ -624,23 +624,33 @@ static void test_run_limit() {
     printf("run limit: %llu lines alternating between two states: pass stops after %llu lines and %8.2f ms\n",
            (unsigned long long)line_count, (unsigned long long)lexed_count, pass_time);
 
-    // Nothing is recorded any more, but changes are still followed.
+    // Nothing is recorded any more until a change, which lets lexing try again.
     SyntaxStates before = states;
     syntax_states_set_line_end_state(&states, SyntaxState{});
     CHECK(memcmp(&before, &states, sizeof(SyntaxStates)) == 0);
     // Whole cycles are removed and inserted, so that the document stays the one it is computed as.
+    // 2000 runs less: the pass goes on where it ended and ends again 2000 lines further on.
     syntax_states_apply_change(&states, 1000, 2000, 0);
     document.line_count -= 2000;
-    CHECK(states.is_truncated && syntax_states_next_line(&states) == INVALID_LINE && states_are_well_formed(&states));
+    CHECK(!states.is_truncated && syntax_states_next_line(&states) == 1000 && states_are_well_formed(&states));
     CHECK(states_run_count(&states) == SYNTAX_RUN_LIMIT - 2000);
-    CHECK(long_document_states_are_exact(&document, &states, 1001));
-    syntax_states_apply_change(&states, line_count / 2, 0, 4000);
+    long_document_lex(&document, &states);
+    CHECK(states.is_truncated && states_run_count(&states) == SYNTAX_RUN_LIMIT && states_are_well_formed(&states));
+    CHECK(states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT);
+    CHECK(long_document_states_are_exact(&document, &states, SYNTAX_RUN_LIMIT + 1));
+    // A change behind that line: the pass ends at the same line again.
+    syntax_states_apply_change(&states, SYNTAX_RUN_LIMIT + 1000, 0, 4000);
     document.line_count += 4000;
-    CHECK(states.is_truncated && states_are_well_formed(&states));
-    CHECK(long_document_states_are_exact(&document, &states, 1001));
+    CHECK(!states.is_truncated && states_are_well_formed(&states));
+    long_document_lex(&document, &states);
+    CHECK(states.is_truncated && states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT && states_are_well_formed(&states));
+    CHECK(long_document_states_are_exact(&document, &states, SYNTAX_RUN_LIMIT + 1));
+    // With all lines but eleven removed the pass reaches the last line.
     syntax_states_apply_change(&states, 10, document.line_count - 11, 0);
     document.line_count = 11;
-    CHECK(states.is_truncated && states_are_well_formed(&states) && states.line_count == 11);
+    CHECK(!states.is_truncated && states_are_well_formed(&states) && states.line_count == 11);
+    long_document_lex(&document, &states);
+    CHECK(!states.is_truncated && states.stale_range_count == 0 && long_document_states_are_exact(&document, &states, 11));
 
     // Reset starts over, and a document within the limit is lexed to its end.
     document.line_count = SYNTAX_RUN_LIMIT + 1;

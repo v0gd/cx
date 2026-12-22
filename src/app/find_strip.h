@@ -39,6 +39,7 @@ enum struct Focus : uint8_t;
 // terminators and tab characters of a pasted text become spaces, and a message says so, since
 // the pattern then is not the text that was copied), Escape closes the strip and gives the
 // focus back to the editor area (while a replace all searches, Escape cancels that instead).
+// Closing the strip ends a search that still runs: no match is selected behind it.
 // The other keys edit the field (ui_text_field_handle_key); a key with Command or Control that
 // the field does not take is left to the key table.
 //
