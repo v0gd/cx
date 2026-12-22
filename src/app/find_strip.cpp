@@ -1117,6 +1117,7 @@ void find_strip_handle_job(App *app, uint32_t job_index) {
     strip->replace_job_index = INVALID_INDEX;
     strip->replace_undo_group = view_begin_undo_group(&app->tabs[tab_index].view, document);
     strip->progress_drawn_nanoseconds = app_time_nanoseconds(app);
+    find_strip_report_replace_all(app);
 }
 
 void find_strip_report_replace_all(App *app) {

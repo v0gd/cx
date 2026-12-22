@@ -362,12 +362,15 @@ static void test_replace_all_interrupted() {
 
     // It refuses later ones: the edits that are in are taken back, and no redo brings them again.
     uint64_t state_id = entry->document.state_id;
+    status_line_set_message(&app, MessageKind::Information, {});
     find_strip_replace_all(&app);
     run_frames_until_applying();
     CHECK(strip()->replace_state == FindStripReplaceState::Applying && app.is_input_held);
     CHECK(strip()->replace_applied_edit_count == FIND_STRIP_APPLIED_EDIT_LIMIT &&
           strip()->replace_edit_count == MATCH_COUNT);
     CHECK(entry->document.state_id != state_id && count_text_is("replacing 34%"));
+    // The status line says so too, from the frame on in which the search has ended.
+    CHECK(message_starts_with("replacing ") && app.status_line.message_kind == MessageKind::Information);
     strip()->replace_edits[0].offset = UINT64_MAX;
     wait_until_idle();
     CHECK(message_is("interrupted.txt refused a part of the edits: they were taken back, nothing is replaced"));
