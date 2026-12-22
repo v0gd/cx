@@ -75,7 +75,7 @@ struct ScrollPosition {
     uint64_t top_ghost_offset;
     bool is_top_ghost;
     float top_row_fraction;   // the part of the top row that is scrolled out above the viewport, in [0, 1)
-    float first_cell;         // cells scrolled out at the left; always 0 with soft wrap
+    float first_cell;         // cells scrolled out at the left; ignored with soft wrap, where scrolling sets it to 0
 };
 
 constexpr uint32_t VIEW_SELECTION_LIMIT = 10000;

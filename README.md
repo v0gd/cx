@@ -204,3 +204,28 @@ checkout or a fetch made elsewhere shows up by itself.
 - When the system refuses to watch a directory, its changes are found by listing it again every
   few seconds, and the status line says so.
 - The press-and-hold accent menu of macOS is off (a held key repeats).
+
+## Known issues
+
+Found by review and not fixed yet.
+
+- Extended attributes that an access control entry forbids to read (`deny readextattr`) are not
+  kept by a save, and no question or message says so.
+- The words `no newline` can be out of sight: with soft line wrap when the last row is exactly
+  full, and without it behind a last line that is wider than the viewport. With ghost rows hidden,
+  a line that is modified only because its base line has no newline has a marker and no reason.
+- Dim text on a control that is on, pressed or under the pointer, and on a selected list row, has
+  a contrast of 2.6 to 4.2 against its background; line numbers on the line of the caret have 4.1
+  to 4.3.
+- A strip too narrow for its scroll buttons gives no sign of the tabs it does not show.
+- At most 256 jobs exist at once, for loads and everything else: when the command line names
+  nearly as many files, the last of them are refused with `too many jobs are running; try again`
+  instead of waiting.
+- While a replace all puts in its replacements, the status line still says that it is searching;
+  the find strip shows the progress.
+- The message of a restored session counts what it came back without (`restored without: 1 file
+  that cannot be loaded`) and does not name the files.
+- A kill between a save and the next frame leaves the recovery file of the text before that save.
+  The next start offers it, and restoring puts that text beside the file, never over it.
+- When the recovery directory is removed while cx runs, a second cx that is started meanwhile
+  offers the recovery files of the first.
