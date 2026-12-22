@@ -3,7 +3,9 @@
 #include <time.h>
 
 // Pathological inputs and measurements of the second half of project_git. Each test prints what
-// it took; the full sizes are those of the plain run of the optimized build.
+// it took; the full sizes are those of the plain run of the optimized build, and the repository of
+// 100000 files is as large as that only with CX_MEASURE_FULL=1 there: its files are written five
+// times, which takes minutes on a busy machine.
 
 // The time the calling thread has run: what a frame costs, whatever else the machine is doing.
 // Every "frame" time below is measured with it; the other times are elapsed times.
@@ -79,9 +81,14 @@ static void commit_files(String directory, uint32_t file_count) {
 static String big_repository;
 static uint32_t big_file_count;
 
+static uint64_t big_file_scale(uint64_t full_count, uint64_t reduced_count) {
+    const char *value = getenv("CX_MEASURE_FULL");
+    return value != nullptr && value[0] == '1' ? test_git_scale(full_count, reduced_count) : reduced_count;
+}
+
 // A repository of 100000 files: the first run, a run when nothing changed, and every file changed.
 static void test_many_files() {
-    big_file_count = (uint32_t)test_git_scale(100000, 2000);
+    big_file_count = (uint32_t)big_file_scale(100000, 2000);
     big_repository = repository_create("many-files", "");
     commit_files(big_repository, big_file_count);
 

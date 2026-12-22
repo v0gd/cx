@@ -211,6 +211,41 @@ static void test_no_free_job() {
     app_end();
 }
 
+// The frame that takes a job gives the memory of its arena back to the system (app/job.h,
+// jobs_take_finished): what the main loop thread pays when a job has filled its arena.
+static void test_release_of_filled_arena() {
+    app_begin(1200, 800, 2.0f, nullptr, 0);
+    CHECK(run("wait"));
+    uint64_t sizes[] = {16ull << 20, measure_scale(JOB_ARENA_SIZE, JOB_ARENA_SIZE, 32ull << 20)};
+    for (uint32_t index = 0; index < 2; index += 1) {
+        uint32_t job_index = job_allocate(&app, JOB_KIND_NONE);
+        CHECK(job_index != INVALID_INDEX);
+        if (job_index == INVALID_INDEX) break;
+        Arena *arena = &app.jobs.items[job_index].arena;
+        uint8_t *bytes = arena_allocate(arena, sizes[index], 1);
+        CHECK(bytes != nullptr);
+        if (bytes != nullptr) memset(bytes, 1, sizes[index]);
+        uint64_t footprint = physical_footprint();
+        job_start(&app, job_index, JOB_LANE_NONE);
+        uint64_t worst_nanoseconds = 0;
+        while (app.jobs.started_count > 0) {
+            static PlatformEvent events[64];
+            uint32_t event_count = platform_wait_events(events, 64, 1.0);
+            uint64_t start = thread_processor_nanoseconds();
+            app_run_frame(&app, events, event_count);
+            worst_nanoseconds = maximum(worst_nanoseconds, thread_processor_nanoseconds() - start);
+        }
+        printf("  the frame that takes a job whose arena holds %llu MB: %.3f ms of the main loop thread; footprint %.1f MB "
+               "before, %.1f MB after\n",
+               (unsigned long long)(sizes[index] >> 20), (double)worst_nanoseconds / 1e6, (double)footprint / 1048576.0,
+               (double)physical_footprint() / 1048576.0);
+        CHECK(arena->used_size == 0);
+        if (!memory_is_guarded()) CHECK(physical_footprint() + sizes[index] / 2 < footprint);
+        if (test_is_measuring()) CHECK(worst_nanoseconds < APP_HEADLESS_FRAME_NANOSECONDS);
+    }
+    app_end();
+}
+
 struct WaitSamples {
     double seconds[256];
     uint32_t count;
@@ -436,6 +471,7 @@ int main() {
 
     test_background_kinds();
     test_no_free_job();
+    test_release_of_filled_arena();
     test_waits_beside_many_projects();
     test_cancellation();
 

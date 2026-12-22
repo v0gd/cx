@@ -31,6 +31,17 @@ static void test_options() {
     CHECK(string_equals(string_builder_string(&message), string_literal("unknown option: --fast")));
     const char *windowed_script[] = {"cx", "--script", "s"};
     CHECK(!app_options_parse(&options, windowed_script, 3, &message));
+    // As many paths as the options hold, and one more.
+    static const char *many[APP_ARGUMENT_PATH_LIMIT + 2];
+    many[0] = "cx";
+    for (uint32_t index = 1; index < APP_ARGUMENT_PATH_LIMIT + 1; index += 1) many[index] = "a.txt";
+    many[APP_ARGUMENT_PATH_LIMIT + 1] = "last.txt";
+    CHECK(app_options_parse(&options, many, APP_ARGUMENT_PATH_LIMIT + 1, &message));
+    CHECK(options.path_count == APP_ARGUMENT_PATH_LIMIT);
+    message.size = 0;
+    CHECK(!app_options_parse(&options, many, APP_ARGUMENT_PATH_LIMIT + 2, &message));
+    CHECK(string_equals(string_builder_string(&message),
+                        string_literal("too many paths; the first one that is not opened: last.txt")));
 }
 
 static void test_script_keys() {

@@ -26,12 +26,13 @@ static inline uint64_t physical_footprint() {
 }
 
 // The footprint once it has stopped moving: the graphics driver of the system takes some 230 MB
-// for the process while frames are rendered and gives them back about a second after the last
-// one. Waits at most 4 s.
+// for the process while frames are rendered and gives them back a second or two after the last
+// one, later on a busy machine. Waits at most 6 s, so a value may still hold them: what judges a
+// row of these values takes their median.
 static inline uint64_t settled_footprint() {
     uint64_t footprint = physical_footprint();
     uint32_t unchanged_count = 0;
-    for (uint32_t round = 0; round < 40 && unchanged_count < 12; round += 1) {
+    for (uint32_t round = 0; round < 60 && unchanged_count < 20; round += 1) {
         usleep(100000);
         uint64_t next = physical_footprint();
         uint64_t difference = next > footprint ? next - footprint : footprint - next;

@@ -378,6 +378,7 @@ void project_files_handle_job(App *app, uint32_t job_index) {
     const ProjectFilesJobParameters *parameters = &job->project_files_parameters;
     if (job->kind == (uint8_t)ProjectFilesJobKind::Release) {
         app->project_file_indexes.holder_counts[parameters->pool_index] = 0;
+        job_set_unchanged(app, job_index);
         return;
     }
     ProjectFileBuildResult result = job->project_files_result.result;
@@ -392,6 +393,7 @@ void project_files_handle_job(App *app, uint32_t job_index) {
         if (!is_wanted || app->is_closing) return;
         if (result == ProjectFileBuildResult::Unchanged) {
             files->build_count += 1;
+            job_set_unchanged(app, job_index);
             return;
         }
         // The index in use knows nothing of the changes this build was told, and they are gone:

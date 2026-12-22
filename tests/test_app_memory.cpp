@@ -13,6 +13,8 @@ constexpr uint32_t WINDOW_WIDTH = 2400;
 constexpr uint32_t WINDOW_HEIGHT = 1600;
 // What the footprint may gain from the first third of a session to its last.
 constexpr uint64_t SESSION_GROWTH_SIZE_LIMIT = 8ull << 20;
+// And what its largest footprint within a round may gain, with what the graphics driver holds.
+constexpr uint64_t SESSION_PEAK_GROWTH_SIZE_LIMIT = 64ull << 20;
 
 static uint64_t process_footprint;
 static uint64_t empty_footprint;
@@ -355,13 +357,26 @@ static void session_step(uint32_t file_count) {
     app_run_frame(&app, &event, 1);
 }
 
-// A session of random ordinary commands in four files of a repository. Every five hundred
-// commands the tabs are closed without saving and the files opened again, and the footprint is
-// sampled.
+constexpr uint32_t SESSION_SAMPLE_LIMIT = 256;
+
+static uint64_t session_samples_median(const uint64_t *values, uint32_t count) {
+    static uint64_t sorted[SESSION_SAMPLE_LIMIT];
+    for (uint32_t index = 0; index < count; index += 1) {
+        uint32_t place = index;
+        for (; place > 0 && sorted[place - 1] > values[index]; place -= 1) sorted[place] = sorted[place - 1];
+        sorted[place] = values[index];
+    }
+    return count > 0 ? sorted[count / 2] : 0;
+}
+
+// A session of random ordinary commands in four files of a repository, in rounds: after each the
+// tabs are closed without saving, the footprint is sampled once it has settled, and the files are
+// opened again. Within a round the footprint is sampled as it is, with what the graphics driver
+// holds for a moment.
 static void scene_session() {
     constexpr uint32_t FILE_COUNT = 4;
-    constexpr uint32_t ROUND_FRAME_COUNT = 500;
-    constexpr uint32_t SAMPLE_LIMIT = 1024;
+    constexpr uint32_t SAMPLE_LIMIT = SESSION_SAMPLE_LIMIT;
+    constexpr uint32_t PEAK_SAMPLE_FRAME_COUNT = 250;
     String directory = repository_create("session", "");
     char name[32];
     uint64_t used_size = git_arena.used_size;
@@ -380,8 +395,10 @@ static void scene_session() {
     const char *soak = getenv("CX_SOAK");
     bool is_soak = soak != nullptr && soak[0] == '1' && test_is_measuring();
     uint64_t frame_count = is_soak ? 1000000 : measure_scale(100000, 3000, 1000);
+    const uint32_t ROUND_FRAME_COUNT = is_soak ? 10000 : 500;
     uint32_t round_count = minimum<uint32_t>((uint32_t)(frame_count / ROUND_FRAME_COUNT), SAMPLE_LIMIT);
     static uint64_t samples[SAMPLE_LIMIT];
+    static uint64_t peaks[SAMPLE_LIMIT];
     app_begin(WINDOW_WIDTH, WINDOW_HEIGHT, 2.0f, paths, FILE_COUNT + 1);
     uint64_t start = time_now_nanoseconds();
     uint64_t processor_start = thread_processor_nanoseconds();
@@ -390,6 +407,7 @@ static void scene_session() {
         for (uint32_t frame = 0; frame < ROUND_FRAME_COUNT; frame += 1) {
             session_step(FILE_COUNT);
             session_frame_count += 1;
+            if (frame % PEAK_SAMPLE_FRAME_COUNT == 0) peaks[round] = maximum(peaks[round], physical_footprint());
             // A question (a file that was saved and changed) is answered as a user would.
             if (app.question.is_open) CHECK(run("answer Cancel\nwait") || run("key Escape\nwait"));
         }
@@ -408,25 +426,42 @@ static void scene_session() {
         }
         app_run_until_idle(&app);
     }
-    printf("  a session of %llu random commands in %.1f s (%.1f s of the main loop thread), %u rounds; footprint "
-           "with every tab closed:\n",
-           (unsigned long long)session_frame_count, test_seconds_since(start),
+    printf("  a session of %llu random commands, %llu drawn frames, in %.1f s (%.1f s of the main loop thread), %u rounds; "
+           "footprint with every tab closed:\n",
+           (unsigned long long)session_frame_count, (unsigned long long)app.drawn_frame_count, test_seconds_since(start),
            (double)(thread_processor_nanoseconds() - processor_start) / 1e9, round_count);
     uint32_t step = maximum<uint32_t>(round_count / 12, 1);
     printf("   ");
     for (uint32_t round = 0; round < round_count; round += step) printf(" %.1f", megabytes(samples[round]));
     printf(" MB (every %u rounds), the last %.1f MB\n", step, megabytes(samples[round_count - 1]));
+    printf("    the largest footprint within a round, with what the graphics driver holds for a moment:\n   ");
+    uint64_t peak_maximum = 0;
+    for (uint32_t round = 0; round < round_count; round += 1) peak_maximum = maximum(peak_maximum, peaks[round]);
+    for (uint32_t round = 0; round < round_count; round += step) printf(" %.1f", megabytes(peaks[round]));
+    printf(" MB (every %u rounds), the largest of all %.1f MB\n", step, megabytes(peak_maximum));
     if (round_count >= 6) {
         uint32_t third = round_count / 3;
-        uint64_t first_sum = 0;
-        uint64_t last_sum = 0;
-        // The first round is left out: it holds what every later round holds too.
-        for (uint32_t round = 1; round <= third; round += 1) first_sum += samples[round];
-        for (uint32_t round = round_count - third; round < round_count; round += 1) last_sum += samples[round];
-        double growth = megabytes(last_sum / third) - megabytes(first_sum / third);
-        printf("    mean of the last third against the mean of the first: %+.2f MB, %+.1f bytes per frame\n", growth,
-               growth * 1048576.0 / ((double)(round_count - third) * ROUND_FRAME_COUNT));
-        CHECK(last_sum / third < first_sum / third + SESSION_GROWTH_SIZE_LIMIT);
+        // The first round is left out: it holds what every later round holds too. Medians, because
+        // a value that was taken while the graphics driver still held its memory says nothing.
+        uint64_t first = session_samples_median(samples + 1, third);
+        uint64_t last = session_samples_median(samples + round_count - third, third);
+        uint32_t held_count = 0;
+        for (uint32_t round = 0; round < round_count; round += 1) {
+            held_count += samples[round] > first + SESSION_PEAK_GROWTH_SIZE_LIMIT ? 1 : 0;
+        }
+        double growth = megabytes(last) - megabytes(first);
+        printf("    median of the last third against the median of the first: %+.2f MB, %+.1f bytes per frame; %u of %u "
+               "values were taken while the graphics driver held its memory\n",
+               growth, growth * 1048576.0 / ((double)(round_count - third) * ROUND_FRAME_COUNT), held_count, round_count);
+        CHECK(last < first + SESSION_GROWTH_SIZE_LIMIT);
+        CHECK(held_count < third / 2 + 1);
+        // What the driver holds for a moment does not grow with the session either.
+        uint64_t first_peak = 0;
+        uint64_t last_peak = 0;
+        for (uint32_t round = 1; round <= third; round += 1) first_peak = maximum(first_peak, peaks[round]);
+        for (uint32_t round = round_count - third; round < round_count; round += 1)
+            last_peak = maximum(last_peak, peaks[round]);
+        if (test_is_measuring()) CHECK(last_peak < first_peak + SESSION_PEAK_GROWTH_SIZE_LIMIT);
     }
     arena_rewind(&git_arena, used_size);
     scene_report("the session at its end", "session");

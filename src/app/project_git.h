@@ -418,6 +418,9 @@ enum struct ProjectGitBaseState : uint8_t {
 
 struct ProjectGit {
     ProjectGitRepositoryState repository_state;
+    // Absent or Unreadable as the open job that ended last found it; Unopened before the first one
+    // has ended and after one that opened the repository.
+    ProjectGitRepositoryState found_repository_state;
     // In ProjectGitTables.repositories while Opening or Open, else INVALID_INDEX.
     uint32_t repository_index;
     uint32_t open_job_index;      // INVALID_INDEX when none runs
@@ -729,6 +732,9 @@ bool project_git_handle_command(App *app, Command command);
 // Whether the editor area of the tab shows ghost rows: the choice of the tab, or the setting.
 bool project_git_tab_shows_ghost_rows(const App *app, uint32_t tab_index);
 
+// The state to show: while a project whose repository was Absent or Unreadable is looked at again
+// (Unopened, Opening), what was found before. A look that finds Absent again draws no frame.
+ProjectGitRepositoryState project_git_shown_repository_state(const ProjectGit *git);
 // The items of the status line, for the active project. While its repository cannot be read there
 // is one, "no diff: the repository is unreadable", a button as the base item is. When its
 // repository is open:

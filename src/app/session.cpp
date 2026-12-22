@@ -350,6 +350,8 @@ void session_execute_job(Job *job) {
 
 void session_handle_job(App *app, uint32_t job_index) {
     uint8_t kind = app->jobs.items[job_index].kind;
+    // Only what was read at the start is drawn; a write that has something to say asks for its own draw.
+    if (kind != (uint8_t)SessionJobKind::Start) job_set_unchanged(app, job_index);
     if (!app->session.is_created) return;
     if (kind == (uint8_t)SessionJobKind::Write) {
         session_handle_write(app, job_index);

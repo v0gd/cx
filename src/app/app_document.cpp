@@ -369,6 +369,9 @@ void app_document_handle_job(App *app, uint32_t job_index) {
     if (kind == (uint8_t)JobKind::DocumentLoad) app_document_handle_load_job(app, job_index);
     if (kind == (uint8_t)JobKind::DocumentSave) app_document_handle_save_job(app, job_index);
     if (kind == (uint8_t)JobKind::DocumentCheck) app_document_handle_check_job(app, job_index);
+    // What a check finds asks for its own draw, and a disposal shows nothing.
+    if (kind == (uint8_t)JobKind::DocumentCheck || kind == (uint8_t)JobKind::DocumentDispose)
+        job_set_unchanged(app, job_index);
 }
 
 void app_documents_destroy(App *app) {

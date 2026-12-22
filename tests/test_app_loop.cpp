@@ -2,7 +2,8 @@
 
 // The main loop as the user meets it: an event is in the picture of the very next frame and that
 // picture is final, continuous scrolling draws one frame per event and then waits, and a window in
-// which nothing happens wakes only for its timers, whose cost per hour is printed.
+// which nothing happens wakes only for its timers, whose cost per hour is printed, and one in which
+// a job runs sleeps until the job has finished.
 
 static String plain_directory;   // a project without a repository: no job changes the picture
 static String plain_path;
@@ -340,6 +341,135 @@ static void test_idle_window() {
     app_end();
 }
 
+// A window while a large file is loaded: the loop sleeps until the job has finished, except that
+// it draws the progress ten times a second. The file is sparse, and the clock is the real one.
+static void test_loop_sleeps_while_job_runs() {
+    constexpr uint64_t PROGRESS_FRAMES_PER_SECOND = 10;
+    String path = test_path(&files, "sparse.txt");
+    uint64_t size = measure_scale(8ull << 30, 2ull << 30, 256ull << 20);
+    int32_t descriptor = open(test_c_string(path), O_CREAT | O_WRONLY, 0644);
+    CHECK(descriptor >= 0 && ftruncate(descriptor, (off_t)size) == 0);
+    if (descriptor >= 0) close(descriptor);
+
+    platform_test_silence_watches(true);
+    app_begin(1600, 1000, 2.0f, nullptr, 0);
+    app.is_headless = false;
+    PlatformEvent focus = {};
+    focus.kind = PlatformEventKind::WindowFocus;
+    app_run_frame(&app, &focus, 1);
+    run_window_loop(50000000);
+    CHECK(app_wait_timeout_seconds(&app) < 0.0);
+
+    CHECK(app_open_path(&app, path));
+    uint32_t document_index = active_document();
+    CHECK(document_index != INVALID_INDEX && app.documents[document_index].load_job_index != INVALID_INDEX);
+    static PlatformEvent events[64];
+    IdleNumbers loading = {};
+    uint64_t drawn_before = app.drawn_frame_count;
+    uint64_t thread_start = thread_processor_nanoseconds();
+    uint64_t process_start = process_processor_nanoseconds();
+    uint64_t start = time_now_nanoseconds();
+    while (app.documents[document_index].load_job_index != INVALID_INDEX && test_seconds_since(start) < 120.0) {
+        double timeout_seconds = app_wait_timeout_seconds(&app);
+        uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(app_event_capacity(&app), 64),
+                                                    timeout_seconds < 0.0 ? 1.0 : timeout_seconds);
+        if (event_count == 0 && timeout_seconds < 0.0) continue;
+        app_run_frame(&app, events, event_count);
+        loading.frame_count += 1;
+    }
+    loading.seconds = test_seconds_since(start);
+    loading.drawn_count = app.drawn_frame_count - drawn_before;
+    loading.thread_nanoseconds = thread_processor_nanoseconds() - thread_start;
+    loading.process_nanoseconds = process_processor_nanoseconds() - process_start;
+    CHECK(app.documents[document_index].is_loaded);
+    printf("  a file of %llu MB is loaded in %.2f s: %u frames, %llu drawn; main loop thread %.3f ms, process %.1f ms\n",
+           (unsigned long long)(size >> 20), loading.seconds, loading.frame_count, (unsigned long long)loading.drawn_count,
+           (double)loading.thread_nanoseconds / 1e6, (double)loading.process_nanoseconds / 1e6);
+    // The frame that takes the load, those of the jobs that follow it, and the progress.
+    uint64_t frame_limit = (uint64_t)(loading.seconds * (double)PROGRESS_FRAMES_PER_SECOND) + 16;
+    CHECK(loading.frame_count <= frame_limit && loading.drawn_count <= frame_limit);
+    app.is_headless = true;
+    app_end();
+    platform_test_silence_watches(false);
+    unlink(test_c_string(path));
+}
+
+// Runs frames until no job is unfinished and nothing is owed, and returns how many of them were
+// drawn although nothing had asked for a draw before the frame and it got no event but a Wake: the
+// frames that the results of jobs made the application draw.
+static uint64_t frames_drawn_for_jobs() {
+    static PlatformEvent events[64];
+    uint64_t drawn_count = 0;
+    while (app.jobs.started_count > 0 || app_wait_timeout_seconds(&app) == 0.0) {
+        bool is_draw_asked = app.is_draw_needed || app.needs_another_frame;
+        uint64_t drawn_before = app.drawn_frame_count;
+        double wait_seconds = app_wait_timeout_seconds(&app) == 0.0 ? 0.0 : -1.0;
+        uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(app_event_capacity(&app), 64), wait_seconds);
+        for (uint32_t index = 0; index < event_count; index += 1) {
+            is_draw_asked = is_draw_asked || events[index].kind != PlatformEventKind::Wake;
+        }
+        app_run_frame(&app, events, event_count);
+        drawn_count += !is_draw_asked && app.drawn_frame_count > drawn_before ? 1 : 0;
+    }
+    return drawn_count;
+}
+
+// A job whose result changes nothing that is drawn draws no frame: the write of the session a
+// while after the last key, the look at the files of the documents when the window gets the
+// focus, and the disposal of a document whose tab was closed.
+static void test_unchanged_results_draw_no_frame() {
+    platform_test_silence_watches(true);
+    String paths[] = {plain_directory, plain_path};
+    app_begin(1600, 1000, 2.0f, paths, 2);
+    CHECK(run("wait") && active_file_is("loop.cpp"));
+
+    PlatformEvent key = key_event(Key::Down, 0, false);
+    app_run_frame(&app, &key, 1);
+    CHECK(frames_drawn_for_jobs() == 0 && app.session.is_write_requested);
+    app.headless_time_nanoseconds += 2 * SESSION_WRITE_DELAY_NANOSECONDS;
+    app_run_frame(&app, nullptr, 0);
+    CHECK(app.session.write_job_index != INVALID_INDEX);
+    uint64_t write_drawn_count = frames_drawn_for_jobs();
+    CHECK(app.session.write_job_index == INVALID_INDEX && !app.session.is_write_requested);
+    CHECK(write_drawn_count == 0);
+
+    PlatformEvent focus = {};
+    focus.kind = PlatformEventKind::WindowFocus;
+    app_run_frame(&app, &focus, 1);
+    CHECK(frames_drawn_for_jobs() == 0);
+    focus.is_focused = true;
+    app_run_frame(&app, &focus, 1);
+    bool is_check_started = app.check_job_index != INVALID_INDEX;
+    uint64_t check_drawn_count = frames_drawn_for_jobs();
+    CHECK(is_check_started && app.check_job_index == INVALID_INDEX);
+    CHECK(check_drawn_count == 0);
+
+    // The directory of the project is in no repository, which every check finds anew: the status
+    // line says so in every frame, also in those that are drawn while the check runs.
+    CHECK(status_has_item("no diff: no repository"));
+    focus.is_focused = false;
+    app_run_frame(&app, &focus, 1);
+    CHECK(frames_drawn_for_jobs() == 0);
+    focus.is_focused = true;
+    app_run_frame(&app, &focus, 1);
+    CHECK(app.jobs.started_count > 0 && status_has_item("no diff: no repository"));
+    uint64_t repository_drawn_count = frames_drawn_for_jobs();
+    CHECK(repository_drawn_count == 0 && status_has_item("no diff: no repository"));
+
+    uint32_t document_index = active_document();
+    PlatformEvent close_tab = key_event(Key::W, MODIFIER_COMMAND, false);
+    app_run_frame(&app, &close_tab, 1);
+    uint64_t dispose_drawn_count = frames_drawn_for_jobs();
+    CHECK(app_active_tab(&app) == INVALID_INDEX && !app.documents[document_index].is_used);
+    CHECK(dispose_drawn_count == 0);
+    printf("  frames drawn for a job that changed nothing: %llu after the write of the session, %llu and %llu after the "
+           "checks when the window gets the focus, %llu after the disposal of a document\n",
+           (unsigned long long)write_drawn_count, (unsigned long long)check_drawn_count,
+           (unsigned long long)repository_drawn_count, (unsigned long long)dispose_drawn_count);
+    app_end();
+    platform_test_silence_watches(false);
+}
+
 int main() {
     project_git_tests_begin();
     measure_print_load();
@@ -357,6 +487,8 @@ int main() {
     test_event_is_in_next_frame();
     test_scrolling_draws_one_frame_per_event();
     test_idle_window();
+    test_loop_sleeps_while_job_runs();
+    test_unchanged_results_draw_no_frame();
 
     project_git_tests_end();
     return test_finish("app_loop");

@@ -251,6 +251,72 @@ static void scene_finding() {
     app_end();
 }
 
+// A window that fills the largest display there is, 6016 x 3384 pixels: the source file, and text
+// whose wrapped lines fill every cell, each scrolled by a page per frame. The cost of a frame grows
+// with the cells that hold a glyph.
+static void scene_large_display() {
+    if (!scene_is_wanted("display")) return;
+    constexpr uint32_t WIDTH = 6016;
+    constexpr uint32_t HEIGHT = 3384;
+    source_open(WIDTH, HEIGHT);
+    Rectangle area = app.layout.editor_area;
+    measure_begin();
+    for (uint32_t frame = 0; frame < frame_count; frame += 1) {
+        float delta = frame % 400 < 200 ? -area.height : area.height;
+        PlatformEvent event =
+            scroll_event(area.x + area.width / 2.0f, area.y + area.height / 2.0f, delta, ScrollPhase::Continue);
+        measure_event(&event);
+    }
+    measure_until_idle();
+    scene_end("scrolling by a page, a window of 6016 x 3384 pixels");
+    app_end();
+
+    String directory = test_path(&files, "prose");
+    CHECK(mkdir(test_c_string(directory), 0755) == 0);
+    String path = path_in(directory, "prose.txt");
+    uint64_t used_size = git_arena.used_size;
+    uint64_t line_count = measure_scale(3000, 3000, 100);
+    StringBuilder text = string_builder_create(line_count * 2048, &git_arena);
+    for (uint64_t line = 0; line < line_count; line += 1) {
+        for (uint32_t word = 0; word < 150; word += 1) {
+            string_builder_append(&text, string_literal("word"));
+            string_builder_append_uint64(&text, line * 150 + word);
+            string_builder_append_byte(&text, word == 149 ? '\n' : ' ');
+        }
+    }
+    CHECK(!text.is_truncated && test_file_write(path, string_builder_string(&text)));
+    arena_rewind(&git_arena, used_size);
+    app_begin(WIDTH, HEIGHT, 2.0f, &path, 1);
+    CHECK(run("wait\nkey Option+Z\nwait") && app.settings.should_wrap_lines && active_file_is("prose.txt"));
+    area = app.layout.editor_area;
+    measure_begin();
+    for (uint32_t frame = 0; frame < frame_count; frame += 1) {
+        float delta = frame % 400 < 200 ? -area.height : area.height;
+        PlatformEvent event =
+            scroll_event(area.x + area.width / 2.0f, area.y + area.height / 2.0f, delta, ScrollPhase::Continue);
+        measure_event(&event);
+    }
+    measure_until_idle();
+    scene_end("scrolling by a page, the same window full of wrapped text");
+
+    // The most that a frame can be asked to draw: the same at the smallest font size, every frame
+    // a page that the one before did not show. It is outside the bar and within the frame.
+    while (app_font_size(&app) > FONT_SIZE_MINIMUM) app_change_font_size(&app, -1);
+    CHECK(run("wait"));
+    measure_begin();
+    for (uint32_t frame = 0; frame < frame_count; frame += 1) {
+        float delta = frame % 40 < 20 ? -area.height : area.height;
+        PlatformEvent event =
+            scroll_event(area.x + area.width / 2.0f, area.y + area.height / 2.0f, delta, ScrollPhase::Continue);
+        measure_event(&event);
+    }
+    measure_until_idle();
+    MeasuredSummary smallest = measure_report("scrolling by a page, the same at the smallest font size");
+    CHECK(smallest.instance_count_maximum < DRAW_INSTANCE_LIMIT / 2);
+    if (test_is_measuring()) CHECK(smallest.worst_nanoseconds < APP_HEADLESS_FRAME_NANOSECONDS);
+    app_end();
+}
+
 static String many_files_directory;
 static uint32_t many_file_count;
 
@@ -488,6 +554,7 @@ int main(int argument_count, char **arguments) {
     scene_dragging();
     scene_resizing();
     scene_switching_tabs();
+    scene_large_display();
     scene_finding();
     scene_quick_open();
     scene_side_panel();

@@ -1154,7 +1154,7 @@ static String changes_active_path(const App *app, uint32_t project_index, const 
 static String changes_state_text(const App *app, uint32_t project_index, const SidePanelTree *tree) {
     const ProjectGit *git = &app->projects[project_index].git;
     if (tree->has_shown_rows && tree->shown_generation != 0) return string_literal("no changed files");
-    switch (git->repository_state) {
+    switch (project_git_shown_repository_state(git)) {
     case ProjectGitRepositoryState::Unopened:
     case ProjectGitRepositoryState::Opening: return string_literal("looking for a repository");
     case ProjectGitRepositoryState::Absent: return string_literal("no repository");

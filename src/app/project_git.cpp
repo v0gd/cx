@@ -171,6 +171,7 @@ static void project_git_handle_repository_open(App *app, uint32_t job_index) {
         uint32_t project_index = job->project_index;
         ProjectGit *git = &app->projects[project_index].git;
         git->open_job_index = INVALID_INDEX;
+        bool was_absent = git->found_repository_state == ProjectGitRepositoryState::Absent;
         if (result == GitResult::Ok) {
             git->repository_state = ProjectGitRepositoryState::Open;
             git->base_state = ProjectGitBaseState::Unresolved;
@@ -186,6 +187,7 @@ static void project_git_handle_repository_open(App *app, uint32_t job_index) {
             }
             git->reported_open_result = git->has_been_open ? result : GitResult::Ok;
             git->open_problem_size = 0;
+            if (was_absent) job_set_unchanged(app, job_index);
         } else {
             project_git_set_open_problem(git, result, entry->values[0].unsupported_reason);
             git->reported_open_result = GitResult::Ok;
@@ -197,8 +199,16 @@ static void project_git_handle_repository_open(App *app, uint32_t job_index) {
             git->repository_index = INVALID_INDEX;
             entry->is_closing = true;
         }
+        git->found_repository_state = result == GitResult::Ok ? ProjectGitRepositoryState::Unopened : git->repository_state;
     }
     project_git_repository_remove_job(app, repository_index);
+}
+
+ProjectGitRepositoryState project_git_shown_repository_state(const ProjectGit *git) {
+    bool is_looked_at = git->repository_state == ProjectGitRepositoryState::Unopened ||
+                        git->repository_state == ProjectGitRepositoryState::Opening;
+    bool was_found = git->found_repository_state != ProjectGitRepositoryState::Unopened;
+    return is_looked_at && was_found ? git->found_repository_state : git->repository_state;
 }
 
 void project_git_create(App *app, uint32_t project_index) {

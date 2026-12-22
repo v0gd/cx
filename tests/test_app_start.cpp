@@ -189,7 +189,9 @@ int main() {
     project_git_tests_begin();
     measure_print_load();
     many_count = (uint32_t)measure_scale(APP_PROJECT_LIMIT, 4, 2);
-    many_file_count = (uint32_t)measure_scale(100000, 2000, 200);
+    // test_session opens a file and its neighbour in each of PROJECT_TAB_COUNT / 2 directories of
+    // a hundred files.
+    many_file_count = (uint32_t)measure_scale(100000, 2000, PROJECT_TAB_COUNT / 2 * 100);
     measure_many_projects(many_count, many_file_count, many_directories);
 
     test_empty_editor();

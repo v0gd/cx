@@ -215,7 +215,7 @@ void project_git_add_status_items(App *app) {
         if (git->open_problem_size > 0) {
             status_line_add_button_item(app, string_literal("no diff: the repository is unreadable"),
                                         ThemeColor::WarningText, Command::ChooseBase);
-        } else if (git->repository_state == ProjectGitRepositoryState::Absent) {
+        } else if (project_git_shown_repository_state(git) == ProjectGitRepositoryState::Absent) {
             status_line_add_item(app, string_literal("no diff: no repository"), ThemeColor::TextDim);
         }
         return;
