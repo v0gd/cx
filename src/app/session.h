@@ -90,9 +90,11 @@ struct Job;
 // (file_path_resolve, file_identity_read, project_add, tab_open: a few system calls each, whatever
 // the size of the file), so documents load in jobs. The paths of the command line are opened
 // after it, on top. Projects whose directory and tabs whose file no longer exist are left out,
-// with one message for all that also counts the blocks that could not be read. A file that
-// cannot be read, is larger than the limit, is from another version or has no version is not
-// used, with a message, and stays as it is until the session is written again. That write first
+// with one message for all that also counts the blocks that could not be read and the tabs that
+// a limit of the application refused; what project_add and tab_open said about each of those is
+// taken back, so that the one message is what the status line shows. A file that cannot be
+// read, is larger than the limit, is from another version or has no version is not used, with a
+// message, and stays as it is until the session is written again. That write first
 // renames what was not used, or not as a whole because blocks of it could not be read, to
 // "session.unused" beside it, in place of an older one: one start of this version does not
 // destroy the session of another, and what was damaged can still be looked at. What is renamed is
@@ -343,6 +345,9 @@ void session_request_write(App *app);
 // The tab is being closed: what the session knows about it is void. The core calls this from
 // tab_destroy.
 void session_forget_tab(App *app, uint32_t tab_index);
+// Gives up the selections and the scroll position that the tab `tab_index` would still get from
+// the restored session once its document is loaded: another part places its caret.
+void session_drop_pending_positions(App *app, uint32_t tab_index);
 // The tab that restoring the session left active in the project; INVALID_INDEX when it left none
 // there (the session kept no tab of the project, or none of them is opened yet) and after that
 // tab was closed. `is_restore_running` gets whether tabs of the session still wait to be opened.

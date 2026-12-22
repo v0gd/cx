@@ -212,7 +212,7 @@ static void test_places_of_the_git_directory() {
     uint32_t tab_index = open_file(fresh, FILE_NAME);
     app.is_draw_needed = true;
     app_run_frame(&app, nullptr, 0);
-    CHECK(status_has_item("base: HEAD (no commit yet)") && status_has_item("not at the base"));
+    CHECK(status_has_item("base: HEAD (no commit yet)") && status_has_item("not in the base"));
     commit_all(fresh, "first");
     print_settling("the first commit", notice_through_watches(project_index));
     CHECK(is_right(project_index, tab_index, fresh, "HEAD", "the first commit"));

@@ -33,6 +33,7 @@ constexpr uint64_t APP_HEADLESS_FRAME_NANOSECONDS = 8333333;
 
 // What the command line asks for:
 //     cx [--headless --size <width>x<height> --scale <factor> --script <file>] [paths...]
+// A path is a directory, a file, or a file and a place (quick_open_open_path_at_place).
 // Strings point into the arguments.
 struct AppOptions {
     bool is_headless;
@@ -296,7 +297,8 @@ void app_destroy(App *app);
 void app_read_settings(App *app);
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event);
 // Opens the settings file in a tab; a missing one is created from settings_default_text first
-// (one small file written and forced to storage on the main loop thread).
+// (one small file written and forced to storage on the main loop thread). A directory in its
+// place is not opened as a project: the status line says that it is one.
 void app_open_settings(App *app);
 // The size of the font in points: what the font size commands chose, else the settings, else the theme.
 float app_font_size(const App *app);

@@ -97,8 +97,8 @@ String status_line_message(const App *app);
 // STATUS_ITEM_LIMIT is dropped.
 void status_line_add_item(App *app, String text, ThemeColor color);
 // Adds an item that is a button: a press on it executes `command` when the frame is complete
-// (app_defer_command). It is drawn like the other items, and as a control while the pointer is
-// over it.
+// (app_defer_command). It has the background of a control, which no other item has, and the
+// one of a control under the pointer while the pointer is over it.
 void status_line_add_button_item(App *app, String text, ThemeColor color, Command command);
 // Continues the item added last with text in another color: the two are one item with one border,
 // kept or left out together. Does nothing when no item was added in this frame.

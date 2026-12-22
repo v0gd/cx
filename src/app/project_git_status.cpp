@@ -186,7 +186,7 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
         }
         // Why every line counts as added.
         if (diff->base_kind == DiffBaseKind::Absent) {
-            status_line_add_item(app, string_literal("not at the base"), ThemeColor::TextDim);
+            status_line_add_item(app, string_literal("not in the base"), ThemeColor::TextDim);
         }
         const ProjectGitLineCounts *counts = &tab_git->line_counts;
         project_git_add_count_part(app, '+', counts->added_count, ThemeColor::DiffAddedMarker, true);

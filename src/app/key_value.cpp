@@ -44,11 +44,9 @@ void key_value_problems_add(KeyValueProblems *problems, uint32_t line_number, St
     }
     StringBuilder builder = string_builder_create(message.size + detail.size + 3, arena);
     string_builder_append(&builder, message);
-    if (detail.size > 0) {
-        string_builder_append(&builder, string_literal(" '"));
-        string_builder_append(&builder, detail);
-        string_builder_append_byte(&builder, '\'');
-    }
+    string_builder_append(&builder, string_literal(" '"));
+    string_builder_append(&builder, detail);
+    string_builder_append_byte(&builder, '\'');
     KeyValueProblem *problem = &problems->items[problems->count];
     problems->count += 1;
     problem->line_number = line_number;

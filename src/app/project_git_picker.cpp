@@ -303,9 +303,9 @@ bool project_git_picker_handle_key(App *app, const PlatformEvent *event) {
         project_git_picker_move_selection(picker, -page_row_count);
     } else if (is_plain && key == Key::PageDown) {
         project_git_picker_move_selection(picker, page_row_count);
-    } else if (is_plain && key == Key::Home) {
+    } else if ((is_plain && key == Key::Home) || (is_command && key == Key::Up)) {
         project_git_picker_move_selection(picker, -(int64_t)PROJECT_GIT_PICKER_ROW_LIMIT);
-    } else if (is_plain && key == Key::End) {
+    } else if ((is_plain && key == Key::End) || (is_command && key == Key::Down)) {
         project_git_picker_move_selection(picker, PROJECT_GIT_PICKER_ROW_LIMIT);
     } else if (is_command && (key == Key::V || key == Key::C || key == Key::X)) {
         project_git_picker_handle_clipboard_key(app, key);

@@ -238,6 +238,7 @@ static void quick_open_set_target(App *app, uint32_t tab_index) {
     quick_open->target_document_index = app->tabs[tab_index].document_index;
     quick_open->target_line = quick_open->line;
     quick_open->target_column = quick_open->column;
+    session_drop_pending_positions(app, tab_index);
     app_request_frame(app);
 }
 
@@ -272,6 +273,52 @@ static void quick_open_choose_row(App *app, uint32_t row_index) {
         quick_open_close(app, Focus::EditorArea);
     }
     arena_rewind(arena, used_size);
+}
+
+// Strips ":<number>" from the end of `text`; false when it does not end in one.
+static bool text_strip_number(String *text, uint64_t *number) {
+    uint64_t digits_start = text->size;
+    while (digits_start > 0 && text->data[digits_start - 1] >= '0' && text->data[digits_start - 1] <= '9') digits_start -= 1;
+    if (digits_start == text->size || digits_start == 0 || text->data[digits_start - 1] != ':') return false;
+    if (!string_parse_uint64(string_slice(*text, digits_start, text->size), number)) *number = UINT64_MAX;
+    *text = string_slice(*text, 0, digits_start - 1);
+    return true;
+}
+
+static bool path_names_something(String path) {
+    FileIdentity identity = {};
+    return file_identity_read(path, &identity) == FileResult::Ok && identity.is_present;
+}
+
+bool quick_open_open_path_at_place(App *app, String path) {
+    QuickOpen *quick_open = &app->quick_open;
+    String file_path = path;
+    uint64_t line = 0;
+    uint64_t column = 0;
+    if (path_names_something(path) || !text_strip_number(&file_path, &line)) return app_open_path(app, path);
+    if (!path_names_something(file_path)) {
+        column = line;
+        if (!text_strip_number(&file_path, &line) || !path_names_something(file_path)) return app_open_path(app, path);
+    }
+    if (!app_open_path(app, file_path)) return false;
+    Arena *arena = &app->frame_arena;
+    uint64_t used_size = arena->used_size;
+    String resolved_path = {};
+    uint32_t tab_index = app_active_tab(app);
+    bool is_resolved = file_path_resolve(file_path, arena, &resolved_path) == FileResult::Ok;
+    uint32_t document_index = is_resolved ? app_document_find(app, resolved_path) : INVALID_INDEX;
+    if (tab_index != INVALID_INDEX && document_index != INVALID_INDEX &&
+        app->tabs[tab_index].document_index == document_index) {
+        quick_open->has_target = true;
+        quick_open->target_tab_index = tab_index;
+        quick_open->target_document_index = document_index;
+        quick_open->target_line = line;
+        quick_open->target_column = column;
+        session_drop_pending_positions(app, tab_index);
+        app_request_frame(app);
+    }
+    arena_rewind(arena, used_size);
+    return true;
 }
 
 // Brings the pattern, the place and the rows of tabs up to date with the text of the field. A key

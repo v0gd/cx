@@ -274,11 +274,10 @@ void status_line_draw(App *app, Rectangle rectangle) {
             Rectangle button = {item_x + metrics->border, rectangle.y + metrics->border, width - metrics->border,
                                 rectangle.height - metrics->border};
             UiItemState state = ui_item(ui, ui_id(string_literal("status item"), first_index), button, false);
-            if (state.is_hovered || state.is_pressed) {
-                ThemeColor background =
-                    state.is_pressed ? ThemeColor::ControlBackgroundPressed : ThemeColor::ControlBackgroundHovered;
-                draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
-            }
+            ThemeColor background = ThemeColor::ControlBackground;
+            if (state.is_hovered) background = ThemeColor::ControlBackgroundHovered;
+            if (state.is_pressed) background = ThemeColor::ControlBackgroundPressed;
+            draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
             if (state.was_activated) app_defer_command(app, first_item->command);
         }
         draw_list_add_rectangle(ui->draw_list, {item_x, rectangle.y + metrics->border, metrics->border, rectangle.height},

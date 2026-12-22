@@ -171,6 +171,8 @@ static void test_filter_and_keys() {
     CHECK(picker()->scroll_y > 0.0 && picker()->scroll_y <= last_row_y);
     CHECK(run("key Down\nkey PageDown\nwait") && selected_row() == row_count - 1);
     CHECK(run("key Home\nwait") && selected_row() == 0 && picker()->scroll_y == 0.0);
+    CHECK(run("key Command+Down\nwait") && selected_row() == row_count - 1);
+    CHECK(run("key Command+Up\nwait") && selected_row() == 0 && picker()->scroll_y == 0.0);
     CHECK(run("key PageUp\nwait") && selected_row() == 0);
 
     // A part of a name, ASCII letters without case.

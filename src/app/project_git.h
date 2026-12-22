@@ -690,7 +690,8 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
 // open repository; of a repository that cannot be read the message says why. While the popup is open:
 //   - text goes into its field and filters the rows; Command+V pastes, Command+C and Command+X
 //     copy and cut the selected text, the other editing keys are those of ui_text_field_handle_key;
-//   - Up, Down, PageUp, PageDown, Home and End (without Command, Option or Shift) move the selected row;
+//   - Up, Down, PageUp, PageDown, Home and End (without Command, Option or Shift) move the selected
+//     row, and so do Command+Up and Command+Down, to the first and the last row as in quick open;
 //   - Tab switches between "merge base", which is what a ref gives when the popup opens unless
 //     the choice in effect is the tip of a ref, and "tip"; so does a press on one of the two buttons;
 //   - Return, or a press on a row, chooses: HEAD, or the ref of the row as merge base or as tip

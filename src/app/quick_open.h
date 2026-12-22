@@ -295,6 +295,11 @@ void quick_open_handle_job(App *app, uint32_t job_index);
 // project was closed or left meanwhile, the event closes the popup and does nothing else.
 // O(PROJECT_TAB_LIMIT) as quick_open_update, and for a paste O(UI_TEXT_FIELD_INSERT_SIZE_LIMIT).
 bool quick_open_handle_key(App *app, const PlatformEvent *event);
+// Opens a path of the command line as app_open_path does. A path that names nothing and ends in
+// ":<line>" or ":<line>:<column>" is the file in front of that, opened at that place as a row
+// with a line is: "cx main.cpp:120". Where both read a name, ":<line>" is tried first. Of several
+// such paths the one opened last gets its place. A few system calls, whatever the size of the file.
+bool quick_open_open_path_at_place(App *app, String path);
 // QuickOpen: opens the popup, or closes it when it is open. False when the command is not carried
 // out: without an active project, with a message, and while a question is open.
 bool quick_open_handle_command(App *app, Command command);

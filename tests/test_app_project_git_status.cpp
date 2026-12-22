@@ -67,6 +67,21 @@ static String repository_with_hunks(const char *name) {
     return directory;
 }
 
+// The rectangles of the frame drawn last that have the background of a control and lie in the
+// status line.
+static uint32_t status_control_background_count() {
+    Color color = app.theme.colors[(uint32_t)ThemeColor::ControlBackground];
+    uint32_t count = 0;
+    for (uint64_t index = 0; index < app.draw_list.instances.count; index += 1) {
+        const DrawInstance *instance = &app.draw_list.instances.items[index];
+        bool has_color = instance->color.red == color.red && instance->color.green == color.green &&
+                         instance->color.blue == color.blue && instance->color.alpha == color.alpha;
+        bool is_in_status_line = instance->y >= app.layout.status_line.y;
+        count += instance->kind == DrawKind::Rectangle && has_color && is_in_status_line ? 1 : 0;
+    }
+    return count;
+}
+
 static void test_items() {
     String directory = repository_with_hunks("items");
     app_begin(1800, 400, 2.0f, &directory, 1);
@@ -77,9 +92,12 @@ static void test_items() {
     CHECK(status_has_item("main") && status_has_item("base: HEAD"));
     const StatusItem *base_item = status_item_starting_with("base: ");
     CHECK(base_item != nullptr && base_item->command == Command::ChooseBase && base_item->color == ThemeColor::TextDim);
+    // The one item that can be pressed looks like a control also while the pointer is elsewhere.
+    CHECK(status_control_background_count() == 1);
 
     uint32_t tab_index = open_file(directory, "poem.txt");
     draw();
+    CHECK(app.status_line.item_count > 4 && status_control_background_count() == 1);
     CHECK(tab_hunks_equal_git_diff(tab_index, directory, "HEAD", "poem.txt"));
     CHECK(status_has_counts(2, 2, 2) && counts_match_numstat(tab_index, directory, "HEAD", "poem.txt"));
     CHECK(status_has_item("main") && status_has_item("base: HEAD"));
@@ -90,7 +108,7 @@ static void test_items() {
     CHECK(status_has_counts(3, 2, 2));
     CHECK(run("key Command+Z\nkey Command+Z\nwait") && status_has_counts(2, 2, 2));
 
-    // A file that is not at the base, a file whose base cannot be compared, a document without a file.
+    // A file that is not in the base, a file whose base cannot be compared, a document without a file.
     uint32_t untracked_index = open_file(directory, "untracked.txt");
     draw();
     CHECK(app_active_tab(&app) == untracked_index && status_has_counts(3, 0, 0));

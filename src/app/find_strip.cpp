@@ -455,6 +455,12 @@ bool find_strip_handle_key(App *app, const PlatformEvent *event) {
         if (modifiers == (MODIFIER_OPTION | MODIFIER_COMMAND)) find_strip_replace_all(app);
         return true;
     }
+    if (modifiers == (MODIFIER_OPTION | MODIFIER_COMMAND) && (key == Key::C || key == Key::W)) {
+        bool *option = key == Key::C ? &strip->options.is_case_sensitive : &strip->options.is_whole_word;
+        *option = !*option;
+        app->is_draw_needed = true;
+        return true;
+    }
     if (key == Key::Tab && (modifiers & ~MODIFIER_SHIFT) == 0) {
         if (strip->has_replacement_row) {
             bool is_pattern = strip->focused_field == FindStripField::Pattern;

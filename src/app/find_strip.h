@@ -34,7 +34,8 @@ enum struct Focus : uint8_t;
 //
 // Keys while a field of the strip has the keyboard focus (Focus::FindStrip): Return and
 // Shift+Return go to the next and the previous match, Command+Return replaces the selected match,
-// Option+Command+Return replaces all, a Tab key and Shift with it move between the two fields,
+// Option+Command+Return replaces all, Option+Command+C and Option+Command+W turn "Aa" and "word"
+// on and off, a Tab key and Shift with it move between the two fields,
 // Command+X, C and V cut, copy and paste in the field (a field holds one line, so the line
 // terminators and tab characters of a pasted text become spaces, and a message says so, since
 // the pattern then is not the text that was copied), Escape closes the strip and gives the

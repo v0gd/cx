@@ -108,8 +108,10 @@ static void session_restore_tab(App *app, uint32_t slot, const SessionTab *tab, 
     uint32_t previous_tab_count = project->tab_count;
     uint32_t previous_tab_index =
         previous_tab_count > 0 ? project->tab_indices[project->active_tab_position] : INVALID_INDEX;
+    StatusLine status_line = app->status_line;
     uint32_t tab_index = tab_open(app, project_index, resolved_path);
     if (tab_index == INVALID_INDEX) {
+        app->status_line = status_line;
         session->restore_refused_tab_count += 1;
         return;
     }
@@ -246,9 +248,11 @@ static void session_restore_projects(App *app) {
                             file_identity_read(resolved_path, &identity) == FileResult::Ok && identity.is_present &&
                             (identity.mode & S_IFMT) == S_IFDIR;
         uint32_t previous_project_count = app->project_count;
+        StatusLine status_line = app->status_line;
         uint32_t project_index = is_directory ? project_add(app, resolved_path) : INVALID_INDEX;
         arena_rewind(&session->scratch, used_size);
         if (project_index == INVALID_INDEX) {
+            app->status_line = status_line;
             session->restore_missing_project_count += is_directory ? 0 : 1;
             session->restore_refused_tab_count += is_directory ? kept->tab_count : 0;
             continue;

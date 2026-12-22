@@ -133,7 +133,9 @@ void app_create(App *app, const AppOptions *options) {
     find_strip_create(app);
     quick_open_create(app);
     session_create(app);
-    for (uint32_t index = 0; index < app->options.path_count; index += 1) app_open_path(app, app->options.paths[index]);
+    for (uint32_t index = 0; index < app->options.path_count; index += 1) {
+        quick_open_open_path_at_place(app, app->options.paths[index]);
+    }
 }
 
 void app_destroy(App *app) {

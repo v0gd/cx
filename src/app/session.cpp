@@ -196,6 +196,15 @@ void session_request_write(App *app) {
     session->tab_states.items[tab_index].use_sequence = session->use_sequence;
 }
 
+void session_drop_pending_positions(App *app, uint32_t tab_index) {
+    Session *session = &app->session;
+    if (!session->is_created) return;
+    SessionTabState *state = &session->tab_states.items[tab_index];
+    if (!state->is_restore_pending) return;
+    state->is_restore_pending = false;
+    session->restore_pending_position_count -= 1;
+}
+
 void session_forget_tab(App *app, uint32_t tab_index) {
     Session *session = &app->session;
     if (!session->is_created) return;

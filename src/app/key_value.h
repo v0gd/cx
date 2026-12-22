@@ -47,8 +47,9 @@ struct KeyValueProblems {
     uint32_t dropped_count;
 };
 
-// Records a problem whose text is `message`, followed by `detail` in single quotes when it is not
-// empty (cut after KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT bytes). The text is built in `arena`.
+// Records a problem whose text is `message`, followed by `detail` in single quotes (cut after
+// KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT bytes): an empty detail, the value of "key =", reads ''.
+// The text is built in `arena`.
 // `problems` may be null: nothing is recorded then.
 constexpr uint64_t KEY_VALUE_PROBLEM_DETAIL_SIZE_LIMIT = 64;
 void key_value_problems_add(KeyValueProblems *problems, uint32_t line_number, String message, String detail, Arena *arena);

@@ -176,11 +176,12 @@ static void test_unusable_files() {
     app_begin(1000, 400, 1.0f, &path, 1);
     CHECK(message_is("the default settings are used, cannot read settings: it is a directory"));
     CHECK(app.settings.tab_width == defaults.tab_width);
-    // The command that opens the settings file writes nothing: the directory becomes a project.
+    // The command that opens the settings file writes nothing and opens nothing: it says why.
     struct stat status;
+    uint32_t project_count = app.project_count;
     CHECK(run("key Command+,\nwait") && stat(test_c_string(settings_path), &status) == 0 && S_ISDIR(status.st_mode));
-    CHECK(test_directory_entry_count(settings_path) == 0 &&
-          string_equals(project_path(&app, app.active_project_index), settings_path));
+    CHECK(test_directory_entry_count(settings_path) == 0 && app.project_count == project_count);
+    CHECK(message_is("cannot open the settings file: it is a directory"));
     app_end();
     CHECK(rmdir(test_c_string(settings_path)) == 0);
 

@@ -1,5 +1,7 @@
 #include "app/app.h"
 
+#include <sys/stat.h>
+
 float app_font_size(const App *app) {
     float font_size = app->settings.font_size > 0.0f ? app->settings.font_size : app->theme.font_size;
     if (app->chosen_font_size > 0.0f) font_size = app->chosen_font_size;
@@ -176,6 +178,7 @@ void app_open_settings(App *app) {
     if (result == FileResult::Ok && path.data == nullptr) result = FileResult::ArenaFull;
     if (result == FileResult::Ok) result = file_identity_read(path, &identity);
     if (result == FileResult::Ok && !identity.is_present) result = file_write_all(path, settings_default_text());
+    if (result == FileResult::Ok && (identity.mode & S_IFMT) == S_IFDIR) result = FileResult::IsDirectory;
     if (result == FileResult::Ok) {
         app_open_path(app, path);
     } else {

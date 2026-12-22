@@ -93,14 +93,14 @@ static void test_files_of_no_base() {
 
     app_begin(1800, 400, 1.0f, &directory, 1);
     open_file(directory, "tracked.txt");
-    CHECK(counts_are_shown("+0") && !status_has_item("not at the base"));
+    CHECK(counts_are_shown("+0") && !status_has_item("not in the base"));
 
-    // Not at the base: every line is added, and the words say why.
+    // Not in the base: every line is added, and the words say why.
     open_file(directory, "untracked.txt");
-    CHECK(counts_are_shown("+1") && status_has_item("not at the base"));
+    CHECK(counts_are_shown("+1") && status_has_item("not in the base"));
     save_frame("project_git_not_at_the_base");
     open_file(directory, "ignored/build.log");
-    CHECK(counts_are_shown("+2") && status_has_item("not at the base"));
+    CHECK(counts_are_shown("+2") && status_has_item("not in the base"));
 
     // Files that belong to no base of the project: said by the item alone, they are nothing to warn about.
     open_file(directory, "nested/inner.txt");
@@ -121,7 +121,7 @@ static void test_files_of_no_base() {
     // A document without a file has nothing to be compared with.
     CHECK(run("key Command+N\nwait"));
     draw();
-    CHECK(reason_count() == 0 && status_item_starting_with("+") == nullptr && !status_has_item("not at the base"));
+    CHECK(reason_count() == 0 && status_item_starting_with("+") == nullptr && !status_has_item("not in the base"));
 
     // A file outside the project is shown in a project of its own, which has no repository here.
     open_file(files.directory, "outside.txt");

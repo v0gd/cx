@@ -63,6 +63,12 @@ static void test_open_and_close() {
     CHECK(strip()->options.is_case_sensitive && strip()->options.is_whole_word);
     press_item(ui_id(string_literal("find match case"), 0), PointerButton::Left);
     CHECK(!strip()->options.is_case_sensitive && strip()->options.is_whole_word);
+    // The two toggles have keys, and the keys leave the text of the field alone.
+    String pattern_before = string_copy(pattern_text(), &files.arena);
+    CHECK(run("key Option+Command+W\nwait") && !strip()->options.is_case_sensitive && !strip()->options.is_whole_word);
+    CHECK(run("key Option+Command+C\nwait") && strip()->options.is_case_sensitive && !strip()->options.is_whole_word);
+    CHECK(run("key Option+Command+C\nwait") && !strip()->options.is_case_sensitive);
+    CHECK(string_equals(pattern_text(), pattern_before) && strip()->is_open && app.focus == Focus::FindStrip);
     press_item(ui_id(string_literal("find close"), 0), PointerButton::Left);
     CHECK(!strip()->is_open && app.focus == Focus::EditorArea);
     app_end();

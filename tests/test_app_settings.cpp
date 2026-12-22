@@ -71,6 +71,15 @@ static void test_problem_list() {
     // "m '" + 63 bytes ('x' and 31 two-byte characters) + "'"
     CHECK(cut.items[0].text.size == 3 + 63 + 1);
 
+    // A message that ends in "found" names what was found also when that is nothing.
+    KeyValueProblems empty = {};
+    Settings settings = {};
+    settings_set_defaults(&settings);
+    settings_parse(&settings, string_literal("wrap_lines =\ntab_width =\nrow_height =\n"), &arena, &empty);
+    CHECK(empty.count == 3 && string_equals(empty.items[0].text, string_literal("expected true or false, found ''")));
+    CHECK(string_equals(empty.items[1].text, string_literal("expected a whole number, found ''")));
+    CHECK(string_equals(empty.items[2].text, string_literal("expected a number, found ''")));
+
     key_value_problems_add(nullptr, 1, string_literal("ignored"), {}, nullptr);
     arena_destroy(&arena);
 }
