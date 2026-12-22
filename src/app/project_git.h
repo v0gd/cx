@@ -191,6 +191,10 @@ struct ProjectGitChangedList {
     // The directory of the project relative to the work tree, in git's spelling; empty when the
     // project is the work tree. Every item lies at or below it.
     String directory_path;
+    // For a repository that is_case_insensitive: the items once more, their paths with ASCII
+    // letters in lower case and ascending by those; null otherwise. project_git_path_state finds
+    // in them a path that the disk spells in another case than git does.
+    GitChangedFile *folded_items;
 };
 
 enum struct ProjectGitBaseKind : uint8_t {
@@ -665,9 +669,10 @@ enum struct ProjectGitPathState : uint8_t {
 // `relative_path` is relative to the project directory, as project_file_index_path gives it; the
 // empty path is the project directory. A path at or below an untracked directory that is listed
 // as a whole is Untracked. Looked up in the list shown by bisection, once for the path and once
-// for each directory above it: O(components * log(count)) path comparisons. `scratch` holds the
-// path in git's spelling during the call and is left as it was found; when it is full the answer
-// is Unchanged.
+// for each directory above it: O(components * log(count)) path comparisons. In a repository that
+// is_case_insensitive a path that is not found as it is spelled is looked up once more ignoring
+// the case of ASCII letters. `scratch` holds the path in git's spelling during the call and is
+// left as it was found; when it is full the answer is Unchanged.
 ProjectGitPathState project_git_path_state(const App *app, uint32_t project_index, String relative_path, Arena *scratch);
 
 // Opens the changed file `changed_file_index` of the list shown in a tab of the project, like any

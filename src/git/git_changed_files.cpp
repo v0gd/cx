@@ -924,8 +924,9 @@ static void walk_examine_file(Walk *walk, const WalkFrame *frame, TrackedChild *
     const GitTreeFile *base_file = child->base_file_count > 0 ? &walk->request->base_files[child->first_base_file] : nullptr;
     TrackedState state = walk_tracked_state(walk, frame, child);
     if (state == TrackedState::Conflicted) return tracked_child_list(child, GitChangeKind::Conflicted);
-    if (state == TrackedState::Skipped) return;
-    if (state == TrackedState::AssumedUnchanged) {
+    bool is_on_disk = child->disk_kind == DiskKind::File || child->disk_kind == DiskKind::SymbolicLink;
+    if (state == TrackedState::Skipped && walk->repository->is_sparse_checkout && is_on_disk) state = TrackedState::Examined;
+    if (state == TrackedState::Skipped || state == TrackedState::AssumedUnchanged) {
         if (base_file == nullptr) return tracked_child_list(child, GitChangeKind::Added);
         if (!index_entry_has_base_content(entry, base_file)) tracked_child_list(child, GitChangeKind::Modified);
         return;

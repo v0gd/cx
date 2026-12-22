@@ -40,8 +40,11 @@
 //     through the entry's object id alone, so that it is listed alike read and unread. Other
 //     conversions git may apply (LFS and other filters, ident, working-tree-encoding) are not
 //     applied: such a file is Modified once it was touched.
-//  5. is_assumed_unchanged: taken as its index entry without stat(). is_skipped_in_work_tree,
-//     including sparse directory entries: not listed. is_intent_to_add: Added, or compared by
+//  5. is_assumed_unchanged and is_skipped_in_work_tree: taken as its index entry without stat(),
+//     as git takes both; in a sparse checkout (GitRepository.is_sparse_checkout) a skipped file that
+//     its directory lists all the same is examined like any other, as git examines it. A sparse
+//     directory entry is not listed and not entered: what differs from the base below it, and what
+//     is untracked there, is missing from the list. is_intent_to_add: Added, or compared by
 //     content when the base holds the path. stage != 0: Conflicted, one item per path.
 //  6. A path that is in the base and on disk but not in the index is compared by content, whatever
 //     the ignore rules say.

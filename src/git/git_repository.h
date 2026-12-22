@@ -143,6 +143,7 @@ struct GitRepository {
     bool is_precomposing_unicode;    // core.precomposeunicode
     bool is_partial_clone;           // a remote is marked promisor or extensions.partialClone is set: objects may be absent on purpose
     bool is_shallow;                 // common_directory_path/shallow exists
+    bool is_sparse_checkout;         // core.sparseCheckout
     // After UnsupportedFormat: which feature, in words fit for the status line ("reftable refs").
     String unsupported_reason;
 

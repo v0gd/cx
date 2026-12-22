@@ -296,12 +296,13 @@ static int32_t project_git_compare_changed_path(String item_path, String path, b
 }
 
 // The first item whose path is not in front of `path` (with a "/" behind it).
-static uint32_t project_git_find_changed_path(const ProjectGitChangedList *list, String path, bool has_slash) {
+static uint32_t project_git_find_changed_path(const GitChangedFile *items, uint32_t item_count, String path,
+                                              bool has_slash) {
     uint32_t first = 0;
-    uint32_t count = list->count;
+    uint32_t count = item_count;
     while (count > 0) {
         uint32_t half = count / 2;
-        if (project_git_compare_changed_path(list->items[first + half].path, path, has_slash) < 0) {
+        if (project_git_compare_changed_path(items[first + half].path, path, has_slash) < 0) {
             first += half + 1;
             count -= half + 1;
         } else {
@@ -322,30 +323,29 @@ static ProjectGitPathState project_git_change_state(GitChangeKind kind) {
     return ProjectGitPathState::Unchanged;
 }
 
-// `path` is relative to the work tree, in git's spelling.
-static ProjectGitPathState project_git_changed_list_state(const ProjectGitChangedList *list, String path) {
-    if (path.size == 0) return list->count > 0 ? ProjectGitPathState::HoldsChanges : ProjectGitPathState::Unchanged;
-    uint32_t index = project_git_find_changed_path(list, path, false);
-    if (index < list->count && string_equals(list->items[index].path, path)) {
-        return project_git_change_state(list->items[index].kind);
-    }
+// `path` is relative to the work tree, in the spelling of `items`, which ascend by path.
+static ProjectGitPathState project_git_changed_items_state(const GitChangedFile *items, uint32_t count,
+                                                           uint32_t directory_count, String path) {
+    if (path.size == 0) return count > 0 ? ProjectGitPathState::HoldsChanges : ProjectGitPathState::Unchanged;
+    uint32_t index = project_git_find_changed_path(items, count, path, false);
+    if (index < count && string_equals(items[index].path, path)) return project_git_change_state(items[index].kind);
     // What lies below the directory `path` follows the item "path/", which is an untracked directory.
-    index = project_git_find_changed_path(list, path, true);
-    if (index < list->count) {
-        String item_path = list->items[index].path;
+    index = project_git_find_changed_path(items, count, path, true);
+    if (index < count) {
+        String item_path = items[index].path;
         bool is_below = item_path.size > path.size && item_path.data[path.size] == '/' &&
                         memcmp(item_path.data, path.data, path.size) == 0;
         if (is_below) {
             return item_path.size == path.size + 1 ? ProjectGitPathState::Untracked : ProjectGitPathState::HoldsChanges;
         }
     }
-    if (list->directory_count == 0) return ProjectGitPathState::Unchanged;
+    if (directory_count == 0) return ProjectGitPathState::Unchanged;
     for (uint64_t offset = 0; offset < path.size; offset += 1) {
         if (path.data[offset] != '/') continue;
         String directory = string_slice(path, 0, offset);
-        index = project_git_find_changed_path(list, directory, true);
-        if (index < list->count && list->items[index].path.size == offset + 1 &&
-            project_git_compare_changed_path(list->items[index].path, directory, true) == 0) {
+        index = project_git_find_changed_path(items, count, directory, true);
+        if (index < count && items[index].path.size == offset + 1 &&
+            project_git_compare_changed_path(items[index].path, directory, true) == 0) {
             return ProjectGitPathState::Untracked;
         }
     }
@@ -371,7 +371,15 @@ ProjectGitPathState project_git_path_state(const App *app, uint32_t project_inde
     } else if (is_spelled && path.size == 0) {
         path = list->directory_path;
     }
-    if (is_spelled) state = project_git_changed_list_state(list, path);
+    if (is_spelled) state = project_git_changed_items_state(list->items, list->count, list->directory_count, path);
+    if (is_spelled && state == ProjectGitPathState::Unchanged && list->folded_items != nullptr) {
+        uint8_t *folded = arena_allocate(scratch, path.size + 1, 1);
+        if (folded != nullptr) {
+            for (uint64_t offset = 0; offset < path.size; offset += 1) folded[offset] = ascii_to_lower(path.data[offset]);
+            state =
+                project_git_changed_items_state(list->folded_items, list->count, list->directory_count, {folded, path.size});
+        }
+    }
     arena_rewind(scratch, used_size);
     return state;
 }

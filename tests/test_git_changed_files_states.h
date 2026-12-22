@@ -523,7 +523,6 @@ static String states_convert_line_terminators(StatesFixture *fixture, String con
 enum struct StatesReason : uint8_t {
     AsGit,
     Content,             // rule 4 and rule 2: git also lists a file whose mode or line terminators alone differ
-    SkippedInWorkTree,   // rule 5: git compares the index entry with the base
     NotInIndex,          // rule 6: git says removed and untracked
     Submodule,           // rule 7: git compares the commit checked out in the submodule and looks into it
     GitDirectory,        // rule 7: git walks a directory whose ".git" is not a repository, and tracked paths below any
@@ -536,7 +535,6 @@ enum struct StatesReason : uint8_t {
 static const char *const STATES_REASON_NAMES[] = {
     "as git",
     "content alone decides (rules 2, 4)",
-    "skipped in the work tree (rule 5)",
     "not in the index (rule 6)",
     "submodule entry (rule 7)",
     "directory with .git (rule 7)",
@@ -797,10 +795,7 @@ static void states_model_expect_tracked_path(StatesFixture *fixture, StatesModel
         return states_model_expect(model, path, none, false, StatesReason::GitDirectory);
     }
     if (is_conflicted) return states_model_expect(model, path, GitChangeKind::Conflicted, true, StatesReason::AsGit);
-    if (entry != nullptr && (entry->tag == 'S' || entry->tag == 's')) {
-        return states_model_expect(model, path, none, false, StatesReason::SkippedInWorkTree);
-    }
-    bool is_assumed_unchanged = entry != nullptr && entry->tag >= 'a' && entry->tag <= 'z';
+    bool is_assumed_unchanged = entry != nullptr && ((entry->tag >= 'a' && entry->tag <= 'z') || entry->tag == 'S');
     if (is_assumed_unchanged) {
         if (base_file == nullptr) return states_model_expect(model, path, GitChangeKind::Added, true, StatesReason::Content);
         bool is_modified = base_file->kind != entry->kind || !string_equals(base_file->id, entry->id);

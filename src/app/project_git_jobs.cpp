@@ -202,6 +202,30 @@ static void project_git_execute_base_check(Job *job) {
     result->is_ref_found = git_result == GitResult::Ok;
 }
 
+// Fills list->folded_items. False when the arena of the list is full.
+static bool project_git_fold_changed_files(ProjectGitChangedList *list) {
+    uint64_t count = maximum<uint32_t>(list->count, 1);
+    list->folded_items = arena_allocate_array<GitChangedFile>(&list->arena, count);
+    String *paths = arena_allocate_array<String>(&list->arena, count);
+    uint32_t *order = arena_allocate_array<uint32_t>(&list->arena, count);
+    if (list->folded_items == nullptr || paths == nullptr || order == nullptr) return false;
+    for (uint32_t index = 0; index < list->count; index += 1) {
+        String path = list->items[index].path;
+        uint8_t *folded = arena_allocate(&list->arena, path.size + 1, 1);
+        if (folded == nullptr) return false;
+        for (uint64_t offset = 0; offset < path.size; offset += 1) folded[offset] = ascii_to_lower(path.data[offset]);
+        folded[path.size] = 0;
+        paths[index] = {folded, path.size};
+        order[index] = index;
+    }
+    sort_strings(paths, order, list->count);
+    for (uint32_t index = 0; index < list->count; index += 1) {
+        list->folded_items[index] = list->items[order[index]];
+        list->folded_items[index].path = paths[order[index]];
+    }
+    return true;
+}
+
 // Copies the list of the run into `list`. False when the arena of the list is full.
 static bool project_git_copy_changed_files(ProjectGitChangedList *list, const GitChangedFiles *run, String directory_path) {
     list->directory_path = string_copy(directory_path, &list->arena);
@@ -269,7 +293,8 @@ static void project_git_execute_changed_files_list(Job *job) {
         result->is_list_unchanged = true;
         return;
     }
-    if (!project_git_copy_changed_files(parameters->changed_list, run, request.directory_path)) {
+    if (!project_git_copy_changed_files(parameters->changed_list, run, request.directory_path) ||
+        (repository->is_case_insensitive && !project_git_fold_changed_files(parameters->changed_list))) {
         result->result = GitResult::ArenaFull;
     }
 }

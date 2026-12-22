@@ -222,6 +222,11 @@ struct OracleIndexEntry {
     uint8_t tag;   // of `git ls-files -v`: lowercase for assume-unchanged, 'S' or 's' for skip-worktree
 };
 
+// git takes an entry that is assumed unchanged or skipped in the work tree as its index entry.
+static bool oracle_tag_is_unexamined(uint8_t tag) {
+    return (tag >= 'a' && tag <= 'z') || tag == 'S';
+}
+
 struct OracleBaseFile {
     String path;
     GitObjectId id;
@@ -494,10 +499,10 @@ static void oracle_build(Fixture *fixture, const char *revision, uint32_t object
          oracle_next_field(sections[3], &offset, &status_field) && oracle_next_field(sections[3], &offset, &field);) {
         const OracleIndexEntry *entry = oracle_find_index_entry(oracle, field);
         const OracleBaseFile *base_file = oracle_find_base_file(oracle, field);
-        if (entry != nullptr && (entry->stage != 0 || entry->tag == 'S' || entry->tag == 's')) continue;
+        if (entry != nullptr && entry->stage != 0) continue;
         if (entry != nullptr && (entry->mode & GIT_MODE_KIND_MASK) == GIT_MODE_SUBMODULE) continue;
         if (base_file != nullptr && (base_file->mode & GIT_MODE_KIND_MASK) == GIT_MODE_SUBMODULE) continue;
-        bool is_assumed_unchanged = entry != nullptr && entry->tag >= 'a' && entry->tag <= 'z';
+        bool is_assumed_unchanged = entry != nullptr && oracle_tag_is_unexamined(entry->tag);
         uint8_t letter = status_field.data[0];
         ModelKind kind = model_disk_kind(fixture, field);
         if (letter == 'A') {
@@ -522,15 +527,12 @@ static void oracle_build(Fixture *fixture, const char *revision, uint32_t object
     // Rule 7: a submodule is compared through the index, which git diff does not do.
     for (uint32_t entry_index = 0; entry_index < oracle->index_entry_count; entry_index += 1) {
         const OracleIndexEntry *entry = &oracle->index_entries[entry_index];
-        if ((entry->mode & GIT_MODE_KIND_MASK) != GIT_MODE_SUBMODULE || entry->stage != 0 || entry->tag == 'S' ||
-            entry->tag == 's') {
-            continue;
-        }
+        if ((entry->mode & GIT_MODE_KIND_MASK) != GIT_MODE_SUBMODULE || entry->stage != 0) continue;
         const OracleBaseFile *base_file = oracle_find_base_file(oracle, entry->path);
         bool has_base_content = base_file != nullptr && (base_file->mode & GIT_MODE_KIND_MASK) == GIT_MODE_SUBMODULE &&
                                 git_object_id_equals(base_file->id, entry->id);
         ModelKind kind = model_disk_kind(fixture, entry->path);
-        if (entry->tag >= 'a' && entry->tag <= 'z') {
+        if (oracle_tag_is_unexamined(entry->tag)) {
             if (!has_base_content)
                 oracle_expect(oracle, entry->path, base_file == nullptr ? GitChangeKind::Added : GitChangeKind::Modified,
                               false);
@@ -547,8 +549,8 @@ static void oracle_build(Fixture *fixture, const char *revision, uint32_t object
         if ((base_file->mode & GIT_MODE_KIND_MASK) != GIT_MODE_SUBMODULE) continue;
         const OracleIndexEntry *entry = oracle_find_index_entry(oracle, base_file->path);
         if (entry != nullptr && (entry->mode & GIT_MODE_KIND_MASK) == GIT_MODE_SUBMODULE) continue;
-        if (entry != nullptr && (entry->stage != 0 || entry->tag == 'S' || entry->tag == 's')) continue;
-        bool is_assumed_unchanged = entry != nullptr && entry->tag >= 'a' && entry->tag <= 'z';
+        if (entry != nullptr && entry->stage != 0) continue;
+        bool is_assumed_unchanged = entry != nullptr && oracle_tag_is_unexamined(entry->tag);
         bool is_removed = !is_assumed_unchanged && model_disk_kind(fixture, base_file->path) == ModelKind::None;
         oracle_expect(oracle, base_file->path, is_removed ? GitChangeKind::Removed : GitChangeKind::Modified, false);
     }
@@ -1187,13 +1189,13 @@ static void test_index_flags() {
     GitChangedFiles changed_files = {};
     uint64_t system_call_count_before = git_system_call_count.load();
     CHECK(LIST_HASHED_SIZE(&fixture, "HEAD", &changed_files,
-                           "A assumed-added.txt\nM assumed-staged.txt\nA intended.txt\n") == 0);
+                           "A assumed-added.txt\nM assumed-staged.txt\nA intended.txt\nA skipped-added.txt\n") == 0);
     check_against_git(&fixture, "HEAD", &changed_files, "index flags", 0, 0);
     CHECK(git_system_call_count.load() > system_call_count_before);
-    // Without a base everything the index holds is Added, also what is assumed unchanged and absent.
+    // Without a base everything the index holds is Added, also what is assumed unchanged or skipped and absent.
     EXPECT_LIST(&fixture, nullptr, &changed_files,
                 "A assumed-added.txt\nA assumed-changed.txt\nA assumed-removed.txt\nA assumed-staged.txt\nA intended.txt\nA "
-                "plain.txt\n");
+                "plain.txt\nA skipped-added.txt\nA skipped-changed.txt\nA skipped-removed.txt\n");
     check_against_git(&fixture, nullptr, &changed_files, "index flags without base", 0, 0);
 
     // A file that was only meant to be added is compared by content when the base holds its path.
