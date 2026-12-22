@@ -74,8 +74,9 @@ uint32_t project_find_containing(const App *app, String resolved_path);
 // not open yet; it becomes the active project. INVALID_INDEX with a message at APP_PROJECT_LIMIT.
 uint32_t project_add(App *app, String resolved_directory);
 // Asks the platform which watches of projects are refused. The status line says once for each such
-// project that changes in its directory are not reported, and when its watch is started after all
-// the message is taken back while it is still shown, in favour of a project that is still without.
+// project that changes in its directory are not reported, and when its watch is started after all,
+// or the project is closed, the message is taken back while it is still shown, in favour of a
+// project that is still without.
 void projects_update_watches(App *app);
 // Closes the tabs of the project and removes it. False when it is not closed yet: one of its tabs
 // shows a document that no other project shows and that is unsaved or has a replace all under

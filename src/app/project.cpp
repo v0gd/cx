@@ -314,6 +314,16 @@ void project_destroy(App *app, uint32_t project_index) {
             (app->project_count - order_position - 1) * sizeof(uint32_t));
     app->project_count -= 1;
     project->is_used = false;
+    if (project->is_watch_refused && project->watch_message_sequence != 0 &&
+        project->watch_message_sequence == app->status_line.message_sequence) {
+        status_line_set_message(app, MessageKind::Information, {});
+        for (uint32_t position = app->project_count; position > 0; position -= 1) {
+            uint32_t other_project_index = app->project_order[position - 1];
+            if (!app->projects[other_project_index].is_watch_refused) continue;
+            project_report_refused_watch(app, other_project_index);
+            break;
+        }
+    }
     if (app->active_project_index == project_index) {
         app->active_project_index = INVALID_INDEX;
         if (app->project_count > 0) project_select(app, app->project_order[minimum(order_position, app->project_count - 1)]);
