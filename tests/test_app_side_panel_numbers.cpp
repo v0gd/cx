@@ -1,8 +1,7 @@
 #include <math.h>
 #include <sys/stat.h>
 
-#include "test_app_side_panel_fixture.h"
-#include "test_git_fixture.h"
+#include "test_app_side_panel_changes.h"
 
 // Measurements of the side panel on indexes the test makes. The numbers are printed and are
 // meant to be read from the optimized build; the checks only keep them from growing by an order
@@ -31,9 +30,9 @@ static double draw_average_microseconds(uint32_t frame_count, float scroll_delta
             ui_begin_frame(&app.ui, &app.draw_list, &app.atlas, &app.theme);
             if (scroll_delta_y != 0.0f) ui_handle_event(&app.ui, &scroll);
             draw_list_begin(&app.draw_list, app.layout.window.width, app.layout.window.height);
-            uint64_t start = time_now_nanoseconds();
+            uint64_t start = thread_nanoseconds();
             side_panel_draw(&app, inside);
-            nanoseconds += time_now_nanoseconds() - start;
+            nanoseconds += thread_nanoseconds() - start;
             *instance_count = app.draw_list.instances.count;
             ui_end_frame(&app.ui);
         }
@@ -43,9 +42,9 @@ static double draw_average_microseconds(uint32_t frame_count, float scroll_delta
 }
 
 static double update_average_nanoseconds(uint32_t call_count) {
-    uint64_t start = time_now_nanoseconds();
+    uint64_t start = thread_nanoseconds();
     for (uint32_t call = 0; call < call_count; call += 1) side_panel_update(&app);
-    return (double)(time_now_nanoseconds() - start) / (double)call_count;
+    return (double)(thread_nanoseconds() - start) / (double)call_count;
 }
 
 // A frame with ROWS_IN_VIEW rows in view, every directory of the tree expanded, scrolled into the
@@ -91,6 +90,70 @@ static void measure_frames(const char *name, uint32_t top_count, uint32_t middle
            frame_microseconds, idle_nanoseconds,
            test_megabytes((tree->rows[0].count + tree->rows[1].count) * sizeof(SidePanelRow)));
     CHECK(still_microseconds < 100000.0 && scrolled_microseconds < 100000.0 && idle_nanoseconds < 1.0e6);
+    app_end();
+}
+
+// The same frames in a repository in which every file of the tree is a changed file: the files
+// tree with every name colored and every directory marked, and the changes tree of the same list.
+static void measure_changed_frames(const char *name, uint32_t top_count, uint32_t middle_count, uint32_t file_count) {
+    begin_made_changes(name, 1200, 1600, 1.0f);
+    uint32_t entry_count = 1 + top_count * (1 + middle_count * (1 + file_count));
+    uint32_t change_count = top_count * middle_count * file_count;
+    MadeIndex index;
+    made_index_begin(&index, entry_count, (uint64_t)entry_count * 10);
+    made_index_add_tree(&index, top_count, middle_count, file_count);
+    made_index_install(&index);
+    expand_all_directories();
+    MadeList made;
+    made_list_begin(&made, change_count, (uint64_t)change_count * 32);
+    static const GitChangeKind KINDS[5] = {GitChangeKind::Added, GitChangeKind::Untracked, GitChangeKind::Modified,
+                                           GitChangeKind::Removed, GitChangeKind::Conflicted};
+    uint8_t path[64];
+    uint32_t number = 0;
+    for (uint32_t top = 0; top < top_count; top += 1) {
+        uint64_t top_size = numbered_name(path, "top", top, 4, "/").size;
+        for (uint32_t middle = 0; middle < middle_count; middle += 1) {
+            uint64_t size = top_size + numbered_name(path + top_size, "middle", middle, 2, "/").size;
+            for (uint32_t file = 0; file < file_count; file += 1) {
+                uint64_t path_size = size + numbered_name(path + size, "file", file, 2, ".cpp").size;
+                made_list_add(&made, {path, path_size}, KINDS[number % 5]);
+                number += 1;
+            }
+        }
+    }
+    made_list_install(&made);
+    uint32_t frame_count = measured_count(1000);
+    uint64_t instance_counts[2] = {};
+    double still_microseconds[2] = {};
+    double scrolled_microseconds[2] = {};
+    FrameTimes steps[2] = {};
+    uint64_t step_counts[2] = {};
+    const Key keys[2] = {Key::E, Key::K};
+    for (uint32_t kind = 0; kind < 2; kind += 1) {
+        PlatformEvent show = key_event(keys[kind], MODIFIER_SHIFT | MODIFIER_COMMAND);
+        uint64_t step_count = panel()->derive_step_count;
+        steps[kind] = run_until_rows_are_current(&show);
+        step_counts[kind] = panel()->derive_step_count - step_count;
+        CHECK(panel_row_count() == entry_count - 1);
+        PlatformEvent scroll;
+        scroll_event_set(&scroll, -floorf((float)(entry_count / 2) * app.ui.metrics.row_height));
+        send_pointer(PlatformEventKind::PointerMove, scroll.x, scroll.y);
+        frame_milliseconds(&scroll);
+        CHECK(shown_tree()->scroll_y > 0.0);
+        still_microseconds[kind] = draw_average_microseconds(frame_count, 0.0f, &instance_counts[kind]);
+        scrolled_microseconds[kind] = draw_average_microseconds(frame_count, -37.0f, &instance_counts[kind]);
+        CHECK(still_microseconds[kind] < 100000.0 && scrolled_microseconds[kind] < 100000.0);
+        CHECK(steps[kind].longest_milliseconds < 250.0);
+    }
+    uint32_t rows_in_view = (uint32_t)(list_rectangle().height / app.ui.metrics.row_height);
+    printf("tree of %u entries, every file of %u changed, %u rows in view: side_panel_draw of the files tree %.1f us (%llu "
+           "instances), %.1f us while scrolling\n",
+           entry_count, change_count, rows_in_view + 1, still_microseconds[0], (unsigned long long)instance_counts[0],
+           scrolled_microseconds[0]);
+    printf("changes tree of %u changed files, %u rows in view: side_panel_draw %.1f us (%llu instances), %.1f us while "
+           "scrolling; rows in %llu steps, %.3f ms a step at most\n",
+           change_count, rows_in_view, still_microseconds[1], (unsigned long long)instance_counts[1],
+           scrolled_microseconds[1], (unsigned long long)step_counts[1], steps[1].longest_milliseconds);
     app_end();
 }
 
@@ -148,9 +211,9 @@ static StepTimes measure_steps() {
     // As a toggle does, without changing what is expanded.
     files_tree()->toggled.change_count += 1;
     while (!rows_are_current() && times.step_count < 100000) {
-        uint64_t start = time_now_nanoseconds();
+        uint64_t start = thread_nanoseconds();
         side_panel_update(&app);
-        double milliseconds = (double)(time_now_nanoseconds() - start) / 1e6;
+        double milliseconds = (double)(thread_nanoseconds() - start) / 1e6;
         times.step_count += 1;
         times.total_milliseconds += milliseconds;
         times.longest_milliseconds = maximum(times.longest_milliseconds, milliseconds);
@@ -237,19 +300,19 @@ static void measure_set_and_session() {
     begin_made_project("numbers-set", 1200, 1600, 1.0f);
     SidePanelPathSet *set = &files_tree()->toggled;
     uint8_t name[64];
-    uint64_t start = time_now_nanoseconds();
+    uint64_t start = thread_nanoseconds();
     for (uint32_t number = 0; number < SIDE_PANEL_TOGGLED_PATH_LIMIT; number += 1) {
         CHECK(side_panel_path_set_insert(set, numbered_name(name, "some/directory/of/the/project/", number, 6, "")));
     }
-    double insert_milliseconds = test_seconds_since(start) * 1e3;
+    double insert_milliseconds = thread_seconds_since(start) * 1e3;
     // Rows derived twice without these paths: the next insert drops all of them and packs the set.
     run_until_rows_are_current(nullptr);
     CHECK(side_panel_path_set_remove(set, numbered_name(name, "some/directory/of/the/project/", 0, 6, "")));
     run_until_rows_are_current(nullptr);
     CHECK(side_panel_path_set_insert(set, string_literal("one")));
-    start = time_now_nanoseconds();
+    start = thread_nanoseconds();
     CHECK(side_panel_path_set_insert(set, string_literal("two")));
-    double pack_milliseconds = test_seconds_since(start) * 1e3;
+    double pack_milliseconds = thread_seconds_since(start) * 1e3;
     CHECK(set->path_count == 2);
     printf("path set: %u inserts in %.2f ms; the insert that drops and packs them %.3f ms\n", SIDE_PANEL_TOGGLED_PATH_LIMIT,
            insert_milliseconds, pack_milliseconds);
@@ -259,14 +322,14 @@ static void measure_set_and_session() {
     }
     static uint8_t session_bytes[SESSION_PART_TEXT_SIZE_LIMIT];
     StringBuilder session = {session_bytes, 0, sizeof(session_bytes), false};
-    start = time_now_nanoseconds();
+    start = thread_nanoseconds();
     side_panel_append_session_text(&app, app.active_project_index, &session);
-    double write_milliseconds = test_seconds_since(start) * 1e3;
+    double write_milliseconds = thread_seconds_since(start) * 1e3;
     CHECK(!session.is_truncated);
     String text = string_builder_string(&session);
-    start = time_now_nanoseconds();
+    start = thread_nanoseconds();
     side_panel_restore_session_text(&app, app.active_project_index, text);
-    double read_milliseconds = test_seconds_since(start) * 1e3;
+    double read_milliseconds = thread_seconds_since(start) * 1e3;
     CHECK(text.size > SESSION_PART_TEXT_SIZE_LIMIT - 64);
     printf("session text of a panel with %u expanded directories: %llu bytes, appended in %.3f ms, restored in %.3f ms\n",
            set->path_count, (unsigned long long)text.size, write_milliseconds, read_milliseconds);
@@ -279,6 +342,8 @@ int main() {
     test_git_environment_set(files.user_directory);
     measure_frames("numbers-thousand", 1, 37, 26);
     measure_frames("numbers-million", 1024, 31, 31);
+    measure_changed_frames("numbers-changed-thousand", 1, 37, 26);
+    measure_changed_frames("numbers-changed-million", 1024, 31, 31);
     measure_wide_directory();
     measure_row_steps();
     measure_set_and_session();

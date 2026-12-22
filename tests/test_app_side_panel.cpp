@@ -24,7 +24,7 @@ static void begin_project(const char *name, uint32_t width, uint32_t height, flo
     make_project(name);
     app_begin(width, height, scale_factor, &project_directory, 1);
     CHECK(app.active_project_index != INVALID_INDEX);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
 }
 
 // The row whose path is `path`, or INVALID_INDEX when no row shows it.
@@ -187,7 +187,7 @@ static void test_scrolling() {
         make_file(name, "x\n");
     }
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     press_row(row_of("many"));
     model_expand(string_literal("many"));
     CHECK(panel_equals_model() && model.row_count == 206);
@@ -271,7 +271,7 @@ static void test_active_file() {
         make_file(name, "x\n");
     }
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     CHECK(panel_equals_model() && panel()->active_item == INVALID_INDEX);
     CHECK(app_open_path(&app, join(project_directory, "deep/er/file_077.txt")));
     model_expand(string_literal("deep"));
@@ -322,6 +322,54 @@ static void read_session(String text) {
 }
 
 // What the session keeps is text that gives the same panel back, whatever bytes the names hold.
+// Quick open over the panel: its keys are not the panel's, a press on a row behind it is not a
+// press on the row, and the file it opens is shown in the tree like any other active file.
+static void test_quick_open() {
+    make_project("quick");
+    make_directory("deep");
+    make_directory("deep/er");
+    for (uint32_t index = 0; index < 100; index += 1) {
+        char name[64];
+        snprintf(name, sizeof(name), "deep/er/file_%03u.txt", index);
+        make_file(name, "x\n");
+    }
+    // Wide enough for the popup to stand beside the panel.
+    app_begin(3600, 1400, 2.0f, &project_directory, 1);
+    model_reset();
+    CHECK(panel_equals_model() && model.row_count == 6);
+    press_row(row_of("src"));
+    model_expand(string_literal("src"));
+    CHECK(app.focus == Focus::SidePanel && selected_is("src") && panel_equals_model());
+    uint32_t row_count = model.row_count;
+
+    press_key(Key::P, MODIFIER_COMMAND);
+    CHECK(app.quick_open.is_open && app.focus == Focus::QuickOpen);
+    press_key(Key::Down, 0);
+    press_key(Key::Right, 0);
+    press_key(Key::End, 0);
+    CHECK(selected_is("src") && panel_equals_model() && model.row_count == row_count);
+    // The press closes the popup and is nothing else.
+    press_row(row_of("deep"));
+    CHECK(!app.quick_open.is_open && app.focus == Focus::EditorArea);
+    CHECK(selected_is("src") && panel_equals_model() && model.row_count == row_count);
+
+    press_key(Key::P, MODIFIER_COMMAND);
+    PlatformEvent text = {};
+    text.kind = PlatformEventKind::TextInput;
+    text.text = string_literal("file_077");
+    app_run_frame(&app, &text, 1);
+    app_run_until_idle(&app);
+    CHECK(app.quick_open.is_open && selected_is("src"));
+    press_key(Key::Return, 0);
+    CHECK(!app.quick_open.is_open && app.focus == Focus::EditorArea && active_file_is("file_077.txt"));
+    model_expand(string_literal("deep"));
+    model_expand(string_literal("deep/er"));
+    CHECK(panel_equals_model() && selected_is("deep/er/file_077.txt"));
+    ListView view = list_view(model.row_count);
+    CHECK(row_is_in_view(&view, row_of("deep/er/file_077.txt")));
+    app_end();
+}
+
 static void test_session() {
     make_project("session");
     make_directory("many");
@@ -334,7 +382,7 @@ static void test_session() {
         make_file(name, "x\n");
     }
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     String fresh = written_session(&files.arena);
     CHECK(fresh.size == 0);
 
@@ -376,9 +424,17 @@ static void test_session() {
     // the run before stays where the user left the list, and the next one opened is shown.
     app_end();
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     press_row(row_of("many"));
     model_expand(string_literal("many"));
+    // More tabs than the session opens in its first frame, the active one the last: the panel
+    // sees the active tab change while the session is being restored.
+    for (uint32_t file = 0; file < 9; file += 1) {
+        char name[64];
+        snprintf(name, sizeof(name), "many/file_%03u.txt", file);
+        press_row(row_of(name));
+    }
+    CHECK(app.projects[app.active_project_index].tab_count == 9 && SESSION_RESTORE_TABS_PER_FRAME < 9);
     scroll_list(-40.0f * app.ui.metrics.row_height);
     press_row(row_of("many/file_045.txt"));
     CHECK(active_file_is("file_045.txt"));
@@ -471,6 +527,79 @@ static void test_session() {
     app_end();
 }
 
+// More tabs than the session opens before the first frame, the active one the last of them: the
+// panel sees the active tab change while the session is still being restored, and stays where the
+// session had it all the same.
+static void test_session_with_many_tabs() {
+    make_project("many-tabs");
+    make_directory("many");
+    constexpr uint32_t FILE_COUNT = 240;
+    CHECK(FILE_COUNT > JOB_LIMIT - SESSION_JOB_RESERVE_COUNT);
+    for (uint32_t index = 0; index < FILE_COUNT; index += 1) {
+        char name[64];
+        snprintf(name, sizeof(name), "many/file_%03u.txt", index);
+        make_file(name, "x\n");
+    }
+    app_begin(1400, 700, 2.0f, &project_directory, 1);
+    model_reset();
+    String resolved = {};
+    CHECK(file_path_resolve(project_directory, &files.arena, &resolved) == FileResult::Ok);
+    for (uint32_t index = 0; index < FILE_COUNT; index += 1) {
+        char name[64];
+        snprintf(name, sizeof(name), "many/file_%03u.txt", index);
+        CHECK(tab_open(&app, app.active_project_index, join(resolved, name)) != INVALID_INDEX);
+        if (index % 32 == 31) app_run_until_idle(&app);
+    }
+    run_idle();
+    model_expand(string_literal("many"));
+    // The panel went to the active tab's file; the user goes back to the top of the list.
+    CHECK(active_file_is("file_239.txt") && panel_equals_model() && files_tree()->scroll_y > 0.0);
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    press_key(Key::Home, 0);
+    press_key(Key::Escape, 0);
+    CHECK(files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    app_end();
+    app_begin_again(1400, 700, 2.0f, nullptr, 0);
+    CHECK(app.projects[app.active_project_index].tab_count == FILE_COUNT && active_file_is("file_239.txt"));
+    CHECK(panel_equals_model() && files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    // The next tab the user chooses is followed as ever.
+    CHECK(tab_open(&app, app.active_project_index, join(resolved, "many/file_120.txt")) != INVALID_INDEX);
+    run_idle();
+    CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_120.txt"));
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    press_key(Key::Home, 0);
+    press_key(Key::Escape, 0);
+    CHECK(files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    app_end();
+    // A file of the command line comes on top of the session: nobody restored that tab, and the
+    // panel goes to it.
+    String argument = join(resolved, "many/file_200.txt");
+    app_begin_again(1400, 700, 2.0f, &argument, 1);
+    CHECK(app.projects[app.active_project_index].tab_count == FILE_COUNT && active_file_is("file_200.txt"));
+    CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_200.txt"));
+    app_end();
+    // And a start that restores few tabs at once, with and without such a file.
+    app_begin_again(1400, 700, 2.0f, nullptr, 0);
+    for (uint32_t index = 0; index + 3 < FILE_COUNT; index += 1) {
+        CHECK(tab_close(&app, app.projects[app.active_project_index].tab_indices[0]));
+    }
+    CHECK(app.projects[app.active_project_index].tab_count == 3);
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    press_key(Key::Home, 0);
+    press_key(Key::Escape, 0);
+    String active_name = string_copy(path_file_name(app_document_path(&app, active_document())), &files.arena);
+    app_end();
+    app_begin_again(1400, 700, 2.0f, nullptr, 0);
+    CHECK(string_equals(path_file_name(app_document_path(&app, active_document())), active_name));
+    CHECK(panel_equals_model() && files_tree()->scroll_y == 0.0 && files_tree()->selected_row == 0);
+    app_end();
+    argument = join(resolved, "many/file_100.txt");
+    app_begin_again(1400, 700, 2.0f, &argument, 1);
+    CHECK(active_file_is("file_100.txt") && app.projects[app.active_project_index].tab_count == 4);
+    CHECK(panel_equals_model() && files_tree()->scroll_y > 0.0 && selected_is("many/file_100.txt"));
+    app_end();
+}
+
 static bool status_shows(const char *expected) {
     return string_equals(status_line_message(&app), string_from_c_string(expected));
 }
@@ -485,9 +614,10 @@ static void test_ignored_directories() {
     make_file("notes.log", "log\n");
     make_file(".gitignore", "build/\nout/\n*.log\n");
     test_git_run(&files.arena, project_directory,
-                 "git init -q . && for n in $(seq -w 0 63); do mkdir -p out/d$n && touch out/d$n/file; done");
+                 "git init -q . && for n in $(seq -w 0 63); do mkdir -p out/d$n && touch out/d$n/file; done && "
+                 "git add -A && git commit -q -m one");
     app_begin(1400, 900, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     const ProjectFileIndex *index = files_index();
     CHECK(index->has_ignore_rules && panel_equals_model() && model.row_count == 9);
     uint32_t build_row = row_of("build");
@@ -579,7 +709,7 @@ static void test_changes_on_disk() {
         make_file(name, "x\n");
     }
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     press_row(row_of("many"));
     model_expand(string_literal("many"));
     press_key(Key::End, 0);
@@ -855,7 +985,7 @@ static void test_events_while_deriving(uint64_t seed) {
         make_file(name, "x\n");
     }
     app_begin(1400, 700, 2.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
     uint64_t step_count = panel()->derive_step_count;
     panel()->row_budget = 7;
@@ -923,13 +1053,13 @@ static void test_pictures() {
     make_file("build/objects/a.o", "object\n");
     make_file("notes.log", "log\n");
     make_file(".gitignore", "build/\n*.log\n");
-    test_git_run(&files.arena, project_directory, "git init -q .");
+    test_git_run(&files.arena, project_directory, "git init -q . && git add -A && git commit -q -m one");
     const char *const themes[] = {"dark", "light"};
     for (uint32_t theme = 0; theme < 2; theme += 1) {
         write_settings(theme == 0 ? "theme = dark\n" : "theme = light\n");
         for (uint32_t scale = 1; scale <= 2; scale += 1) {
             app_begin(640 * scale, 420 * scale, (float)scale, &project_directory, 1);
-            memset((void *)&model, 0, sizeof(model));
+            model_reset();
             CHECK(app.theme.is_dark == (theme == 0));
             char name[96];
             press_row(row_of("src"));
@@ -959,7 +1089,7 @@ static void test_pictures() {
             save_frame(name);
             press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
             run_idle();
-            snprintf(name, sizeof(name), "side_panel_changes_%s_%ux", themes[theme], scale);
+            snprintf(name, sizeof(name), "side_panel_nothing_changed_%s_%ux", themes[theme], scale);
             save_frame(name);
             app_end();
         }
@@ -981,13 +1111,20 @@ static void test_real_project_pictures() {
                  "cp -R '%s/src' '%s/tests' '%s/CMakeLists.txt' . && mkdir build && touch build/cx", source_directory,
                  source_directory, source_directory);
     make_file(".gitignore", "build/\n");
-    test_git_run(&files.arena, project_directory, "git init -q .");
+    // Committed, and then changed as an afternoon of work changes it.
+    test_git_run(&files.arena, project_directory,
+                 "git init -q -b main . && git add -A && git commit -q -m sources && "
+                 "echo '// changed' >> src/app/side_panel.cpp && echo '// changed' >> src/app/ui.cpp && "
+                 "echo '// changed' >> src/base/memory.h && echo '# changed' >> CMakeLists.txt && "
+                 "echo '// new' > src/app/side_panel_notes.h && echo '// new' > tests/test_app_side_panel_more.cpp && "
+                 "git add tests/test_app_side_panel_more.cpp && rm src/app/key_value.h && git rm -q tests/test.h && "
+                 "mkdir notes && echo idea > notes/ideas.md");
     const char *const themes[] = {"dark", "light"};
     for (uint32_t theme = 0; theme < 2; theme += 1) {
         write_settings(theme == 0 ? "theme = dark\n" : "theme = light\n");
         uint32_t scale = theme == 0 ? 2 : 1;
         app_begin(1000 * scale, 700 * scale, (float)scale, &project_directory, 1);
-        memset((void *)&model, 0, sizeof(model));
+        model_reset();
         press_row(row_of("src"));
         press_row(row_of("src/app"));
         press_row(row_of("build"));
@@ -1000,6 +1137,10 @@ static void test_real_project_pictures() {
         press_key(Key::Down, 0);
         char name[96];
         snprintf(name, sizeof(name), "side_panel_real_project_%s_%ux", themes[theme], scale);
+        save_frame(name);
+        press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        run_idle();
+        snprintf(name, sizeof(name), "side_panel_real_project_changes_%s_%ux", themes[theme], scale);
         save_frame(name);
         app_end();
     }
@@ -1139,7 +1280,7 @@ static void test_several_projects() {
     String second_directory = project_directory;
     String paths[] = {first_directory, second_directory};
     app_begin(1400, 700, 2.0f, paths, 2);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     uint32_t first = app.project_order[0];
     uint32_t second = app.project_order[1];
     CHECK(app.active_project_index == second && panel_equals_model() && model.row_count == 5);
@@ -1205,7 +1346,7 @@ static void test_several_projects() {
     CHECK(app.active_project_index == second && pool_holder_count() == 2);
     CHECK(!app.projects[first].side_panel.is_created);
     press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     model_expand(string_literal("src"));
     project_directory = second_directory;
     CHECK(panel_equals_model() && model.row_count == 8 && selected_is("src"));
@@ -1223,7 +1364,9 @@ int main() {
     test_keys();
     test_scrolling();
     test_active_file();
+    test_quick_open();
     test_session();
+    test_session_with_many_tabs();
     test_ignored_directories();
     test_changes_on_disk();
     test_hover_and_long_names();

@@ -1,13 +1,17 @@
 #pragma once
 
+#include <time.h>
+
 #include "app_test_helpers.h"
+#include "test_git_fixture.h"
 #include "text/unicode.h"
 
 // What the tests of the side panel share: a project directory on disk, the model of the files
 // tree, and the rows read back from the panel's state and from the draw list.
 //
 // The model is a naive walk of the index: every directory asks a plain list of expanded paths, by
-// its whole path, whether it is expanded.
+// its whole path, whether it is expanded. How a path differs from the base is what the git program
+// says (model_read_changes); a project without a repository has no changes.
 
 static String project_directory;
 
@@ -25,6 +29,14 @@ static inline SidePanel *panel() {
 
 static inline SidePanelTree *files_tree() {
     return &panel()->trees[(uint32_t)SidePanelTreeKind::Files];
+}
+
+static inline SidePanelTree *changes_tree() {
+    return &panel()->trees[(uint32_t)SidePanelTreeKind::Changes];
+}
+
+static inline SidePanelTree *shown_tree() {
+    return &panel()->trees[(uint32_t)panel()->shown_tree];
 }
 
 static inline const ProjectFileIndex *files_index() {
@@ -176,6 +188,121 @@ static inline Color theme_color(ThemeColor color) {
     return app.theme.colors[(uint32_t)color];
 }
 
+// The changed files of the project directory as `git status` tells them, ascending by path as
+// unsigned bytes; paths relative to the project directory.
+constexpr uint32_t MODEL_CHANGE_LIMIT = 1u << 17;
+
+struct ModelChange {
+    String path;
+    GitChangeKind kind;
+    bool is_directory;    // an untracked directory that is listed as a whole; its path ends in "/"
+    bool is_unverified;   // only a list a test makes says so
+};
+
+static ModelChange model_changes[MODEL_CHANGE_LIMIT];
+static uint32_t model_change_count;
+static uint8_t model_change_text[8u << 20];
+static uint64_t model_change_text_size;
+
+// Adds a change at its place in the order; the path is copied.
+static inline void model_add_change(String path, GitChangeKind kind, bool is_directory) {
+    ASSERT(model_change_count < MODEL_CHANGE_LIMIT && path.size <= sizeof(model_change_text) - model_change_text_size);
+    memcpy(model_change_text + model_change_text_size, path.data, path.size);
+    path.data = model_change_text + model_change_text_size;
+    model_change_text_size += path.size;
+    uint32_t index = model_change_count;
+    while (index > 0 && string_compare(model_changes[index - 1].path, path) > 0) {
+        model_changes[index] = model_changes[index - 1];
+        index -= 1;
+    }
+    model_changes[index] = {path, kind, is_directory, false};
+    model_change_count += 1;
+}
+
+// Runs a shell command in the project directory that must succeed.
+static inline void run_in_project(const char *command) {
+    uint64_t used_size = files.arena.used_size;
+    test_git_run(&files.arena, project_directory, "%s", command);
+    arena_rewind(&files.arena, used_size);
+}
+
+// Reads what `git status` says about the project directory, which lies in a work tree whose base
+// is HEAD. A path of the base whose file is gone counts as removed whatever the git index says.
+static inline void model_read_changes() {
+    model_change_count = 0;
+    model_change_text_size = 0;
+    uint64_t used_size = files.arena.used_size;
+    String prefix = test_git_run(&files.arena, project_directory, "git rev-parse --show-prefix");
+    String output = {};
+    int32_t status = test_git_command_run(&files.arena, project_directory,
+                                          string_literal("git status --porcelain=v1 -z --untracked-files=all -- ."),
+                                          TEST_GIT_OUTPUT_CAPACITY, &output);
+    CHECK(status == 0);
+    uint64_t offset = 0;
+    while (offset + 3 < output.size) {
+        uint8_t index_state = output.data[offset];
+        uint8_t tree_state = output.data[offset + 1];
+        uint64_t end_offset = string_find_byte(output, 0, offset + 3);
+        ASSERT(end_offset != INVALID_OFFSET && index_state != 'R' && index_state != 'C');
+        String path = string_slice(output, offset + 3, end_offset);
+        ASSERT(string_starts_with(path, prefix));
+        path = string_slice(path, prefix.size, path.size);
+        offset = end_offset + 1;
+        bool is_conflict = index_state == 'U' || tree_state == 'U' || (index_state == 'A' && tree_state == 'A') ||
+                           (index_state == 'D' && tree_state == 'D');
+        GitChangeKind kind = GitChangeKind::Modified;
+        if (index_state == '?') {
+            kind = GitChangeKind::Untracked;
+        } else if (is_conflict) {
+            kind = GitChangeKind::Conflicted;
+        } else if (index_state == 'A') {
+            if (tree_state == 'D') continue;
+            kind = GitChangeKind::Added;
+        } else if (index_state == 'D' || tree_state == 'D') {
+            kind = GitChangeKind::Removed;
+        }
+        model_add_change(path, kind, false);
+    }
+    arena_rewind(&files.arena, used_size);
+}
+
+static inline void model_reset() {
+    memset((void *)&model, 0, sizeof(model));
+    model_change_count = 0;
+}
+
+// The change of the file `path`, or the untracked directory that `path` is or lies below.
+static inline const ModelChange *model_find_change(String path) {
+    for (uint32_t index = 0; index < model_change_count; index += 1) {
+        const ModelChange *change = &model_changes[index];
+        if (string_equals(change->path, path)) return change;
+        if (!change->is_directory) continue;
+        String directory = string_slice(change->path, 0, change->path.size - 1);
+        if (string_equals(directory, path) || string_starts_with(path, change->path)) return change;
+    }
+    return nullptr;
+}
+
+static inline bool model_directory_has_changes(String path) {
+    if (model_find_change(path) != nullptr) return false;
+    for (uint32_t index = 0; index < model_change_count; index += 1) {
+        String changed = model_changes[index].path;
+        if (changed.size > path.size && changed.data[path.size] == '/' && string_starts_with(changed, path)) return true;
+    }
+    return false;
+}
+
+static inline ThemeColor change_kind_color(GitChangeKind kind) {
+    switch (kind) {
+    case GitChangeKind::Added:
+    case GitChangeKind::Untracked: return ThemeColor::DiffAddedMarker;
+    case GitChangeKind::Modified: return ThemeColor::DiffModifiedMarker;
+    case GitChangeKind::Removed: return ThemeColor::DiffRemovedMarker;
+    case GitChangeKind::Conflicted: return ThemeColor::ErrorText;
+    }
+    return ThemeColor::Text;
+}
+
 // The glyph the atlas holds for a cluster drawn as text of `color`.
 static inline AtlasGlyph glyph_of_color(String cluster, uint32_t cell_count, FontStyle style, Color color) {
     uint32_t smoothing_level = text_color_smoothing_level(color.red, color.green, color.blue);
@@ -242,11 +369,26 @@ static inline bool has_rectangle(Rectangle rectangle, Color color) {
     return false;
 }
 
+// The button of the changes tree that shows the base, as the panel lays it out; without a height
+// while it is not shown.
+static inline Rectangle base_button_rectangle() {
+    Rectangle side = app.layout.side_panel;
+    const UiMetrics *metrics = &app.ui.metrics;
+    float gap = floorf(metrics->cell_width / 2.0f);
+    bool is_shown = panel()->shown_tree == SidePanelTreeKind::Changes &&
+                    app.projects[app.active_project_index].git.repository_state == ProjectGitRepositoryState::Open;
+    return {side.x + gap, side.y + metrics->row_height + gap, side.width - app.layout.side_panel_divider.width - 2.0f * gap,
+            is_shown ? metrics->row_height : 0.0f};
+}
+
 // The inside of the panel below its buttons, as the panel lays it out.
 static inline Rectangle list_rectangle() {
     Rectangle side = app.layout.side_panel;
     float row_height = app.ui.metrics.row_height;
-    return {side.x, side.y + row_height, side.width - app.layout.side_panel_divider.width, side.height - row_height};
+    float base_height = base_button_rectangle().height;
+    if (base_height > 0.0f) base_height += 2.0f * floorf(app.ui.metrics.cell_width / 2.0f);
+    return {side.x, side.y + row_height + base_height, side.width - app.layout.side_panel_divider.width,
+            side.height - row_height - base_height};
 }
 
 static inline uint32_t glyph_count_in(Rectangle rectangle) {
@@ -291,7 +433,7 @@ static inline ListView list_view(uint32_t row_count) {
     view.list = list_rectangle();
     view.rows = view.list;
     view.row_height = metrics->row_height;
-    view.scroll_y = floor(files_tree()->scroll_y);
+    view.scroll_y = floor(shown_tree()->scroll_y);
     if ((float)row_count * view.row_height > view.list.height) view.rows.width -= floorf(metrics->cell_width * 1.5f);
     float cell_count = floorf((view.rows.width - metrics->cell_width) / metrics->cell_width);
     view.cell_count = cell_count >= 1.0f ? (uint32_t)cell_count : 0;
@@ -323,7 +465,7 @@ static inline void send_pointer(PlatformEventKind kind, float x, float y) {
 static inline void press_row(uint32_t row_index) {
     run_idle();
     uint32_t row_count = 0;
-    side_panel_rows(&app, app.active_project_index, SidePanelTreeKind::Files, &row_count);
+    side_panel_rows(&app, app.active_project_index, panel()->shown_tree, &row_count);
     ListView view = list_view(row_count);
     CHECK(row_index < row_count && row_is_in_view(&view, row_index));
     float x = view.rows.x + view.rows.width / 2.0f;
@@ -379,7 +521,17 @@ static inline bool drawn_rows_equal_model() {
         float text_y = y + metrics->padding_y;
         bool is_item = row->kind == SidePanelRowKind::Item;
         bool is_active = is_item && panel()->active_item == row->item_index;
-        Color color = theme_color(is_item && !row->is_ignored ? ThemeColor::Text : ThemeColor::TextDim);
+        Color marker_color = theme_color(is_item && !row->is_ignored ? ThemeColor::Text : ThemeColor::TextDim);
+        Color color = marker_color;
+        bool has_mark = false;
+        if (is_item) {
+            uint8_t path[PROJECT_FILE_PATH_SIZE_LIMIT];
+            uint64_t path_size = 0;
+            CHECK(project_file_index_path(files_index(), row->item_index, path, sizeof(path), &path_size));
+            const ModelChange *change = model_find_change({path, path_size});
+            if (change != nullptr) color = theme_color(change_kind_color(change->kind));
+            has_mark = row->is_directory && model_directory_has_changes({path, path_size});
+        }
         FontStyle style = is_item ? (is_active ? FontStyle::Bold : FontStyle::Regular) : FontStyle::Italic;
         String name = model_row_text(row);
         uint32_t name_cell_count = text_cell_count(name) + (row->is_directory ? 1 : 0);
@@ -389,7 +541,7 @@ static inline bool drawn_rows_equal_model() {
         }
         if (row->is_directory) {
             String marker = row->is_expanded ? string_literal("\xE2\x96\xBE") : string_literal("\xE2\x96\xB8");
-            if (!has_text(x, text_y, marker, FontStyle::Regular, color)) return false;
+            if (!has_text(x, text_y, marker, FontStyle::Regular, marker_color)) return false;
             if (!has_text(x + (float)(1 + name_cell_count) * metrics->cell_width, text_y, string_literal("/"), style,
                           color)) {
                 return false;
@@ -401,6 +553,15 @@ static inline bool drawn_rows_equal_model() {
             return false;
         }
         Rectangle rectangle = {view.rows.x, y, view.rows.width, view.row_height};
+        float mark_size = maximum(floorf(metrics->cell_width / 2.0f), 2.0f * metrics->border);
+        Rectangle mark = {x + (float)(3 + name_cell_count) * metrics->cell_width,
+                          y + floorf((view.row_height - mark_size) / 2.0f), mark_size, mark_size};
+        bool has_room_for_mark = name_cell_count + 2 <= view.cell_count - indent - 2;
+        if ((has_mark && has_room_for_mark) != has_rectangle(mark, theme_color(ThemeColor::DiffModifiedMarker))) {
+            fprintf(stderr, "row %u: the mark of a directory with changed files is %s\n", row_index,
+                    has_mark ? "missing" : "drawn");
+            return false;
+        }
         bool is_selected = row_index == files_tree()->selected_row;
         if (is_selected != has_rectangle(rectangle, theme_color(ThemeColor::ListRowBackgroundSelected))) return false;
         if (is_active != has_rectangle({rectangle.x, y, maximum(floorf(metrics->cell_width / 4.0f), 2.0f * metrics->border),
@@ -530,21 +691,36 @@ static inline void begin_made_project(const char *name, uint32_t width, uint32_t
     project_directory = join(files.directory, name);
     CHECK(mkdir(test_c_string(project_directory), 0755) == 0);
     app_begin(width, height, scale_factor, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     stop_watch();
 }
 
-static inline double frame_milliseconds(const PlatformEvent *event) {
-    uint64_t start = time_now_nanoseconds();
-    app.is_draw_needed = true;
-    app_run_frame(&app, event, event != nullptr ? 1 : 0);
-    return (double)(time_now_nanoseconds() - start) / 1e6;
+// The CPU time of the calling thread: what every timing here that a CHECK judges is measured
+// with, so that a busy machine does not fail it.
+static inline uint64_t thread_nanoseconds() {
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
 }
 
+static inline double thread_seconds_since(uint64_t start_nanoseconds) {
+    return (double)(thread_nanoseconds() - start_nanoseconds) / 1e9;
+}
+
+static inline double frame_milliseconds(const PlatformEvent *event) {
+    uint64_t start = thread_nanoseconds();
+    app.is_draw_needed = true;
+    app_run_frame(&app, event, event != nullptr ? 1 : 0);
+    return (double)(thread_nanoseconds() - start) / 1e6;
+}
+
+// Whether the rows of the shown tree are those of its source (the index in use, the changed files
+// that are shown) and of its set.
 static inline bool rows_are_current() {
-    const SidePanelTree *tree = files_tree();
+    const SidePanelTree *tree = shown_tree();
+    uint64_t generation = panel()->shown_tree == SidePanelTreeKind::Files
+                              ? files_index()->generation
+                              : project_git_changed_files(&app, app.active_project_index).generation;
     return !side_panel_is_deriving(&app, app.active_project_index) && tree->has_shown_rows &&
-           tree->shown_generation == files_index()->generation && tree->shown_change_count == tree->toggled.change_count;
+           tree->shown_generation == generation && tree->shown_change_count == tree->toggled.change_count;
 }
 
 struct FrameTimes {
@@ -553,7 +729,7 @@ struct FrameTimes {
     double longest_milliseconds;
 };
 
-// Runs frames until the rows are those of the index in use and the set.
+// Runs frames until the rows of the shown tree are current.
 static inline FrameTimes run_until_rows_are_current(const PlatformEvent *first_event) {
     FrameTimes times = {};
     for (uint32_t frame = 0; frame < 1000; frame += 1) {
@@ -577,7 +753,7 @@ static inline PlatformEvent key_event(Key key, uint8_t modifiers) {
 
 static inline uint32_t panel_row_count() {
     uint32_t row_count = 0;
-    side_panel_rows(&app, app.active_project_index, SidePanelTreeKind::Files, &row_count);
+    side_panel_rows(&app, app.active_project_index, panel()->shown_tree, &row_count);
     return row_count;
 }
 

@@ -93,12 +93,12 @@ static void test_path_set_limits() {
         side_panel_path_set_remove(set, {(const uint8_t *)name, (uint64_t)size});
     }
     CHECK(set->path_count == 0);
-    uint64_t start = time_now_nanoseconds();
+    uint64_t start = thread_nanoseconds();
     for (uint32_t number = 0; number < SIDE_PANEL_TOGGLED_PATH_LIMIT; number += 1) {
         int32_t size = snprintf(name, sizeof(name), "gone/%u", number);
         CHECK(side_panel_path_set_insert(set, {(const uint8_t *)name, (uint64_t)size}));
     }
-    printf("path set: %u inserts in %.2f ms\n", SIDE_PANEL_TOGGLED_PATH_LIMIT, test_seconds_since(start) * 1e3);
+    printf("path set: %u inserts in %.2f ms\n", SIDE_PANEL_TOGGLED_PATH_LIMIT, thread_seconds_since(start) * 1e3);
     CHECK(set->path_count == SIDE_PANEL_TOGGLED_PATH_LIMIT);
     CHECK(!side_panel_path_set_insert(set, string_literal("one more")));
     CHECK(set->path_count == SIDE_PANEL_TOGGLED_PATH_LIMIT && side_panel_path_set_contains(set, string_literal("gone/0")));
@@ -109,10 +109,10 @@ static void test_path_set_limits() {
     run_until_rows_are_current(nullptr);
     CHECK(side_panel_path_set_insert(set, string_literal("one more")));
     CHECK(set->path_count == SIDE_PANEL_TOGGLED_PATH_LIMIT && side_panel_path_set_contains(set, string_literal("gone/0")));
-    start = time_now_nanoseconds();
+    start = thread_nanoseconds();
     CHECK(side_panel_path_set_insert(set, string_literal("another")));
     printf("path set: insert that drops %u unused paths in %.2f ms\n", SIDE_PANEL_TOGGLED_PATH_LIMIT - 1,
-           test_seconds_since(start) * 1e3);
+           thread_seconds_since(start) * 1e3);
     CHECK(set->path_count == 2 && !side_panel_path_set_contains(set, string_literal("gone/0")));
     CHECK(side_panel_path_set_contains(set, string_literal("one more")));
     CHECK(side_panel_path_set_remove(set, string_literal("another")));
@@ -132,13 +132,13 @@ static void test_path_set_limits() {
     CHECK(side_panel_path_set_insert(set, string_literal("short")) && set->path_count == long_count + 2);
     // A full set refuses at once: a hundred thousand inserts that fail, as a session file with
     // that many lines makes them, do not each pack the set.
-    start = time_now_nanoseconds();
+    start = thread_nanoseconds();
     for (uint32_t number = 0; number < 100000; number += 1) {
         memcpy(long_path, &number, sizeof(number));
         long_path[5] = 'q';
         CHECK(!side_panel_path_set_insert(set, {long_path, PROJECT_FILE_PATH_SIZE_LIMIT}));
     }
-    double refused_milliseconds = test_seconds_since(start) * 1e3;
+    double refused_milliseconds = thread_seconds_since(start) * 1e3;
     printf("path set: 100000 refused inserts in %.2f ms\n", refused_milliseconds);
     CHECK(refused_milliseconds < 5000.0 && set->path_count == long_count + 2);
     app_end();
@@ -162,9 +162,9 @@ static void test_million_entries() {
     FrameTimes collapsed = run_until_rows_are_current(nullptr);
     CHECK(panel_row_count() == TOP_COUNT && collapsed.longest_milliseconds < FRAME_MILLISECOND_LIMIT);
 
-    uint64_t start = time_now_nanoseconds();
+    uint64_t start = thread_nanoseconds();
     expand_all_directories();
-    double insert_milliseconds = test_seconds_since(start) * 1e3;
+    double insert_milliseconds = thread_seconds_since(start) * 1e3;
     PlatformEvent show_files = key_event(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
     uint64_t step_count = panel()->derive_step_count;
     // While the rows are derived the panel shows the ones it has.
@@ -305,7 +305,7 @@ static void test_deep_chain() {
     for (uint32_t depth = 0; depth < 1000; depth += 1) CHECK(mkdir("d", 0755) == 0 && chdir("d") == 0);
     CHECK(fchdir(start_directory) == 0 && close(start_directory) == 0);
     app_begin(900, 1200, 1.0f, &project_directory, 1);
-    memset((void *)&model, 0, sizeof(model));
+    model_reset();
     const ProjectFileIndex *index = files_index();
     CHECK(index->entry_count == PROJECT_FILE_DEPTH_LIMIT + 1 && index->is_truncated);
     press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
@@ -645,7 +645,7 @@ static void test_index_replaced_every_frame() {
     uint8_t path[PROJECT_FILE_PATH_SIZE_LIMIT];
     for (uint32_t frame = 0; frame < FRAME_COUNT; frame += 1) {
         // Every index has one more file in front, so every row is one further down than before.
-        uint64_t start = time_now_nanoseconds();
+        uint64_t start = thread_nanoseconds();
         made_index_begin(&made, ENTRY_COUNT + FRAME_COUNT, (uint64_t)(ENTRY_COUNT + FRAME_COUNT) * 10);
         for (uint32_t file = 0; file <= frame; file += 1) {
             uint8_t name[16];
@@ -653,7 +653,7 @@ static void test_index_replaced_every_frame() {
         }
         made_index_add_tree(&made, TOP_COUNT, MIDDLE_COUNT, FILE_COUNT);
         made_index_install(&made);
-        install_milliseconds = maximum(install_milliseconds, test_seconds_since(start) * 1e3);
+        install_milliseconds = maximum(install_milliseconds, thread_seconds_since(start) * 1e3);
 
         // Two hundred frames of scrolling, then a hundred of moving the selected row.
         PlatformEvent event;
