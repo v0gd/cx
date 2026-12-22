@@ -121,6 +121,36 @@ static void test_selections_by_hand() {
 
 // A caret where a wrapped row ends and the next begins is shown at one of the two places, as
 // Selection.is_caret_at_row_end says.
+// The main selection that is the selected match of a search has the color of the current match,
+// whoever has the keyboard focus; the other selections keep theirs.
+static void test_selected_match() {
+    Fixture fixture = {};
+    Arena arena = arena_create(1 << 20);
+    fixture_create(&fixture, 1.0f, string_literal("one two one\none\n"), Language::PlainText);
+    Color current_color = fixture_color(&fixture, ThemeColor::SearchMatchCurrentBackground);
+    Color match_color = fixture_color(&fixture, ThemeColor::SearchMatchBackground);
+    fixture.area.search_pattern = string_literal("one");
+    view_select_range(&fixture.view, &fixture.document, 4, 7);
+    CHECK(view_add_selection(&fixture.view, &fixture.document, 8, 11) == ViewResult::Ok);
+    CHECK(fixture.view.selections.items[fixture.view.main_selection_index].anchor_offset == 8);
+    for (uint32_t round = 0; round < 2; round += 1) {
+        fixture.area.is_focused = round == 0;
+        fixture.area.is_main_selection_match = true;
+        Color selection_color =
+            fixture_color(&fixture, round == 0 ? ThemeColor::SelectionBackground : ThemeColor::SelectionBackgroundUnfocused);
+        fixture_frame(&fixture);
+        CHECK(string_equals(fixture_row_mask(&fixture, 0, current_color, &arena), mask_expect("........###", &arena)));
+        CHECK(string_equals(fixture_row_mask(&fixture, 0, selection_color, &arena), mask_expect("....###", &arena)));
+        CHECK(string_equals(fixture_row_mask(&fixture, 0, match_color, &arena), mask_expect("###.....###", &arena)));
+        CHECK(fixture_count_color(&fixture, current_color) == 1 && fixture_count_color(&fixture, selection_color) == 1);
+        fixture.area.is_main_selection_match = false;
+        fixture_frame(&fixture);
+        CHECK(fixture_count_color(&fixture, current_color) == 0 && fixture_count_color(&fixture, selection_color) == 2);
+    }
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
 static void test_caret_at_wrapped_row_end() {
     Fixture fixture = {};
     Arena arena = arena_create(1 << 20);
@@ -328,6 +358,7 @@ int32_t main() {
     String user_directory = test_user_directory_create(&arena);
 
     test_selections_by_hand();
+    test_selected_match();
     test_caret_at_wrapped_row_end();
     test_selections_against_model();
 

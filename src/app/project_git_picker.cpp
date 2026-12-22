@@ -173,6 +173,7 @@ bool project_git_open_base_picker(App *app, uint32_t project_index) {
     if (picker->is_listing) job_request_cancel(app, picker->list_job_index);
     picker->should_select_choice = true;
     project_git_picker_start_filtering(picker);
+    picker->focus_before = app->focus;
     app->focus = Focus::BasePicker;
     app->is_draw_needed = true;
     return true;
@@ -197,7 +198,12 @@ void project_git_close_base_picker(App *app) {
     picker->filter_next_row = 0;
     if (picker->field.composition_size > 0) platform_end_text_composition();
     ui_text_field_set_composition(&picker->field, {});
-    if (app->focus == Focus::BasePicker) app->focus = Focus::EditorArea;
+    if (app->focus == Focus::BasePicker) {
+        Focus focus = picker->focus_before;
+        bool can_take = (focus == Focus::SidePanel && app->is_side_panel_visible) ||
+                        (focus == Focus::FindStrip && app->find_strip.is_open);
+        app->focus = can_take ? focus : Focus::EditorArea;
+    }
     app->is_draw_needed = true;
 }
 
@@ -281,7 +287,8 @@ bool project_git_picker_handle_key(App *app, const PlatformEvent *event) {
     bool is_plain = (event->modifiers & (MODIFIER_COMMAND | MODIFIER_CONTROL | MODIFIER_OPTION | MODIFIER_SHIFT)) == 0;
     bool is_command = event->modifiers == MODIFIER_COMMAND;
     int64_t page_row_count = PROJECT_GIT_PICKER_LIST_ROW_COUNT - 1;
-    if (is_plain && key == Key::Escape) {
+    const KeyBinding *binding = command_find_key_binding(key, event->modifiers);
+    if ((is_plain && key == Key::Escape) || (binding != nullptr && binding->command == Command::ChooseBase)) {
         project_git_close_base_picker(app);
     } else if (is_plain && key == Key::Return) {
         project_git_picker_choose(app, picker->selected_match_index);
@@ -420,16 +427,13 @@ static uint32_t project_git_picker_draw_list(App *app, Rectangle list) {
     return chosen_match_index;
 }
 
-void project_git_picker_draw(App *app, Rectangle window) {
+void project_git_picker_draw(App *app, Rectangle) {
     ProjectGitBasePicker *picker = &app->git_tables.base_picker;
     if (!picker->is_open) return;
     Ui *ui = &app->ui;
     const UiMetrics *metrics = &ui->metrics;
     Rectangle popup = app_popup_rectangle(app, PROJECT_GIT_PICKER_CELL_COUNT, PROJECT_GIT_PICKER_LIST_ROW_COUNT + 4);
 
-    Color veil = app->theme.colors[(uint32_t)ThemeColor::EditorBackground];
-    veil.alpha = 128;
-    draw_list_add_rectangle(ui->draw_list, window, veil);
     bool was_pressed_outside = ui_popup_begin(ui, ui_id(string_literal("base picker"), 0), popup);
     float margin_y = floorf(metrics->row_height / 2.0f);
     Rectangle inside = {popup.x + metrics->border + metrics->padding_x, popup.y + metrics->border + margin_y,

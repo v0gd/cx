@@ -109,6 +109,10 @@ static HunkDetailStep hunk_details_add(HunkDetails *details, const Layout *layou
     if (pairs != nullptr) {
         pair_count =
             diff_pair_lines(base_lines, base_line_count, document_lines, document_line_count, scratch, pairs, pair_capacity);
+        if (pair_count == 0 && base_line_count == 1 && document_line_count == 1) {
+            pairs[0] = {0, 0};
+            pair_count = 1;
+        }
         if (pair_count > 0) pair_diffs = arena_allocate_array<IntralineDiff>(&details->arena, pair_count);
     }
     arena_rewind(scratch, scratch_used_size);
@@ -122,6 +126,20 @@ static HunkDetailStep hunk_details_add(HunkDetails *details, const Layout *layou
     detail->pair_diffs = pair_diffs;
     detail->pair_count = pair_count;
     return HunkDetailStep::Done;
+}
+
+// The ranges cover both lines whole, which is what diff_intraline says of lines that have too
+// little in common.
+static bool intraline_diff_is_whole_lines(const IntralineDiff *diff, String base_text, String document_text) {
+    uint64_t base_size = 0;
+    uint64_t document_size = 0;
+    for (uint32_t index = 0; index < diff->base_range_count; index += 1) {
+        base_size += diff->base_ranges[index].end_offset - diff->base_ranges[index].start_offset;
+    }
+    for (uint32_t index = 0; index < diff->document_range_count; index += 1) {
+        document_size += diff->document_ranges[index].end_offset - diff->document_ranges[index].start_offset;
+    }
+    return base_size == base_text.size && document_size == document_text.size;
 }
 
 // Compares the next pair of `detail`.
@@ -147,7 +165,9 @@ static HunkDetailStep hunk_detail_compare_pair(HunkDetails *details, const Layou
         uint64_t arena_used_size = details->arena.used_size;
         if (!diff_intraline(base_text, document_text, &details->arena, &diff)) {
             step = HunkDetailStep::NoRoom;
-        } else if (diff.base_range_count > HUNK_DETAIL_RANGE_LIMIT || diff.document_range_count > HUNK_DETAIL_RANGE_LIMIT) {
+        } else if (diff.base_range_count > HUNK_DETAIL_RANGE_LIMIT || diff.document_range_count > HUNK_DETAIL_RANGE_LIMIT ||
+                   (detail->hunk.base_line_count == 1 && detail->hunk.document_line_count == 1 &&
+                    intraline_diff_is_whole_lines(&diff, base_text, document_text))) {
             arena_rewind(&details->arena, arena_used_size);
             diff = {};
         }

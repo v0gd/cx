@@ -1,13 +1,16 @@
 #include "app/app.h"
 #include "app/project_git_internal.h"
 
-// Appends a branch or ref name, cut to PROJECT_GIT_STATUS_NAME_CODE_POINT_LIMIT code points.
+// Appends a branch or ref name, cut to PROJECT_GIT_STATUS_NAME_CODE_POINT_LIMIT code points and
+// PROJECT_GIT_STATUS_NAME_SIZE_LIMIT bytes.
 static void project_git_append_name(StringBuilder *text, String name) {
     uint64_t end_offset = 0;
     uint32_t code_point_count = 0;
     while (end_offset < name.size && code_point_count < PROJECT_GIT_STATUS_NAME_CODE_POINT_LIMIT) {
-        end_offset += 1;
-        while (end_offset < name.size && (name.data[end_offset] & 0xC0) == 0x80) end_offset += 1;
+        uint64_t next_offset = end_offset + 1;
+        while (next_offset < name.size && (name.data[next_offset] & 0xC0) == 0x80) next_offset += 1;
+        if (next_offset > PROJECT_GIT_STATUS_NAME_SIZE_LIMIT) break;
+        end_offset = next_offset;
         code_point_count += 1;
     }
     string_builder_append(text, string_slice(name, 0, end_offset));

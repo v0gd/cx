@@ -12,6 +12,7 @@
 #include "render/draw.h"
 
 struct App;
+enum struct Focus : uint8_t;
 struct Job;
 
 // Quick open: the popup that opens a file of the active project by typing a part of its path.
@@ -100,10 +101,11 @@ struct Job;
 // the rows before until the rows of the two letters come.
 //
 // State: QuickOpen, one for the application (App.quick_open). Only this part writes it. Of the
-// core's state it writes App.focus (Focus::QuickOpen while the popup is open, Focus::EditorArea
-// when it closes, wherever the focus was before), and the selection and the scroll request of a
-// tab it opened at a place (Tab.view, Tab.should_scroll_to_caret). A composition of the input
-// method that is in progress when it closes is ended. The popup closes by itself when another part
+// core's state it writes App.focus (Focus::QuickOpen while the popup is open; when it closes,
+// Focus::EditorArea after a row was opened and else whoever had it before, the side panel or the
+// find strip as well), and the selection and the scroll request of a tab it opened at a place
+// (Tab.view, Tab.should_scroll_to_caret). A composition of the input method that is in progress
+// when it closes is ended. The popup closes by itself when another part
 // takes the focus, and when the project it was opened for is not the active one any more.
 
 // A longer pattern is not searched: the popup says so and shows no rows.
@@ -217,6 +219,7 @@ enum struct QuickOpenNote : uint8_t {
 
 struct QuickOpen {
     bool is_open;
+    Focus focus_before;             // who gets the keys back when the popup is dismissed
     uint32_t project_index;         // the project the popup was opened for
     uint32_t project_generation;
     UiTextField field;

@@ -145,6 +145,7 @@ static void test_changed_with_unsaved_changes() {
     CHECK(message_is("edited.txt changed on disk and has unsaved changes here: the next save asks which to keep"));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
     save_frame("status_line_warning_1x");
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("said once"));
     send_focus();
     CHECK(run("wait") && message_is("said once"));
@@ -187,6 +188,7 @@ static void test_removed_file() {
     send_focus();
     CHECK(run("wait") && message_is("removed.txt was removed from disk; the document is unsaved now"));
     CHECK(app_document_is_unsaved(&app, active_document()) && entry->is_file_missing && entry->generation == 0);
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("said once"));
     send_focus();
     CHECK(run("wait") && message_is("said once"));
@@ -283,7 +285,9 @@ static void test_reload_waits() {
     // A reload that is asked for while the document is being saved is refused; the save goes on.
     CHECK(run("text x\nkey Command+S") && entry->save_job_index != INVALID_INDEX);
     CHECK(!app_document_reload(&app, document_index) && message_is("held.txt is still being saved and is not reloaded"));
-    CHECK(run("wait") && message_is("saved held.txt") && test_file_equals(path, string_literal("xsecond\n")));
+    // The warning weighs more than the note that the save went well.
+    CHECK(run("wait") && message_is("held.txt is still being saved and is not reloaded"));
+    CHECK(entry->save_job_index == INVALID_INDEX && test_file_equals(path, string_literal("xsecond\n")));
     // Saved while a reload was reading the file: what the reload read is older than the file now,
     // so it is dropped, and the document stays what was saved.
     uint32_t generation_before = entry->generation;

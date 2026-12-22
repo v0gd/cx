@@ -264,7 +264,7 @@ static void test_changes_tree() {
     press_item(ui_id(string_literal("side panel base"), 0), PointerButton::Left);
     CHECK(app.focus == Focus::BasePicker && app.git_tables.base_picker.is_open);
     press_key(Key::Escape, 0);
-    CHECK(app.focus == Focus::EditorArea && !app.git_tables.base_picker.is_open);
+    CHECK(app.focus == Focus::SidePanel && !app.git_tables.base_picker.is_open);
 
     // A new list keeps the selected row and the collapsed directories by their paths.
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);

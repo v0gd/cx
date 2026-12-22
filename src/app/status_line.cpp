@@ -8,6 +8,7 @@
 
 StringBuilder status_line_begin_message(App *app, MessageKind kind) {
     StatusLine *line = &app->status_line;
+    if (line->message_size > 0 && kind < line->message_kind) return {};
     line->message_size = 0;
     line->message_kind = kind;
     line->message_sequence += 1;
@@ -20,6 +21,7 @@ StringBuilder status_line_begin_message(App *app, MessageKind kind) {
 
 void status_line_end_message(App *app, const StringBuilder *message) {
     StatusLine *line = &app->status_line;
+    if (message->data != line->message) return;
     uint64_t size = minimum<uint64_t>(message->size, STATUS_MESSAGE_SIZE_LIMIT);
     // A message that was cut may end inside a code point, which would be drawn as escapes.
     if (message->is_truncated) size = utf8_step_start({line->message, size}, size);
@@ -27,6 +29,14 @@ void status_line_end_message(App *app, const StringBuilder *message) {
 }
 
 void status_line_set_message(App *app, MessageKind kind, String text) {
+    if (text.size == 0) {
+        StatusLine *line = &app->status_line;
+        line->message_size = 0;
+        line->message_kind = kind;
+        line->message_sequence += 1;
+        app->is_draw_needed = true;
+        return;
+    }
     StringBuilder message = status_line_begin_message(app, kind);
     string_builder_append(&message, text);
     status_line_end_message(app, &message);
@@ -66,6 +76,7 @@ void status_line_add_item(App *app, String text, ThemeColor color) {
     item->color = color;
     item->command = Command::None;
     item->is_continuation = false;
+    item->is_left_out = false;
     line->item_count += 1;
 }
 
@@ -196,14 +207,15 @@ void status_line_draw(App *app, Rectangle rectangle) {
     line->item_count = 0;
     uint32_t tab_index = app_active_tab(app);
     project_git_add_status_items(app);
+    uint32_t git_item_count = line->item_count;
+    uint32_t property_first_index = line->item_count;
     if (tab_index != INVALID_INDEX) {
         const Tab *tab = &app->tabs[tab_index];
         const AppDocument *entry = &app->documents[tab->document_index];
         status_line_add_progress_item(app, entry);
-        if (entry->is_loaded) {
-            status_line_add_caret_items(app, tab, entry);
-            status_line_add_document_items(app, entry);
-        }
+        if (entry->is_loaded) status_line_add_caret_items(app, tab, entry);
+        property_first_index = line->item_count;
+        if (entry->is_loaded) status_line_add_document_items(app, entry);
     }
 
     draw_list_push_clip(ui->draw_list, rectangle);
@@ -213,25 +225,49 @@ void status_line_draw(App *app, Rectangle rectangle) {
 
     float text_y = rectangle.y + metrics->border + metrics->padding_y;
     float message_x = rectangle.x + metrics->padding_x;
-    // Items are placed from the right; the first that does not fit beside the message ends them.
     String message = status_line_message(app);
     float message_room = 0.0f;
     if (message.size > 0) {
         float wanted_width = (float)text_cell_count(message) * metrics->cell_width + metrics->padding_x;
         message_room = minimum(wanted_width, floorf(rectangle.width * STATUS_MESSAGE_WIDTH_SHARE));
     }
+    // The width of an item with its continuations, at the index of the item.
+    float widths[STATUS_ITEM_LIMIT] = {};
+    float items_width = 0.0f;
+    uint32_t item_index = 0;
+    for (uint32_t index = 0; index < line->item_count; index += 1) {
+        if (!line->items[index].is_continuation) {
+            item_index = index;
+            widths[index] = 2.0f * metrics->padding_x + metrics->border;
+            items_width += widths[index];
+        }
+        float width = (float)text_cell_count({line->items[index].text, line->items[index].text_size}) * metrics->cell_width;
+        widths[item_index] += width;
+        items_width += width;
+    }
+    float items_room = rectangle.x + rectangle.width - message_x - message_room;
+    const uint32_t range_starts[3] = {property_first_index, 0, git_item_count};
+    const uint32_t range_ends[3] = {line->item_count, git_item_count, property_first_index};
+    for (uint32_t range = 0; range < 3; range += 1) {
+        for (uint32_t index = range_starts[range]; index < range_ends[range] && items_width > items_room; index += 1) {
+            line->items[index].is_left_out = true;
+            items_width -= widths[index];
+        }
+    }
+    for (uint32_t index = 1; index < line->item_count; index += 1) {
+        if (line->items[index].is_continuation) line->items[index].is_left_out = line->items[index - 1].is_left_out;
+    }
+    // Items are placed from the right.
     float item_x = rectangle.x + rectangle.width;
     uint32_t end_index = line->item_count;
     while (end_index > 0) {
-        // An item and its continuations are placed as one.
         uint32_t first_index = end_index - 1;
         while (first_index > 0 && line->items[first_index].is_continuation) first_index -= 1;
-        uint32_t cell_count = 0;
-        for (uint32_t index = first_index; index < end_index; index += 1) {
-            cell_count += text_cell_count({line->items[index].text, line->items[index].text_size});
+        if (line->items[first_index].is_left_out) {
+            end_index = first_index;
+            continue;
         }
-        float width = (float)cell_count * metrics->cell_width + 2.0f * metrics->padding_x + metrics->border;
-        if (item_x - width < message_x + message_room) break;
+        float width = widths[first_index];
         item_x -= width;
         const StatusItem *first_item = &line->items[first_index];
         if (first_item->command != Command::None) {

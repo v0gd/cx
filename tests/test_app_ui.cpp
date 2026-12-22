@@ -1119,6 +1119,14 @@ static bool picture_shows(const Frame *frame, float x, float y, Color color) {
     return pixel[0] == color.blue && pixel[1] == color.green && pixel[2] == color.red;
 }
 
+// As picture_shows, for a color that was blended: each channel may be off by 2.
+static bool picture_shows_nearly(const Frame *frame, float x, float y, Color color) {
+    if (!(x >= 0.0f && y >= 0.0f && x < (float)frame->width && y < (float)frame->height)) return false;
+    const uint8_t *pixel = frame_pixel(frame, (uint32_t)x, (uint32_t)y);
+    return abs((int32_t)pixel[0] - color.blue) <= 2 && abs((int32_t)pixel[1] - color.green) <= 2 &&
+           abs((int32_t)pixel[2] - color.red) <= 2;
+}
+
 // A box as ui.h describes it: `border` along the inside of the rectangle, `background` within, and
 // nothing of it outside. Probes the corners and the middle of every side.
 static bool picture_shows_box(const Frame *frame, Rectangle rectangle, float thickness, Color background, Color border) {
@@ -3297,8 +3305,13 @@ static void test_popup() {
     CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - metrics.border - 1.0f, 400.0f,
                         theme_color(&fixture, ThemeColor::ListRowBackgroundSelected)));
     CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width - 1.0f, 400.0f, theme_color(&fixture, ThemeColor::Border)));
-    CHECK(picture_shows(&picture, POPUP_BOX.x + POPUP_BOX.width, 400.0f, CANVAS_COLOR));
-    CHECK(picture_shows(&picture, 400.0f, POPUP_BOX.y + POPUP_BOX.height, CANVAS_COLOR));
+    // Beside the box, what was drawn before the popup is dimmed: half of it is the editor background.
+    Color dimmed = theme_color(&fixture, ThemeColor::EditorBackground);
+    dimmed.red = (uint8_t)((dimmed.red * 128 + CANVAS_COLOR.red * 127) / 255);
+    dimmed.green = (uint8_t)((dimmed.green * 128 + CANVAS_COLOR.green * 127) / 255);
+    dimmed.blue = (uint8_t)((dimmed.blue * 128 + CANVAS_COLOR.blue * 127) / 255);
+    CHECK(picture_shows_nearly(&picture, POPUP_BOX.x + POPUP_BOX.width, 400.0f, dimmed));
+    CHECK(picture_shows_nearly(&picture, 400.0f, POPUP_BOX.y + POPUP_BOX.height, dimmed));
     // The first item of the popup covers the whole frame; those inside are cut to the box.
     CHECK(fixture.ui.items.count == 7);
     if (fixture.ui.items.count == 7) {

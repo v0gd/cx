@@ -103,6 +103,9 @@ struct AppDocument {
     // file is not read again, and the failure not reported again, until it is something else or
     // has other permissions.
     FileIdentity unreadable_identity;
+    // StatusLine.message_sequence of the message that said a reload failed, 0 when there is none:
+    // the reload that succeeds takes that message back when it is still shown.
+    uint32_t reload_failure_message_sequence;
     // An edit was refused because the document is at DOCUMENT_PIECE_LIMIT or its added store is
     // nearly full: the next save that leaves nothing unsaved is followed by a reload, which gives
     // the document a new piece list and an empty added store.

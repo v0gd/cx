@@ -69,11 +69,29 @@ static void test_open_and_close() {
 }
 
 // Offsets in SAMPLE_TEXT: "alpha" at 0, 22 ("Alpha"), 28 (in "alphabet") and 44.
+// The instances of the frame drawn last that have the color of the current match.
+static uint32_t current_match_instance_count() {
+    Color color = app.theme.colors[(uint32_t)ThemeColor::SearchMatchCurrentBackground];
+    uint32_t count = 0;
+    for (uint64_t index = 0; index < app.draw_list.instances.count; index += 1) {
+        const DrawInstance *instance = &app.draw_list.instances.items[index];
+        bool has_color = instance->color.red == color.red && instance->color.green == color.green &&
+                         instance->color.blue == color.blue && instance->color.alpha == color.alpha;
+        count += instance->kind == DrawKind::Rectangle && has_color ? 1 : 0;
+    }
+    return count;
+}
+
 static void test_next_and_previous() {
     begin_with_file("next.txt", string_from_c_string(SAMPLE_TEXT), 900, 400, 1.0f);
     CHECK(run("key Command+G\nwait") && message_is("there is no pattern to search for: Command+F"));
+    CHECK(current_match_instance_count() == 0);
     CHECK(run("key Command+F\ntext alpha\nwait") && selection_is(0, 5) && count_text_is("1 of 4") && message_is(""));
     CHECK(main_selection()->caret_offset == 5);
+    // The match the strip stands at has its own color, and loses it when the caret moves on.
+    CHECK(current_match_instance_count() == 1);
+    CHECK(run("key Escape\nkey Right\nkey Command+F\nwait") && current_match_instance_count() == 0);
+    CHECK(run("key Shift+Return\nwait") && selection_is(0, 5) && current_match_instance_count() == 1);
     CHECK(run("key Return\nwait") && selection_is(22, 27) && count_text_is("2 of 4"));
     CHECK(run("key Command+G\nwait") && selection_is(28, 33) && count_text_is("3 of 4"));
     CHECK(run("key Return\nwait") && selection_is(44, 49) && count_text_is("4 of 4") && message_is(""));

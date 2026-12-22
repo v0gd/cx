@@ -295,6 +295,51 @@ static void test_missing_parts() {
     arena_destroy(&arena);
 }
 
+// A hunk of one base line and one document line is a pair whatever the two have in common: the
+// changed word stands out when a word is shared, and nothing does when the lines share nothing.
+static void test_one_line_hunks() {
+    Fixture fixture = {};
+    // Half of the trigrams differ, so diff_pair_lines alone pairs nothing here.
+    fixture_create(&fixture, 1.0f, string_literal("first\n    amount = 0.0\nlast\n"), Language::PlainText);
+    fixture_set_base(&fixture, string_literal("first\n    total = 0.0\nlast\n"));
+    EditorAreaResult result = fixture_frame(&fixture);
+    CHECK(!result.needs_another_frame && fixture.diff.hunks.count == 1);
+    CHECK(fixture.hunk_details.details.count == 1);
+    const HunkDetail *detail = &fixture.hunk_details.details.items[0];
+    bool is_compared = detail->pair_count == 1 && detail->compared_pair_count == 1;
+    CHECK(is_compared);
+    bool has_ranges =
+        is_compared && detail->pair_diffs[0].base_range_count == 1 && detail->pair_diffs[0].document_range_count == 1;
+    CHECK(has_ranges);
+    if (has_ranges) {
+        ByteRange base_range = detail->pair_diffs[0].base_ranges[0];
+        ByteRange document_range = detail->pair_diffs[0].document_ranges[0];
+        CHECK(base_range.start_offset == 4 && base_range.end_offset == 9);
+        CHECK(document_range.start_offset == 4 && document_range.end_offset == 10);
+    }
+    CHECK(fixture_count_emphasis(&fixture) == 2);
+    fixture_destroy(&fixture);
+
+    // Nothing in common: the whole-line backgrounds say it all.
+    fixture_create(&fixture, 1.0f, string_literal("first\nreturn nothing\nlast\n"), Language::PlainText);
+    fixture_set_base(&fixture, string_literal("first\n    x += 12;\nlast\n"));
+    result = fixture_frame(&fixture);
+    CHECK(!result.needs_another_frame && fixture.diff.hunks.count == 1);
+    CHECK(fixture.hunk_details.details.count == 1 && fixture.hunk_details.details.items[0].compared_pair_count == 1);
+    CHECK(fixture_count_emphasis(&fixture) == 0);
+    CHECK(fixture_count_color(&fixture, fixture_color(&fixture, ThemeColor::DiffAddedBackground)) == 1);
+    fixture_destroy(&fixture);
+
+    // Two lines against two: only lines that resemble each other are paired, as before.
+    fixture_create(&fixture, 1.0f, string_literal("first\n    amount = 0.0\nreturn nothing\nlast\n"), Language::PlainText);
+    fixture_set_base(&fixture, string_literal("first\n    total = 0.0\n    x += 12;\nlast\n"));
+    result = fixture_frame(&fixture);
+    CHECK(!result.needs_another_frame && fixture.diff.hunks.count == 1);
+    CHECK(fixture.hunk_details.details.count == 1 && fixture.hunk_details.details.items[0].pair_count == 0);
+    CHECK(fixture_count_emphasis(&fixture) == 0);
+    fixture_destroy(&fixture);
+}
+
 int32_t main() {
     Arena arena = arena_create(1 << 16);
     String user_directory = test_user_directory_create(&arena);
@@ -303,6 +348,7 @@ int32_t main() {
     test_detail_limit_and_full_arena();
     test_limits();
     test_missing_parts();
+    test_one_line_hunks();
 
     test_directory_remove(user_directory);
     arena_destroy(&arena);

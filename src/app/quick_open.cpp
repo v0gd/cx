@@ -66,7 +66,7 @@ static void quick_open_select_row(App *app, uint32_t row_index) {
     app->is_draw_needed = true;
 }
 
-static void quick_open_close(App *app) {
+static void quick_open_close(App *app, Focus focus) {
     QuickOpen *quick_open = &app->quick_open;
     if (!quick_open->is_open) return;
     quick_open->is_open = false;
@@ -76,8 +76,17 @@ static void quick_open_close(App *app) {
     if (quick_open->has_job) job_request_cancel(app, quick_open->job_index);
     if (quick_open->field.composition_size > 0) platform_end_text_composition();
     ui_text_field_set_composition(&quick_open->field, {});
-    if (app->focus == Focus::QuickOpen) app->focus = Focus::EditorArea;
+    if (app->focus == Focus::QuickOpen) app->focus = focus;
     app->is_draw_needed = true;
+}
+
+// Who gets the keys when the popup is dismissed without a row: whoever had them, when that part
+// can still take them.
+static Focus quick_open_focus_before(const App *app) {
+    Focus focus = app->quick_open.focus_before;
+    bool can_take =
+        (focus == Focus::SidePanel && app->is_side_panel_visible) || (focus == Focus::FindStrip && app->find_strip.is_open);
+    return can_take ? focus : Focus::EditorArea;
 }
 
 // Strips ":<line>", ":<line>:<column>" and what is typed of one from the end of `text`.
@@ -245,7 +254,7 @@ static void quick_open_choose_row(App *app, uint32_t row_index) {
         if (!tab->is_used || tab->project_index != quick_open->project_index) return;
         tab_select(app, row->tab_index);
         quick_open_set_target(app, row->tab_index);
-        quick_open_close(app);
+        quick_open_close(app, Focus::EditorArea);
         return;
     }
     Arena *arena = &app->frame_arena;
@@ -262,7 +271,7 @@ static void quick_open_choose_row(App *app, uint32_t row_index) {
             app->tabs[tab_index].document_index == document_index) {
             quick_open_set_target(app, tab_index);
         }
-        quick_open_close(app);
+        quick_open_close(app, Focus::EditorArea);
     }
     arena_rewind(arena, used_size);
 }
@@ -329,7 +338,7 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
     // The rows are of a project that an event before this one closed or left: the key is meant
     // for a popup that the update of this frame would have closed.
     if (!quick_open_has_project(app)) {
-        quick_open_close(app);
+        quick_open_close(app, quick_open_focus_before(app));
         return true;
     }
     if (event->kind == PlatformEventKind::TextInput) {
@@ -347,7 +356,7 @@ bool quick_open_handle_key(App *app, const PlatformEvent *event) {
     int64_t page_row_count = maximum<uint32_t>(quick_open->visible_row_count, 1);
     const KeyBinding *binding = command_find_key_binding(key, modifiers);
     if (key == Key::Escape || (binding != nullptr && binding->command == Command::QuickOpen)) {
-        quick_open_close(app);
+        quick_open_close(app, quick_open_focus_before(app));
     } else if (key == Key::Return) {
         status_line_dismiss_problem(app);
         if (quick_open_has_current_rows(quick_open)) {
@@ -375,7 +384,7 @@ bool quick_open_handle_command(App *app, Command command) {
     QuickOpen *quick_open = &app->quick_open;
     if (command != Command::QuickOpen) return false;
     if (quick_open->is_open) {
-        quick_open_close(app);
+        quick_open_close(app, quick_open_focus_before(app));
         return true;
     }
     if (app->question.is_open) return false;
@@ -401,6 +410,7 @@ bool quick_open_handle_command(App *app, Command command) {
     quick_open->scroll_y = 0.0;
     quick_open->should_show_selected_row = false;
     quick_open_list_tabs(app);
+    quick_open->focus_before = app->focus;
     app->focus = Focus::QuickOpen;
     app->is_draw_needed = true;
     return true;
@@ -451,7 +461,7 @@ void quick_open_update(App *app) {
     quick_open_update_target(app);
     if (!quick_open->is_open) return;
     if (!quick_open_has_project(app) || (app->focus != Focus::QuickOpen && app->focus != Focus::Question)) {
-        quick_open_close(app);
+        quick_open_close(app, quick_open_focus_before(app));
         return;
     }
     quick_open_follow_field(app);
@@ -777,6 +787,6 @@ void quick_open_draw(App *app, Rectangle rectangle) {
     if (chosen_row != INVALID_INDEX) {
         quick_open_choose_row(app, chosen_row);
     } else if (was_pressed_outside) {
-        quick_open_close(app);
+        quick_open_close(app, quick_open_focus_before(app));
     }
 }

@@ -307,8 +307,9 @@ bool ui_text_field_handle_key(UiTextField *field, Key key, uint8_t modifiers);
 bool ui_text_field(Ui *ui, uint64_t id, Rectangle rectangle, UiTextField *field, bool is_focused, String placeholder);
 
 // A popup is drawn after everything it covers. ui_popup_begin registers an item over the whole
-// frame, so that nothing underneath reacts while the popup is open, draws the popup's box and
-// clips to its inside. Returns true when a press landed outside the box, which is when the caller
+// frame, so that nothing underneath reacts while the popup is open, dims what was drawn before it
+// (the editor background at half opacity over the whole frame), draws the popup's box and clips
+// to its inside. Returns true when a press landed outside the box, which is when the caller
 // closes the popup.
 //
 // Nothing underneath reacts: it is neither hovered nor pressed nor scrolled, from the frame after

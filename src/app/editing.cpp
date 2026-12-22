@@ -51,6 +51,7 @@ static bool editing_target_for_tab(App *app, uint32_t tab_index, Rectangle recta
     area->composition_selection_offset = app->editing.composition_selection_offset;
     area->composition_selection_size = app->editing.composition_selection_size;
     find_strip_search_pattern(app, tab_index, &area->search_pattern, &area->search_options);
+    area->is_main_selection_match = area->search_pattern.size > 0 && find_strip_is_main_selection_match(app, tab_index);
     area->scratch = &app->frame_arena;
     area->detail_budget_nanoseconds = EDITING_HUNK_DETAIL_BUDGET_NANOSECONDS;
     target->geometry =

@@ -141,11 +141,12 @@ enum struct Focus : uint8_t;
 //
 // Go to line (Command::GoToLine) is a popup with one text field that takes "line" or
 // "line:column", both counted from 1. Return puts the caret there and scrolls it to the middle
-// of the viewport; Escape or a press outside the popup closes it. The two numbers are what the
-// status line shows for a caret, also where it shows a byte (status_line_place_offset). Text that
-// is not one or two decimal numbers above 0, with spaces around them or not, is refused: the
-// popup stays open and says so. A number of any size is a number: one that is too large for 64
-// bits is behind every line and every column. O(SEGMENT_SIZE_LIMIT) for every input.
+// of the viewport; Escape, the key of the command or a press outside the popup closes it. The two
+// numbers are what the status line shows for a caret, also where it shows a byte
+// (status_line_place_offset). Text that is not one or two decimal numbers above 0, with spaces
+// around them or not, is refused: the popup stays open and says so. A number of any size is a
+// number: one that is too large for 64 bits is behind every line and every column.
+// O(SEGMENT_SIZE_LIMIT) for every input.
 //
 // State: FindStrip, one for the application (App.find_strip). Only this part writes it. Of the
 // core's state it writes App.focus (Focus::FindStrip and back), the view and the document of the
@@ -302,6 +303,8 @@ void find_strip_draw_popup(App *app, Rectangle rectangle);
 // What the editor area highlights in the tab `tab_index`: `pattern` is empty for nothing, and
 // valid for the frame.
 void find_strip_search_pattern(const App *app, uint32_t tab_index, String *pattern, SearchOptions *options);
+// Whether the main selection of the tab `tab_index` is the selected match (see "Matches").
+bool find_strip_is_main_selection_match(const App *app, uint32_t tab_index);
 
 // What the buttons of the strip do; the keys above call them too. Each says in the status line
 // why it cannot be carried out.

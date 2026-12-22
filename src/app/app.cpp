@@ -439,7 +439,10 @@ static bool app_handle_input_event(App *app, const PlatformEvent *event) {
     default:
         if (!ui_handle_event(&app->ui, event)) return false;
         app->has_frame_pointer_events = true;
-        if (event->kind == PlatformEventKind::PointerPress) app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
+        if (event->kind == PlatformEventKind::PointerPress) {
+            app->caret_blink_start_nanoseconds = app_time_nanoseconds(app);
+            status_line_dismiss_problem(app);
+        }
         if (event->kind == PlatformEventKind::PointerPress || event->kind == PlatformEventKind::PointerRelease ||
             event->kind == PlatformEventKind::Scroll ||
             (event->kind == PlatformEventKind::PointerMove && app->ui.pressed_item_id != 0)) {

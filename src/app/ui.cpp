@@ -948,6 +948,9 @@ bool ui_popup_begin(Ui *ui, uint64_t id, Rectangle rectangle) {
         if (event->item_id != id || event->kind != UiPointerEventKind::Press) continue;
         if (!rectangle_contains(rectangle, event->x, event->y)) was_pressed_outside = true;
     }
+    Color veil = ui_color(ui, ThemeColor::EditorBackground);
+    veil.alpha = 128;
+    draw_list_add_rectangle(ui->draw_list, {0.0f, 0.0f, ui->draw_list->width, ui->draw_list->height}, veil);
     ui_box(ui, rectangle, ThemeColor::PanelBackground, ThemeColor::Border);
     draw_list_push_clip(ui->draw_list, rectangle_inset(rectangle, ui->metrics.border, ui->metrics.border));
     return was_pressed_outside;

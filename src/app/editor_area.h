@@ -26,10 +26,11 @@
 //   - background: the removed background on ghost rows; the added background on rows of document
 //     lines inside a hunk; the current line background on the rows of the main caret's line when
 //     it has no selection and lies in no hunk;
-//   - emphasis: on a document line and a ghost line that are paired (diff_pair_lines), the bytes
+//   - emphasis: on a document line and a ghost line that are paired (HunkDetail), the bytes
 //     diff_intraline reports, widened to whole clusters, in the two emphasis colors;
-//   - search matches, then selections. The match the application stands at is its main selection:
-//     ThemeColor::SearchMatchCurrentBackground is not used here;
+//   - search matches, then selections. The match the application stands at is its main selection
+//     (is_main_selection_match), drawn in ThemeColor::SearchMatchCurrentBackground whoever has
+//     the keyboard focus, so that it stands out among the other matches;
 //   - the text: each cluster in the color and font style of its token; escapes as their digits in
 //     the escape colors; a tab character as empty cells; ghost rows in their own token colors too
 //     (see "Ghost lines" below). Bytes of a line behind SYNTAX_LINE_SIZE_LIMIT are plain text;
@@ -137,6 +138,9 @@ constexpr uint32_t HUNK_DETAIL_LIMIT = 4096;
 constexpr uint32_t HUNK_DETAIL_RANGE_LIMIT = 256;
 
 // The pairing and the intraline ranges of one hunk, computed when the hunk first comes into view.
+// A hunk of one base line and one document line is a pair also when diff_pair_lines does not find
+// that the two resemble each other: one line was written over the other, and the pair has ranges
+// when diff_intraline finds enough in common to mark less than the whole of both lines.
 struct HunkDetail {
     DiffHunk hunk;
     DiffLinePair *pairs;
@@ -195,6 +199,8 @@ struct EditorArea {
     // the ones a search from the start of the document counts.
     String search_pattern;
     SearchOptions search_options;
+    // The main selection is the match the application stands at.
+    bool is_main_selection_match;
     Arena *scratch;                // rewound by the caller after the frame
     uint64_t detail_budget_nanoseconds;
     // The time since the previous frame of this area, by which a drag held outside the viewport

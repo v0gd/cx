@@ -13,11 +13,13 @@ Rectangle app_popup_rectangle(const App *app, uint32_t cell_count, uint32_t row_
     Rectangle window = app->layout.window;
     float width = (float)cell_count * metrics->cell_width + 2.0f * (metrics->border + metrics->padding_x);
     float height = (float)row_count * metrics->row_height + 2.0f * (metrics->border + floorf(metrics->row_height / 2.0f));
+    float title_end_y = app->layout.title_strip.y + app->layout.title_strip.height;
+    float tab_strip_end_y = app->layout.tab_strip.y + app->layout.tab_strip.height;
+    float window_end_y = window.y + window.height;
     width = minimum(width, window.width);
-    height = minimum(height, window.height);
+    height = minimum(height, maximum(window_end_y - title_end_y, 0.0f));
     float x = floorf(window.x + (window.width - width) / 2.0f);
-    float y = floorf(window.y + maximum(window.height / 3.0f - height / 2.0f, app->layout.title_strip.height));
-    y = minimum(y, window.y + window.height - height);
+    float y = maximum(minimum(tab_strip_end_y, window_end_y - height), title_end_y);
     return {x, y, width, height};
 }
 
@@ -57,6 +59,7 @@ static void question_set_answer(App *app, uint32_t button_index) {
     question->has_answer = true;
     question->answer_button_index = button_index;
     if (app->focus == Focus::Question) app->focus = question->focus_before;
+    status_line_dismiss_problem(app);
     app->is_draw_needed = true;
 }
 
@@ -186,10 +189,6 @@ void question_draw(App *app, Rectangle window) {
     uint32_t cell_count = maximum(widest_cell_count, (uint32_t)ceilf(buttons_width / metrics->cell_width));
     Rectangle popup = app_popup_rectangle(app, cell_count, row_count + 2);
 
-    // What the question covers steps back, so that the popup is what is looked at.
-    Color veil = app->theme.colors[(uint32_t)ThemeColor::EditorBackground];
-    veil.alpha = 128;
-    draw_list_add_rectangle(ui->draw_list, window, veil);
     ui_popup_begin(ui, ui_id(string_literal("question"), 0), popup);
     float x = popup.x + metrics->border + metrics->padding_x;
     float y = popup.y + metrics->border + floorf(metrics->row_height / 2.0f);

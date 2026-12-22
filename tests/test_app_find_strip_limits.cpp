@@ -139,6 +139,8 @@ static ReplaceTimes run_replace_all() {
     const Document *document = &active_entry()->document;
     uint64_t record_count = document->applied_undo_record_count;
     uint64_t start = time_now_nanoseconds();
+    // As the key or the press does that asks for it.
+    status_line_dismiss_problem(&app);
     uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     find_strip_replace_all(&app);
     times.start_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start;
@@ -587,6 +589,8 @@ static void test_replace_all_stopped() {
     open_strip("a", "bb");
 
     uint64_t start = time_now_nanoseconds();
+    // As the key or the press does that asks for it.
+    status_line_dismiss_problem(&app);
     find_strip_replace_all(&app);
     CHECK(strip()->replace_state == FindStripReplaceState::Searching && entry->job_count == 1);
     CHECK(message_is("replace all is searching; Escape in the find strip cancels it"));

@@ -775,6 +775,22 @@ static bool picker_field_rectangle(Rectangle *rectangle) {
     return item_rectangle(ui_id(string_literal("base picker field"), 0), rectangle);
 }
 
+// The rectangles over the whole window in the color that dims what a popup covers.
+static uint32_t veil_instance_count() {
+    Color veil = app.theme.colors[(uint32_t)ThemeColor::EditorBackground];
+    veil.alpha = 128;
+    uint32_t count = 0;
+    for (uint64_t index = 0; index < app.draw_list.instances.count; index += 1) {
+        const DrawInstance *instance = &app.draw_list.instances.items[index];
+        bool is_whole_window = instance->x == 0.0f && instance->y == 0.0f && instance->width == app.layout.window.width &&
+                               instance->height == app.layout.window.height;
+        bool is_veil = instance->color.red == veil.red && instance->color.green == veil.green &&
+                       instance->color.blue == veil.blue && instance->color.alpha == veil.alpha;
+        if (instance->kind == DrawKind::Rectangle && is_whole_window && is_veil) count += 1;
+    }
+    return count;
+}
+
 static bool rectangle_equals(Rectangle a, Rectangle b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
@@ -784,8 +800,8 @@ static bool rectangle_equals(Rectangle a, Rectangle b) {
 static void test_two_popups() {
     String root = repository_create("two-popups");
     const UiMetrics *metrics = &app.ui.metrics;
-    // A window with room for both popups a third of the way down, a window that has room for them
-    // only below the title strip, and one that is too low for all rows of quick open.
+    // A window with room for both popups below the tab strip, one more, and one that is too low
+    // for the base picker and for all rows of quick open.
     const uint32_t heights[] = {3200, 1200, 700};
     for (uint32_t size_index = 0; size_index < 3; size_index += 1) {
         app_begin(2400, heights[size_index], 2.0f, &root, 1);
@@ -800,6 +816,9 @@ static void test_two_popups() {
             CHECK(row_limit < QUICK_OPEN_VISIBLE_ROW_LIMIT && row_limit >= 3);
         }
         Rectangle expected = app_popup_rectangle(&app, QUICK_OPEN_CELL_LIMIT, row_limit + 1);
+        float tab_strip_end_y = app.layout.tab_strip.y + app.layout.tab_strip.height;
+        float window_end_y = app.layout.window.height;
+        CHECK(tab_strip_end_y > title_height);
         open_popup();
         type_text(string_literal("note"));
         CHECK(popup()->row_count == REPOSITORY_NOTE_COUNT && popup()->visible_row_count == row_limit);
@@ -846,8 +865,8 @@ static void test_two_popups() {
         app_run_until_idle(&app);
         CHECK(!picker()->is_open && !popup()->is_open && app.focus == Focus::EditorArea);
 
-        // The base picker stands at the same place: centered, and its middle at the same height
-        // where the window has room for that.
+        // The base picker stands at the same place: centered, and hanging from the lower edge
+        // of the tab strip where the window has room for that.
         send_key(Key::B, MODIFIER_SHIFT | MODIFIER_COMMAND);
         app_run_until_idle(&app);
         Rectangle picker_field = {};
@@ -858,14 +877,23 @@ static void test_two_popups() {
         float window_middle = app.layout.window.x + app.layout.window.width / 2.0f;
         CHECK(fabsf(picker_box.x + picker_box.width / 2.0f - window_middle) <= 1.0f);
         CHECK(fabsf(expected.x + expected.width / 2.0f - window_middle) <= 1.0f);
-        if (size_index == 0) {
-            float third = app.layout.window.height / 3.0f;
-            CHECK(fabsf(picker_box.y + picker_box.height / 2.0f - third) <= 1.0f);
-            CHECK(fabsf(expected.y + expected.height / 2.0f - third) <= 1.0f && expected.y > title_height);
+        if (size_index < 2) {
+            CHECK(picker_box.y == tab_strip_end_y && expected.y == tab_strip_end_y);
         } else {
-            // The base picker has no smaller size: in a window lower than it, it begins at the top.
-            CHECK(picker_box.y == (size_index == 1 ? title_height : 0.0f) && expected.y == title_height);
+            // A popup the window is too low for stands higher, and none covers the title strip:
+            // the base picker, which has no smaller size, is cut to the room below it.
+            CHECK(picker_box.y == title_height && picker_box.height == window_end_y - title_height);
+            CHECK(expected.y >= title_height && expected.y < tab_strip_end_y);
+            CHECK(expected.y + expected.height == window_end_y || expected.y == title_height);
         }
+        CHECK(picker_box.y + picker_box.height <= window_end_y && veil_instance_count() == 1);
+        // The key of the command that opened it closes the base picker as it closes quick open.
+        send_key(Key::B, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        app_run_until_idle(&app);
+        CHECK(!picker()->is_open && app.focus == Focus::EditorArea && veil_instance_count() == 0);
+        send_key(Key::B, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        app_run_until_idle(&app);
+        CHECK(picker()->is_open && app.focus == Focus::BasePicker);
         // The key of quick open does nothing while the base picker is open.
         send_key(Key::P, MODIFIER_COMMAND);
         app_run_until_idle(&app);
@@ -873,7 +901,35 @@ static void test_two_popups() {
         send_key(Key::Escape, 0);
         app_run_until_idle(&app);
         CHECK(!picker()->is_open && !popup()->is_open && app.focus == Focus::EditorArea);
-        // And quick open opens again, with the keyboard.
+        // A popup that is dismissed gives the keys back to whoever had them: the side panel.
+        send_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        app_run_until_idle(&app);
+        CHECK(app.focus == Focus::SidePanel);
+        open_popup();
+        CHECK(veil_instance_count() == 1);
+        send_key(Key::Escape, 0);
+        app_run_until_idle(&app);
+        CHECK(!popup()->is_open && app.focus == Focus::SidePanel);
+        open_popup();
+        send_key(Key::P, MODIFIER_COMMAND);
+        app_run_until_idle(&app);
+        CHECK(!popup()->is_open && app.focus == Focus::SidePanel);
+        send_key(Key::B, MODIFIER_SHIFT | MODIFIER_COMMAND);
+        app_run_until_idle(&app);
+        CHECK(picker()->is_open && app.focus == Focus::BasePicker);
+        send_key(Key::Return, 0);
+        app_run_until_idle(&app);
+        CHECK(!picker()->is_open && app.focus == Focus::SidePanel);
+        // Go to line is of the same family: the same line, the veil, the key of its command.
+        send_key(Key::G, MODIFIER_CONTROL);
+        app_run_until_idle(&app);
+        Rectangle line_box = app_popup_rectangle(&app, FIND_STRIP_LINE_FIELD_CELL_COUNT, 3);
+        CHECK(app.find_strip.is_line_popup_open && app.focus == Focus::FindStrip && veil_instance_count() == 1);
+        CHECK(line_box.y == tab_strip_end_y);
+        send_key(Key::G, MODIFIER_CONTROL);
+        app_run_until_idle(&app);
+        CHECK(!app.find_strip.is_line_popup_open && app.focus == Focus::SidePanel && veil_instance_count() == 0);
+        // A row of quick open that is opened gives the keys to the editor area.
         open_popup();
         type_text(string_literal("view.h"));
         send_key(Key::Return, 0);

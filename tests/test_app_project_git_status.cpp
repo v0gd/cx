@@ -122,6 +122,16 @@ static void test_items() {
     notice();
     draw();
     CHECK(status_has_item("feature/a-branch-with-a-\xE2\x80\xA6"));
+    // A name of wide characters is cut so that what stands behind it still fits into the item.
+    const char *wide_name = "\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D"
+                            "\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D"
+                            "\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D\xE6\x9E\x9D";
+    git(directory, "git branch '%s'", wide_name);
+    CHECK(choose_base(project_index, ProjectGitBaseKind::MergeBase, GitRefKind::LocalBranch, wide_name));
+    draw();
+    char wide_item[128];
+    snprintf(wide_item, sizeof(wide_item), "base: %.39s\xE2\x80\xA6 (merge base)", wide_name);
+    CHECK(status_has_item(wide_item));
 
     // The base items.
     CHECK(choose_base(project_index, ProjectGitBaseKind::RefTip, GitRefKind::LocalBranch, "main"));

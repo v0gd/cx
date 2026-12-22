@@ -158,6 +158,7 @@ static void test_document_table() {
     long_path[0] = '/';
     CHECK(app_document_open(&app, {long_path, APP_PATH_SIZE_LIMIT + 1}) == INVALID_INDEX);
     CHECK(string_ends_with(status_line_message(&app), string_literal(": the path is too long")));
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("plain"));
     status_line_dismiss_problem(&app);
     CHECK(message_is("plain"));

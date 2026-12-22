@@ -669,7 +669,8 @@ static uint64_t area_draw_selections(const AreaFrame *frame, const VisibleRow *v
         uint32_t end_cell = row_cells_end_cell(cells, row_offset_of(row, minimum(end_offset, row->end_offset)));
         // The line terminator is selected too: one cell stands for it, also in an empty line.
         if (row->is_line_end && end_offset > row->end_offset && cells->is_row_end_reached) end_cell += 1;
-        area_add_cells(frame, y, start_cell, end_cell, color);
+        bool is_match = frame->area->is_main_selection_match && index == view->main_selection_index;
+        area_add_cells(frame, y, start_cell, end_cell, is_match ? ThemeColor::SearchMatchCurrentBackground : color);
     }
     return first_selection;
 }

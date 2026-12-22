@@ -348,9 +348,9 @@ static void test_quick_open() {
     press_key(Key::Right, 0);
     press_key(Key::End, 0);
     CHECK(selected_is("src") && panel_equals_model() && model.row_count == row_count);
-    // The press closes the popup and is nothing else.
+    // The press closes the popup and is nothing else: the focus is back where it was.
     press_row(row_of("deep"));
-    CHECK(!app.quick_open.is_open && app.focus == Focus::EditorArea);
+    CHECK(!app.quick_open.is_open && app.focus == Focus::SidePanel);
     CHECK(selected_is("src") && panel_equals_model() && model.row_count == row_count);
 
     press_key(Key::P, MODIFIER_COMMAND);

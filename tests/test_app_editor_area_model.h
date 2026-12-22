@@ -244,7 +244,9 @@ static inline SyntaxState model_load_tokens(Model *model, const Document *docume
 
 // Pairs the lines of hunk `hunk_index` and compares each pair, as editor_area.h says the area does:
 // nothing with more than DIFF_PAIRING_LINE_LIMIT lines on a side, no ranges for a pair with a line
-// above DIFF_INTRALINE_SIZE_LIMIT or with more than HUNK_DETAIL_RANGE_LIMIT ranges on a side.
+// above DIFF_INTRALINE_SIZE_LIMIT or with more than HUNK_DETAIL_RANGE_LIMIT ranges on a side. The
+// two lines of a hunk of one line and one line are a pair in any case, without ranges when
+// the ranges would cover both lines whole.
 static inline void model_load_hunk(Model *model, uint32_t hunk_index) {
     if (model->has_hunk && model->hunk.hunk_index == hunk_index) return;
     const Layout *layout = &model->layout;
@@ -272,6 +274,11 @@ static inline void model_load_hunk(Model *model, uint32_t hunk_index) {
     model->hunk.pairs = arena_allocate_array<DiffLinePair>(arena, pair_capacity);
     model->hunk.pair_count = diff_pair_lines(base_lines, base_line_count, document_lines, document_line_count, arena,
                                              model->hunk.pairs, pair_capacity);
+    bool is_one_line_hunk = base_line_count == 1 && document_line_count == 1;
+    if (is_one_line_hunk) {
+        model->hunk.pairs[0] = {0, 0};
+        model->hunk.pair_count = 1;
+    }
     model->hunk.pair_diffs = arena_allocate_array<IntralineDiff>(arena, maximum<uint32_t>(model->hunk.pair_count, 1));
     for (uint32_t index = 0; index < model->hunk.pair_count; index += 1) {
         DiffLinePair pair = model->hunk.pairs[index];
@@ -282,6 +289,15 @@ static inline void model_load_hunk(Model *model, uint32_t hunk_index) {
         IntralineDiff diff = {};
         CHECK(diff_intraline(base_line, document_line, arena, &diff));
         if (diff.base_range_count > HUNK_DETAIL_RANGE_LIMIT || diff.document_range_count > HUNK_DETAIL_RANGE_LIMIT) continue;
+        uint64_t base_marked_size = 0;
+        uint64_t document_marked_size = 0;
+        for (uint32_t range = 0; range < diff.base_range_count; range += 1) {
+            base_marked_size += diff.base_ranges[range].end_offset - diff.base_ranges[range].start_offset;
+        }
+        for (uint32_t range = 0; range < diff.document_range_count; range += 1) {
+            document_marked_size += diff.document_ranges[range].end_offset - diff.document_ranges[range].start_offset;
+        }
+        if (is_one_line_hunk && base_marked_size == base_line.size && document_marked_size == document_line.size) continue;
         model->hunk.pair_diffs[index] = diff;
     }
 }

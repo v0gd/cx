@@ -28,16 +28,24 @@ struct App;
 //     when it was loaded shows both, that one first ("CRLF and LF"), and its lines keep the
 //     line terminators they have.
 // The message comes first: it gets the room it needs, up to STATUS_MESSAGE_WIDTH_SHARE of the row.
-// Items that do not fit into the rest are left out, from the left.
+// Items that do not fit into the rest are left out, those the user can do without first: the
+// encoding, the line terminator, the indentation and the language, then what project_git adds,
+// and last the progress and the items of the caret; within each of the three from the left.
 //
 // A message stays until the next one replaces it; a warning or an error also goes away with the
-// next command the user gives. Messages are built in a fixed buffer: one that is longer is cut, and the row
-// shows as much of it as fits in front of the items, ending in "…".
+// next thing the user does: a command, text, a press of a pointer button, the answer to a
+// question. Until then only a message that weighs as much or more replaces it: an error stays
+// under warnings and information, a warning under information, and the text of the lighter one
+// is dropped. So a note of something that happens by itself never hides a failure the user has
+// not seen; of two failures of the same weight the later one is shown. An empty message removes
+// the one that is shown, whatever its kind. Messages are built in a fixed buffer: one that is
+// longer is cut, and the row shows as much of it as fits in front of the items, ending in "…".
 
 constexpr uint32_t STATUS_MESSAGE_SIZE_LIMIT = 1024;
 constexpr float STATUS_MESSAGE_WIDTH_SHARE = 0.6f;
 constexpr uint32_t STATUS_MESSAGE_PATH_SIZE_LIMIT = 256;
 
+// From the lightest to the heaviest.
 enum struct MessageKind : uint8_t {
     Information,
     Warning,
@@ -53,6 +61,7 @@ struct StatusItem {
     ThemeColor color;
     Command command;           // what a press on the item asks for; None for an item that only shows text
     bool is_continuation;      // stands beside the item before it, without a border between the two
+    bool is_left_out;          // the row had no room for it when it was drawn
 };
 
 struct StatusLine {
@@ -70,15 +79,16 @@ struct StatusLine {
 //     StringBuilder message = status_line_begin_message(app, MessageKind::Error);
 //     string_builder_append(&message, ...);
 //     status_line_end_message(app, &message);
-// Between the two the status line holds no message. Bytes that cannot be shown as text are drawn
-// as escapes, so a file name may be appended as it is.
+// Between the two the status line holds no message, unless the message is one that is dropped:
+// then the builder has no room, and the message that is shown stays.
+// Bytes that cannot be shown as text are drawn as escapes, so a file name may be appended as it is.
 StringBuilder status_line_begin_message(App *app, MessageKind kind);
 void status_line_end_message(App *app, const StringBuilder *message);
 void status_line_set_message(App *app, MessageKind kind, String text);
 // Appends a path to a message. Of a path longer than STATUS_MESSAGE_PATH_SIZE_LIMIT bytes only the
 // end is appended, behind "…", so that a long path leaves room for the reason behind it.
 void status_line_append_path(StringBuilder *message, String path);
-// Removes the message when it is a warning or an error: called for every command the user gives.
+// Removes the message when it is a warning or an error: called for everything the user does.
 void status_line_dismiss_problem(App *app);
 String status_line_message(const App *app);
 

@@ -188,6 +188,7 @@ void app_document_handle_reload_result(App *app, uint32_t document_index, Docume
         string_builder_append(&message, string_literal(": "));
         file_result_append_message(&message, result->result);
         status_line_end_message(app, &message);
+        entry->reload_failure_message_sequence = message.capacity > 0 ? app->status_line.message_sequence : 0;
     } else {
         entry->reloaded_document = result->document;
         entry->reloaded_content = result->content;
@@ -291,9 +292,14 @@ static void app_document_replace(App *app, uint32_t document_index) {
         app_document_report(app, MessageKind::Warning, string_literal("saved and reloaded "), document_index,
                             string_literal(": there is room for edits again, and its undo history ended here"));
     } else {
+        uint32_t failure_sequence = entry->reload_failure_message_sequence;
+        if (failure_sequence != 0 && failure_sequence == app->status_line.message_sequence) {
+            status_line_set_message(app, MessageKind::Information, {});
+        }
         app_document_report(app, MessageKind::Information, string_literal("reloaded "), document_index,
                             was_forced ? String{} : string_literal(": it changed on disk"));
     }
+    entry->reload_failure_message_sequence = 0;
     app->is_draw_needed = true;
 }
 

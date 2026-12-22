@@ -429,7 +429,8 @@ bool find_strip_handle_key(App *app, const PlatformEvent *event) {
         return true;
     }
     if (strip->is_line_popup_open) {
-        if (key == Key::Escape) {
+        const KeyBinding *binding = command_find_key_binding(key, modifiers);
+        if (key == Key::Escape || (binding != nullptr && binding->command == Command::GoToLine)) {
             find_strip_close_line_popup(app, strip->line_focus_before);
         } else if (key == Key::Return) {
             find_strip_go_to_line(app);
@@ -637,20 +638,24 @@ static uint32_t find_strip_replace_percent(const App *app) {
     return (uint32_t)((uint64_t)strip->replace_applied_edit_count * 100 / strip->replace_edit_count);
 }
 
+bool find_strip_is_main_selection_match(const App *app, uint32_t tab_index) {
+    const FindStrip *strip = &app->find_strip;
+    if (!strip->has_selected_match || tab_index != strip->tab_index) return false;
+    const Tab *tab = &app->tabs[tab_index];
+    const AppDocument *entry = &app->documents[tab->document_index];
+    const Selection *selection = &tab->view.selections.items[tab->view.main_selection_index];
+    return entry->is_loaded && tab->document_index == strip->document_index &&
+           entry->generation == strip->document_generation && entry->document.change_sequence == strip->change_sequence &&
+           selection->anchor_offset == strip->selected_anchor_offset &&
+           selection->caret_offset == strip->selected_caret_offset;
+}
+
 // The position of the selected match among the counted ones, or INVALID_INDEX when no match is
 // selected or it is not one of them.
 static uint32_t find_strip_selected_match_index(const App *app) {
     const FindStrip *strip = &app->find_strip;
     uint32_t tab_index = app_active_tab(app);
-    if (!strip->has_selected_match || tab_index == INVALID_INDEX || tab_index != strip->tab_index) return INVALID_INDEX;
-    const Tab *tab = &app->tabs[tab_index];
-    const AppDocument *entry = &app->documents[tab->document_index];
-    const Selection *selection = &tab->view.selections.items[tab->view.main_selection_index];
-    bool is_shown =
-        entry->is_loaded && tab->document_index == strip->document_index &&
-        entry->generation == strip->document_generation && entry->document.change_sequence == strip->change_sequence &&
-        selection->anchor_offset == strip->selected_anchor_offset && selection->caret_offset == strip->selected_caret_offset;
-    if (!is_shown) return INVALID_INDEX;
+    if (tab_index == INVALID_INDEX || !find_strip_is_main_selection_match(app, tab_index)) return INVALID_INDEX;
     uint32_t first = 0;
     uint32_t count = minimum(strip->match_count, FIND_STRIP_COUNT_LIMIT);
     while (count > 0) {

@@ -443,6 +443,7 @@ static void test_truncation_is_reported_once() {
     ProjectFiles *project_files = &app.projects[project_index].files;
     stop_watch(project_index);
     CHECK(project_equals_tree(project_index, root) && !project_files_index(&app, project_index)->is_truncated);
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));
 
     project_files->limits.entry_limit = 8;
@@ -453,6 +454,7 @@ static void test_truncation_is_reported_once() {
     CHECK(message_starts_with("not all files of ") &&
           string_ends_with(status_line_message(&app), string_literal(" are listed: there are too many")));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));
     CHECK(unlink(string_to_c_string(path_join(root, string_literal("a/1"), arena), arena)) == 0);
     PlatformEvent event = change_event(project_index, string_literal("a"), false);

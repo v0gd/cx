@@ -41,9 +41,9 @@ static void test_reload_that_fails() {
           app.status_line.message_kind == MessageKind::Error);
     CHECK(document_is(string_literal("loaded\n")) && entry->generation == 0 && !entry->is_file_missing);
     for (uint32_t round = 0; round < 3; round += 1) {
-        status_line_set_message(&app, MessageKind::Information, string_literal("said once"));
+        uint32_t sequence = app.status_line.message_sequence;
         send_focus();
-        CHECK(run("wait") && message_is("said once") && entry->load_job_index == INVALID_INDEX);
+        CHECK(run("wait") && app.status_line.message_sequence == sequence && entry->load_job_index == INVALID_INDEX);
     }
     CHECK(app_wait_timeout_seconds(&app) < 0.0 && entry->job_count == 0);
     // The command asks again, and is answered again.
@@ -57,10 +57,11 @@ static void test_reload_that_fails() {
     CHECK(chmod(test_c_string(path), 0000) == 0);
     send_focus();
     CHECK(run("wait") && message_starts_with("cannot reload replaced.txt: ") && document_is(string_literal("loaded\n")));
-    status_line_set_message(&app, MessageKind::Information, string_literal("said once"));
+    uint32_t sequence = app.status_line.message_sequence;
     send_focus();
-    CHECK(run("wait") && message_is("said once"));
-    // The same file with other permissions is read at the next look.
+    CHECK(run("wait") && app.status_line.message_sequence == sequence);
+    // The same file with other permissions is read at the next look, and the reload takes back
+    // what the status line still says about the one that failed.
     CHECK(chmod(test_c_string(path), 0644) == 0);
     send_focus();
     CHECK(run("wait") && document_is(string_literal("not to be read\n")) && entry->generation == 1);

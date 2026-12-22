@@ -143,6 +143,7 @@ static void test_truncated_rules() {
           string_ends_with(status_line_message(&app),
                            string_literal(" are too many or too long: some ignored files are shown as not ignored")));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));
     CHECK(test_file_write(path_join(root, string_literal("other/newer"), arena), {}));
     PlatformEvent event = change_event(project_index, "other");
@@ -179,6 +180,7 @@ static void test_unreadable_repository() {
         message_starts_with("the ignore rules of ") &&
         string_ends_with(status_line_message(&app), string_literal(" are not applied: its git repository cannot be read")));
     CHECK(app.status_line.message_kind == MessageKind::Warning);
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));
     PlatformEvent event = change_event(project_index, "sub");
     CHECK(test_file_write(path_join(root, string_literal("sub/new"), arena), {}));

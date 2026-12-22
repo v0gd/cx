@@ -426,9 +426,8 @@ static void test_without_watch() {
     const ProjectGit *project_git = &app.projects[project_index].git;
     CHECK(project_git->repository_state == ProjectGitRepositoryState::Open && project_git->has_reported_watch);
     CHECK(project_git->watch_ids[0] == INVALID_INDEX && project_git->watch_ids[1] == INVALID_INDEX);
-    CHECK(message_is("unwatched: the git directory cannot be watched: what git commands change is noticed every few "
-                     "seconds and when the window gets the focus"));
-    CHECK(app.status_line.message_kind == MessageKind::Information);
+    // The files of the project are not watched either, and that warning weighs more than the note.
+    CHECK(message_starts_with("changes in ") && app.status_line.message_kind == MessageKind::Warning);
     status_line_set_message(&app, MessageKind::Information, string_literal(""));
 
     uint32_t tab_index = open_file(directory, FILE_NAME);
@@ -438,6 +437,20 @@ static void test_without_watch() {
     notice();
     CHECK(tab->diff.hunks.count == 0 && base_commit_is(project_index, directory, "HEAD"));
     CHECK(message_starts_with("saved "));
+
+    // One watch is left: a project inside the work tree takes it, and the git directory above
+    // the project has none, which the note says.
+    String inner = path_in(directory, "inner");
+    CHECK(mkdir(test_c_string(inner), 0755) == 0 && watch_count > 0);
+    watch_count -= 1;
+    platform_unwatch_directory(watch_ids[watch_count]);
+    open_path(inner);
+    uint32_t inner_index = project_of(inner);
+    CHECK(inner_index != INVALID_INDEX && app.projects[inner_index].watch_id != INVALID_INDEX);
+    CHECK(app.projects[inner_index].git.has_reported_watch);
+    CHECK(message_is("inner: the git directory cannot be watched: what git commands change is noticed every few "
+                     "seconds and when the window gets the focus"));
+    CHECK(app.status_line.message_kind == MessageKind::Information);
     for (uint32_t index = 0; index < watch_count; index += 1) platform_unwatch_directory(watch_ids[index]);
     app_end();
 }

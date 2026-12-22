@@ -1524,6 +1524,7 @@ static void test_app_project_directory_removed() {
     CHECK(message_starts_with("cannot list the files of "));
     CHECK(app.status_line.message_kind == MessageKind::Error);
     // Said once, not with every build that finds the same.
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("something else"));
     send_directory_change(project_index, {}, true);
     app_run_until_idle(&app);

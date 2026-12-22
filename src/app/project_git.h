@@ -14,6 +14,7 @@
 #include "render/draw.h"
 
 struct App;
+enum struct Focus : uint8_t;
 struct Job;
 
 // The repository of a project: what makes the live diff. For every project whose directory lies in
@@ -31,8 +32,8 @@ struct Job;
 // starts a compute job), AppDocument.job_count (through app_document_begin_job and
 // app_document_end_job, for the snapshots its compute jobs read), the selection and the scroll
 // position of Tab.view (the hunk commands, and the ghost rows of a removed file), App.focus
-// (Focus::BasePicker while the base picker is open, Focus::EditorArea when it closes or a changed
-// file was opened) and nothing else. It opens tabs through tab_open and
+// (Focus::BasePicker while the base picker is open, whoever had it before when the picker closes,
+// Focus::EditorArea when a changed file was opened) and nothing else. It opens tabs through tab_open and
 // app_document_open_removed and speaks through the status line.
 //
 // Jobs. A GitRepository is used by one thread at a time, so every job that reads one runs in the
@@ -70,8 +71,10 @@ constexpr uint32_t PROJECT_GIT_REF_NAME_SIZE_LIMIT = 1024;
 // The text that says why a repository cannot be read; a longer one is cut.
 constexpr uint32_t PROJECT_GIT_OPEN_PROBLEM_SIZE_LIMIT = 160;
 constexpr uint32_t PROJECT_GIT_BRANCH_NAME_SIZE_LIMIT = 256;
-// Code points of a branch or ref name in an item of the status line; a longer name ends in "…".
+// Code points and bytes of a branch or ref name in an item of the status line; a longer name ends
+// in "…". The bytes leave room in STATUS_ITEM_SIZE_LIMIT for what stands around the name.
 constexpr uint32_t PROJECT_GIT_STATUS_NAME_CODE_POINT_LIMIT = 24;
+constexpr uint32_t PROJECT_GIT_STATUS_NAME_SIZE_LIMIT = 40;
 // Hunks of the active tab that one frame counts for the status line: 0.1 ms. The hunks of a
 // document at DOCUMENT_DIFF_HUNK_LIMIT are counted over 16 frames, during which the item shows
 // the counts it had.
@@ -224,6 +227,7 @@ constexpr uint64_t PROJECT_GIT_PICKER_FILTER_WORK_LIMIT = 1ull << 18;
 
 struct ProjectGitBasePicker {
     bool is_open;
+    Focus focus_before;           // who gets the keys back when the popup closes
     uint32_t project_index;
     UiTextField field;
     // What choosing a ref gives: MergeBase or RefTip.
@@ -686,10 +690,12 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
 //     the choice in effect is the tip of a ref, and "tip"; so does a press on one of the two buttons;
 //   - Return, or a press on a row, chooses: HEAD, or the ref of the row as merge base or as tip
 //     (project_git_set_base_choice), and closes the popup;
-//   - Escape, or a press outside the popup, closes it and changes nothing.
+//   - Escape, the key of the command ChooseBase, or a press outside the popup, closes it and
+//     changes nothing.
 // Each row names its kind in dim text ("the last commit", "branch", "remote branch", "tag") and
 // the choice in effect is marked. The popup closes when its project is closed or loses its
-// repository. Closing gives the focus to the editor area.
+// repository. Closing gives the focus back to whoever had it when the popup opened, the
+// side panel or the find strip when they can still take it, and else to the editor area.
 //
 // Costs per frame while it is open: PROJECT_GIT_PICKER_FILTER_WORK_LIMIT for the filter until
 // every row was looked at, and the rows that are visible, PROJECT_GIT_PICKER_LIST_ROW_COUNT at

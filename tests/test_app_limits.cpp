@@ -239,6 +239,7 @@ static void test_failing_jobs() {
     CHECK(run("key Command+W\nwait\nanswer Save\nwait") && used_tab_count() == 1 && app.closing.kind == ClosingKind::None);
     // The check of the files waits for a job without a word.
     CHECK(test_file_write(good, string_literal("changed\n")));
+    status_line_dismiss_problem(&app);
     status_line_set_message(&app, MessageKind::Information, string_literal("quiet"));
     send_focus();
     CHECK(run("wait") && message_is("quiet") && app.check_job_index == INVALID_INDEX);

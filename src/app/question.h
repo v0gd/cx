@@ -102,6 +102,8 @@ bool question_answer(App *app, String label);
 void question_draw(App *app, Rectangle window);
 
 // The rectangle of a popup with room for `cell_count` by `row_count` cells of content inside its
-// border and one cell (half a row) of padding, centered in the window a third of the way down and
-// cut to the window. For every popup, so that they all sit in the same place.
+// border and one cell (half a row) of padding: centered between the left and the right edge of the
+// window, its upper edge on the lower edge of the tab strip. In a window too low for that it
+// stands higher, at most directly below the title strip, which no popup covers, and is cut to the
+// room below the title strip. For every popup, so that they all hang from the same line.
 Rectangle app_popup_rectangle(const App *app, uint32_t cell_count, uint32_t row_count);
