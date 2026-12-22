@@ -86,10 +86,9 @@ static void project_git_picker_start_listing(App *app) {
     ProjectGitBasePicker *picker = &app->git_tables.base_picker;
     const ProjectGit *git = &app->projects[picker->project_index].git;
     uint32_t job_index = job_allocate(app, (uint8_t)ProjectGitJobKind::RefsList);
-    if (job_index == INVALID_INDEX) {
-        app_request_frame(app);
-        return;
-    }
+    // No frame is asked for: a job is missing only while jobs run, and the frame that takes one
+    // of them comes here again.
+    if (job_index == INVALID_INDEX) return;
     Job *job = &app->jobs.items[job_index];
     ProjectGitJobParameters *parameters = &job->project_git_parameters;
     job->project_index = picker->project_index;
@@ -135,7 +134,13 @@ void project_git_handle_refs_list(App *app, uint32_t job_index) {
         app->is_draw_needed = true;
     }
     project_git_repository_remove_job(app, parameters->repository_index);
-    if (picker->is_destroy_wanted) project_git_picker_destroy(app);
+    if (picker->is_destroy_wanted) {
+        project_git_picker_destroy(app);
+    } else if (!picker->is_open) {
+        // What project_git_close_base_picker had to leave to the job.
+        arena_rewind(&picker->arena, 0);
+        arena_release_unused(&picker->arena);
+    }
 }
 
 bool project_git_open_base_picker(App *app, uint32_t project_index) {

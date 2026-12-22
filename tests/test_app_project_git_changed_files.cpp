@@ -213,6 +213,8 @@ static void test_below_top() {
     uint64_t generation = shown.generation;
     write_file(top, "modified.txt", "one\n");
     write_file(top, "docs/deep/more.md", "more\n");
+    // What the watch of the project reports is told here, without the wait for the system.
+    platform_test_add_watch_change(app.projects[project_index].watch_id, string_literal("deep"), false);
     CHECK(wait_for_changed_count(project_index, 4) &&
           project_git_changed_files(&app, project_index).generation > generation);
     CHECK(changed_files_equal_status(project_index, top, "docs"));
@@ -406,6 +408,7 @@ static void test_open_changed_files() {
 
     // A file whose whole directory is gone, and what cannot be opened.
     git(directory, "rm -r docs");
+    platform_test_add_watch_change(app.projects[project_index].watch_id, {}, false);
     for (uint32_t round = 0;
          round < WATCH_WAIT_ROUND_COUNT && changed_file_index(project_index, "docs/deep/notes.md") == INVALID_INDEX;
          round += 1) {

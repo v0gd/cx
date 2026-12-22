@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 
 #include "app_test_helpers.h"
+#include "platform/platform_test.h"
 #include "test_git_fixture.h"
 
 // What the tests of project_git share: fixture repositories made by the git program below the
@@ -397,9 +398,9 @@ static inline const StatusItem *status_item_starting_with(const char *prefix) {
     return nullptr;
 }
 
-// The rounds of pump_events(50) a test waits for what a watch reports: a minute, which the system
-// takes on a busy machine. A wait ends with the report.
-constexpr uint32_t WATCH_WAIT_ROUND_COUNT = 1200;
+// The rounds of pump_events(50) a test waits for what a watch reports: two minutes, which the
+// system takes on a busy machine. A wait ends with the report.
+constexpr uint32_t WATCH_WAIT_ROUND_COUNT = 2400;
 
 // Runs frames with the events of the platform, the directory changes among them, for about
 // `milliseconds` of real time.

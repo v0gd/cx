@@ -136,7 +136,11 @@ void project_git_handle_base_check(App *app, uint32_t job_index) {
             // A branch may be made or switched to without another commit: nothing to resolve.
             git->head = result->head;
             app->is_draw_needed = true;
-            if (is_changed && git->base_state != ProjectGitBaseState::Resolving) {
+            if (git->base_state == ProjectGitBaseState::Resolving) {
+                // The resolve job that runs may have read HEAD before this job did: its result is
+                // compared with the repository once more.
+                git->is_check_wanted = true;
+            } else if (is_changed) {
                 git->base_state = ProjectGitBaseState::Unresolved;
             }
             project_git_changed_handle_fingerprint(app, project_index, result->index_fingerprint);

@@ -277,8 +277,10 @@ struct ProjectGitHead {
 };
 
 // Lines of a document as its hunks tell them: a hunk with b base lines and d document lines has
-// min(b, d) modified lines, and its other lines are added (d > b) or removed (b > d). The empty
-// line behind the last line terminator of a file is no line here, as it is none for git.
+// min(b, d) modified lines, and its other lines are added (d > b) or removed (b > d). The ends of
+// the two texts are counted as git counts them: the empty line behind the last line terminator of
+// a text is no line, and a last line that has a line terminator in one of the texts only is a line
+// that differs.
 struct ProjectGitLineCounts {
     uint64_t added_count;
     uint64_t modified_count;
@@ -297,6 +299,8 @@ enum struct ProjectGitProblem : uint8_t {
     ObjectMissing,      // the repository does not hold an object of the base: a partial or shallow clone, or damage
     Unreadable,         // any other GitResult, which is kept beside the problem
     // Of a tab.
+    OutsideWorkTree,    // the file lies in no work tree, or at or below a git directory
+    OtherRepository,    // the file lies in the work tree of another repository: a submodule, a nested clone
     SymbolicLink,       // the file is a symbolic link at the base
     Submodule,          // the file is a submodule at the base
     StoredInLfs,        // the base holds the stand-in of Git LFS
@@ -488,10 +492,14 @@ struct ProjectGitTab {
     // ProjectGit.base_generation of the base the file of the tab was looked up in, or is being
     // looked up in by the load job.
     uint64_t base_generation;
+    // The path of the document as the tab saw it last, as its size and its line_hash: a document
+    // gets a file, or another one, by a save as, and that file is looked up in the base.
+    uint64_t path_hash;
+    uint32_t path_size;
     uint32_t load_job_index;         // INVALID_INDEX when none runs
     // What the base in use gives the tab; Tab.diff gets it once the document is loaded.
     DiffBaseKind base_kind;
-    ProjectGitProblem problem;       // why base_kind is None although the file is in the project's work tree
+    ProjectGitProblem problem;       // why base_kind is None
     GitResult problem_result;
     // In ProjectGitTables.diff_bases; INVALID_INDEX for none. `diff_base_index` is what the hunks of
     // Tab.diff are against. `next_diff_base_index` was loaded for the base in use and takes its

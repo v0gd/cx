@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "app/project_git_internal.h"
+#include "text/line_hash.h"
 
 static_assert(PROJECT_GIT_DIFF_BASE_LIMIT == 2 * APP_TAB_LIMIT + JOB_LIMIT);
 
@@ -127,12 +128,15 @@ static bool project_git_tab_start_loading(App *app, uint32_t tab_index) {
 static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
     const Tab *tab = &app->tabs[tab_index];
     const ProjectGit *git = &app->projects[tab->project_index].git;
-    const ProjectGitRepository *repository = &app->git_tables.repositories[git->repository_index];
+    // A result of a compute job may be taken after the project let go of its repository.
+    const GitRepository *repository =
+        git->repository_index != INVALID_INDEX
+            ? &app->git_tables.repositories[git->repository_index].values[(uint32_t)ProjectGitCalls::Short]
+            : nullptr;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     string_builder_append(&message, path_file_name(app_document_path(app, tab->document_index)));
     string_builder_append(&message, string_literal(": no diff, "));
-    project_git_append_problem(&message, tab->git.problem, tab->git.problem_result,
-                               &repository->values[(uint32_t)ProjectGitCalls::Short]);
+    project_git_append_problem(&message, tab->git.problem, tab->git.problem_result, repository);
     status_line_end_message(app, &message);
 }
 
@@ -149,9 +153,11 @@ void project_git_handle_tab_base_load(App *app, uint32_t job_index) {
         ProjectGit *git = &app->projects[tab->project_index].git;
         tab_git->load_job_index = INVALID_INDEX;
         git->has_waiting_tabs = true;
-        bool is_wanted = result->result == GitResult::Ok && parameters->base_generation == git->base_generation;
+        bool is_wanted = result->result == GitResult::Ok && parameters->base_generation == git->base_generation &&
+                         parameters->base_generation == tab_git->base_generation;
         if (!is_wanted) {
-            // Looked up again in the update: the base changed meanwhile, or the job was cancelled for it.
+            // Looked up again in the update: the base or the path of the document changed meanwhile,
+            // or the job was cancelled for it.
             tab_git->base_generation = UINT64_MAX;
         } else if (!result->is_blob_known) {
             bool is_problem_new = result->problem != tab_git->problem || result->problem_result != tab_git->problem_result;
@@ -166,7 +172,7 @@ void project_git_handle_tab_base_load(App *app, uint32_t job_index) {
                 tab_git->has_refusal = false;
                 is_diff_base_taken = true;
             }
-            if (tab_git->problem != ProjectGitProblem::None && is_problem_new)
+            if (project_git_problem_is_warning(tab_git->problem) && is_problem_new)
                 project_git_tab_report_problem(app, tab_index);
         }
     }
@@ -274,11 +280,18 @@ bool project_git_tab_update(App *app, uint32_t tab_index) {
     Tab *tab = &app->tabs[tab_index];
     ProjectGitTab *tab_git = &tab->git;
     const ProjectGit *git = &app->projects[tab->project_index].git;
+    const AppDocument *entry = &app->documents[tab->document_index];
+    uint64_t path_hash = line_hash(app_document_path(app, tab->document_index));
+    if (tab_git->path_size != entry->path_size || tab_git->path_hash != path_hash) {
+        tab_git->path_size = entry->path_size;
+        tab_git->path_hash = path_hash;
+        tab_git->base_generation = UINT64_MAX;
+    }
     if (tab_git->base_generation != git->base_generation) {
         if (tab_git->load_job_index != INVALID_INDEX) {
             // One load job per tab: the next starts when this one was taken.
             job_request_cancel(app, tab_git->load_job_index);
-        } else if (git->base_index == INVALID_INDEX) {
+        } else if (git->base_index == INVALID_INDEX || entry->path_size == 0) {
             tab_git->base_generation = git->base_generation;
             tab_git->base_kind = DiffBaseKind::None;
             tab_git->problem = ProjectGitProblem::None;
@@ -288,7 +301,6 @@ bool project_git_tab_update(App *app, uint32_t tab_index) {
         }
     }
 
-    const AppDocument *entry = &app->documents[tab->document_index];
     if (entry->is_loaded && (!tab_git->has_seen_saved_state || tab_git->seen_saved_state_id != entry->saved_state_id)) {
         // Saved, or loaded again: the file on disk is another one, and so may be the changed files.
         if (tab_git->has_seen_saved_state && git->base_index != INVALID_INDEX)

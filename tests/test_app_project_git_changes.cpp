@@ -218,6 +218,8 @@ static void test_linked_work_tree() {
     CHECK(run("key Down\ntext linked \nkey Command+S\nwait") && tab->diff.hunks.count == 1);
     CHECK(tab_hunks_equal_git_diff(tab_index, directory, "HEAD", FILE_NAME));
     commit_all(directory, "on side");
+    // What the watch reports is told here, without the wait for the system.
+    platform_test_add_watch_change(project_git->watch_ids[0], string_literal("refs/heads"), false);
     for (uint32_t round = 0; round < WATCH_WAIT_ROUND_COUNT && tab->diff.hunks.count != 0; round += 1) pump_events(50);
     CHECK(tab->diff.hunks.count == 0 && base_commit_is(project_index, directory, "side"));
 

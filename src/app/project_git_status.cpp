@@ -59,6 +59,8 @@ static String project_git_problem_item(ProjectGitProblem problem) {
     case ProjectGitProblem::TooManyFiles: return string_literal("no diff: too many files at the base");
     case ProjectGitProblem::ObjectMissing: return string_literal("no diff: an object is missing");
     case ProjectGitProblem::Unreadable: return string_literal("no diff: the base is unreadable");
+    case ProjectGitProblem::OutsideWorkTree: return string_literal("no diff: outside the work tree");
+    case ProjectGitProblem::OtherRepository: return string_literal("no diff: in another repository");
     case ProjectGitProblem::SymbolicLink: return string_literal("no diff: symbolic link at the base");
     case ProjectGitProblem::Submodule: return string_literal("no diff: submodule at the base");
     case ProjectGitProblem::StoredInLfs: return string_literal("no diff: stored in Git LFS");
@@ -68,13 +70,34 @@ static String project_git_problem_item(ProjectGitProblem problem) {
     return {};
 }
 
-// 1 when the lines [first_line, first_line + line_count) end with the empty line behind the last
-// line terminator of the document, which is no line as git counts.
-static uint64_t project_git_uncounted_line_count(const Document *document, uint64_t first_line, uint64_t line_count) {
-    uint64_t document_lines = document_line_count(document);
-    if (line_count == 0 || first_line + line_count != document_lines) return 0;
-    LineRange last_line = document_line_range(document, document_lines - 1);
+// 1 when the last line of the document is the empty line behind its last line terminator, which is
+// no line as git counts.
+static uint64_t project_git_uncounted_line_count(const Document *document) {
+    LineRange last_line = document_line_range(document, document_line_count(document) - 1);
     return last_line.start_offset == last_line.end_offset ? 1 : 0;
+}
+
+// The lines of the last hunk as git counts them; `base_document` is null for a file that is not at
+// the base. Only a hunk that reaches the ends of the two documents is counted differently. Where
+// it has lines on one side only, the equal lines in front of it are the last line of one text and
+// a line with a line terminator of the other, which differ for git: they are counted with the hunk.
+static void project_git_count_last_hunk(const DiffHunk *hunk, const Document *document, const Document *base_document,
+                                        uint64_t *base_count, uint64_t *document_count) {
+    *base_count = hunk->base_line_count;
+    *document_count = hunk->document_line_count;
+    if (hunk->document_first_line + hunk->document_line_count != document_line_count(document)) return;
+    if (base_document == nullptr) {
+        *document_count -= project_git_uncounted_line_count(document);
+        return;
+    }
+    if (hunk->base_first_line + hunk->base_line_count != document_line_count(base_document)) return;
+    bool is_one_sided = hunk->base_line_count == 0 || hunk->document_line_count == 0;
+    if (is_one_sided && hunk->base_first_line > 0 && hunk->document_first_line > 0) {
+        *base_count += 1;
+        *document_count += 1;
+    }
+    if (*document_count > 0) *document_count -= project_git_uncounted_line_count(document);
+    if (*base_count > 0) *base_count -= project_git_uncounted_line_count(base_document);
 }
 
 // One step of counting the lines of the hunks as they are now. Returns false while the tab has no
@@ -97,21 +120,17 @@ static bool project_git_tab_count_lines(App *app, uint32_t tab_index) {
     uint64_t end_index = minimum(diff->hunks.count, tab_git->counting_hunk_index + PROJECT_GIT_COUNTED_HUNK_LIMIT);
     for (uint64_t index = tab_git->counting_hunk_index; index < end_index; index += 1) {
         const DiffHunk *hunk = &diff->hunks.items[index];
-        uint64_t base_line_count = hunk->base_line_count;
-        uint64_t document_line_count = hunk->document_line_count;
+        uint64_t base_count = hunk->base_line_count;
+        uint64_t document_count = hunk->document_line_count;
+        // Only the last hunk can reach the ends of the two documents.
         if (index + 1 == diff->hunks.count && diff->followed_change_sequence == document->change_sequence) {
-            // Only the last hunk can reach the ends of the two documents.
-            document_line_count -=
-                project_git_uncounted_line_count(document, hunk->document_first_line, hunk->document_line_count);
-            if (diff_base != nullptr) {
-                base_line_count -=
-                    project_git_uncounted_line_count(&diff_base->document, hunk->base_first_line, hunk->base_line_count);
-            }
+            project_git_count_last_hunk(hunk, document, diff_base != nullptr ? &diff_base->document : nullptr, &base_count,
+                                        &document_count);
         }
-        uint64_t modified_count = minimum(base_line_count, document_line_count);
+        uint64_t modified_count = minimum(base_count, document_count);
         counts->modified_count += modified_count;
-        counts->added_count += document_line_count - modified_count;
-        counts->removed_count += base_line_count - modified_count;
+        counts->added_count += document_count - modified_count;
+        counts->removed_count += base_count - modified_count;
     }
     tab_git->counting_hunk_index = end_index;
     if (end_index < diff->hunks.count) {
@@ -162,6 +181,10 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
             status_line_add_item(app, waiting, ThemeColor::TextDim);
             return;
         }
+        // Why every line counts as added.
+        if (diff->base_kind == DiffBaseKind::Absent) {
+            status_line_add_item(app, string_literal("not at the base"), ThemeColor::TextDim);
+        }
         const ProjectGitLineCounts *counts = &tab_git->line_counts;
         project_git_add_count_part(app, '+', counts->added_count, ThemeColor::DiffAddedMarker, true);
         project_git_add_count_part(app, '~', counts->modified_count, ThemeColor::DiffModifiedMarker, false);
@@ -174,7 +197,8 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
     if (git->base_index == INVALID_INDEX || !is_looked_up) {
         status_line_add_item(app, waiting, ThemeColor::TextDim);
     } else if (tab_git->problem != ProjectGitProblem::None) {
-        status_line_add_item(app, project_git_problem_item(tab_git->problem), ThemeColor::WarningText);
+        ThemeColor color = project_git_problem_is_warning(tab_git->problem) ? ThemeColor::WarningText : ThemeColor::TextDim;
+        status_line_add_item(app, project_git_problem_item(tab_git->problem), color);
     } else if (tab_git->base_kind != DiffBaseKind::None) {
         status_line_add_item(app, waiting, ThemeColor::TextDim);
     }
@@ -188,6 +212,8 @@ void project_git_add_status_items(App *app) {
         if (git->open_problem_size > 0) {
             status_line_add_button_item(app, string_literal("no diff: the repository is unreadable"),
                                         ThemeColor::WarningText, Command::ChooseBase);
+        } else if (git->repository_state == ProjectGitRepositoryState::Absent) {
+            status_line_add_item(app, string_literal("no diff: no repository"), ThemeColor::TextDim);
         }
         return;
     }

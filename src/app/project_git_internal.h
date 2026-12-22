@@ -8,6 +8,10 @@
 // A message that begins with the name of the project: "cx: ".
 StringBuilder project_git_begin_message(App *app, uint32_t project_index, MessageKind kind);
 
+// False for no problem and for a file that belongs to no base of the project, which is nothing to
+// warn about: the item of the status line says it in dim text, and no message does.
+bool project_git_problem_is_warning(ProjectGitProblem problem);
+
 uint32_t project_git_lane(uint32_t repository_index, ProjectGitCalls calls);
 // Count a job that was given the entry, and stop counting it when it is taken; the entry is closed
 // with the last job of a project that has let go of it.

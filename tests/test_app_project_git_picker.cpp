@@ -263,6 +263,62 @@ static void test_without_repository() {
     CHECK(used_repository_count() == 0 && picker()->arena.memory == nullptr);
 }
 
+// A ref that is removed while the popup lists it can still be chosen: the project then has no
+// base, says why, and never keeps the base it had. When the ref is back, so is the base.
+static void test_ref_gone_while_open() {
+    String directory = repository_with_refs("gone");
+    app_begin(1400, 900, 2.0f, &directory, 1);
+    uint32_t project_index = project_of(directory);
+    uint32_t tab_index = open_file(directory, "notes.txt");
+    const ProjectGit *project_git = &app.projects[project_index].git;
+    const Tab *tab = &app.tabs[tab_index];
+    CHECK(tab->diff.base_kind == DiffBaseKind::Present && base_commit_is(project_index, directory, "HEAD"));
+    String topic_commit = git(directory, "git rev-parse topic");
+    char topic_revision[128];
+    snprintf(topic_revision, sizeof(topic_revision), "%.*s", (int)topic_commit.size, (const char *)topic_commit.data);
+
+    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") != 0);
+    git(directory, "git branch -q -D topic");
+    type_text("topic");
+    CHECK(selected_row() == row_of(GitRefKind::LocalBranch, "topic"));
+    CHECK(run("key Tab\nkey Return\nwait") && !picker()->is_open);
+    CHECK(project_git->base_choice.kind == ProjectGitBaseKind::RefTip &&
+          project_git->base_state == ProjectGitBaseState::Failed);
+    CHECK(project_git->problem == ProjectGitProblem::RefGone && used_base_count() == 0 && used_diff_base_count() == 0);
+    CHECK(tab->diff.base_kind == DiffBaseKind::None && !tab->diff.has_hunks);
+    app.is_draw_needed = true;
+    app_run_frame(&app, nullptr, 0);
+    CHECK(status_has_item("no diff: the base ref is gone") && status_item_starting_with("+") == nullptr);
+
+    // The popup opened again does not list it; made again, the ref is the base.
+    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") == 0 && picker()->ref_count == EXPECTED_REF_COUNT - 1);
+    CHECK(run("key Escape\nwait") && !picker()->is_open);
+    git(directory, "git branch -q topic '%s'", topic_revision);
+    notice();
+    CHECK(base_commit_is(project_index, directory, topic_revision) &&
+          base_files_are(project_index, directory, topic_revision));
+    CHECK(tab_matches_base(tab_index, directory, topic_revision, "notes.txt"));
+    app_end();
+}
+
+// A popup that is closed while its refs are listed keeps none of them.
+static void test_closed_while_listing() {
+    String directory = repository_with_refs("listing");
+    app_begin(1400, 900, 2.0f, &directory, 1);
+    CHECK(run("key Shift+Command+B") && picker()->is_open);
+    for (uint32_t frame = 0; frame < 1000 && !picker()->is_listing; frame += 1) app_run_frame(&app, nullptr, 0);
+    CHECK(picker()->is_listing);
+    // The job has made its list, which is not taken yet.
+    while (job_queue_unfinished_count(&app.jobs.queue) > 0) usleep(500);
+    CHECK(picker()->arena.used_size > 0);
+    // The frame that closes the popup takes the job after the key.
+    CHECK(run("key Escape\nwait") && !picker()->is_open && !picker()->is_listing);
+    CHECK(picker()->refs == nullptr && picker()->arena.used_size == 0);
+    // And lists them again when it is opened.
+    CHECK(open_picker() && picker()->ref_count == EXPECTED_REF_COUNT);
+    app_end();
+}
+
 int main() {
     project_git_tests_begin();
 
@@ -272,6 +328,10 @@ int main() {
     end_test("filter_and_keys");
     test_without_repository();
     end_test("without_repository");
+    test_ref_gone_while_open();
+    end_test("ref_gone_while_open");
+    test_closed_while_listing();
+    end_test("closed_while_listing");
 
     project_git_tests_end();
     return test_finish("app_project_git_picker");

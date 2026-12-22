@@ -156,9 +156,10 @@ static void test_tab_base_kinds() {
     tab_index = open_file(kinds, "nested/inner.txt");
     CHECK(app.tabs[tab_index].git.base_kind == DiffBaseKind::None &&
           app.tabs[tab_index].diff.base_kind == DiffBaseKind::None);
-    CHECK(app.tabs[tab_index].git.problem == ProjectGitProblem::None && message_is(""));
+    CHECK(app.tabs[tab_index].git.problem == ProjectGitProblem::OtherRepository && message_is(""));
     tab_index = open_file(kinds, ".git/HEAD");
     CHECK(app.tabs[tab_index].diff.base_kind == DiffBaseKind::None && message_is(""));
+    CHECK(app.tabs[tab_index].git.problem == ProjectGitProblem::OutsideWorkTree);
 
     tab_index = open_file(kinds, "link.txt");
     CHECK(app.tabs[tab_index].diff.base_kind == DiffBaseKind::None);
@@ -253,7 +254,7 @@ static void test_submodule() {
     uint32_t outer_tab_index = open_file(super, "sub/top.txt");
     CHECK(app.tabs[outer_tab_index].project_index == super_index);
     CHECK(app.tabs[outer_tab_index].diff.base_kind == DiffBaseKind::None && message_is(""));
-    CHECK(app.tabs[outer_tab_index].git.problem == ProjectGitProblem::None);
+    CHECK(app.tabs[outer_tab_index].git.problem == ProjectGitProblem::OtherRepository);
     uint32_t own_tab_index = open_file(super, "own.txt");
     CHECK(app.tabs[own_tab_index].diff.base_kind == DiffBaseKind::Present);
 

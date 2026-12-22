@@ -24,6 +24,11 @@ void git_result_append_message(StringBuilder *message, GitResult result) {
     string_builder_append(message, text);
 }
 
+bool project_git_problem_is_warning(ProjectGitProblem problem) {
+    return problem != ProjectGitProblem::None && problem != ProjectGitProblem::OutsideWorkTree &&
+           problem != ProjectGitProblem::OtherRepository;
+}
+
 void project_git_append_problem(StringBuilder *message, ProjectGitProblem problem, GitResult result,
                                 const GitRepository *repository) {
     switch (problem) {
@@ -53,6 +58,12 @@ void project_git_append_problem(StringBuilder *message, ProjectGitProblem proble
     case ProjectGitProblem::Unreadable:
         string_builder_append(message, string_literal("the base could not be read: "));
         git_result_append_message(message, result);
+        break;
+    case ProjectGitProblem::OutsideWorkTree:
+        string_builder_append(message, string_literal("it is outside the work tree"));
+        break;
+    case ProjectGitProblem::OtherRepository:
+        string_builder_append(message, string_literal("it belongs to another repository"));
         break;
     case ProjectGitProblem::SymbolicLink:
         string_builder_append(message, string_literal("it is a symbolic link at the base"));

@@ -1,3 +1,4 @@
+#include "app/project_git_internal.h"
 #include "test_app_project_git_fixture.h"
 
 // Failures, limits and pathological input, each with its timing; and the measurements, which are
@@ -76,6 +77,19 @@ static void test_base_limits() {
     CHECK(tab_matches_base(tab_index, directory, "HEAD", "short.txt") && message_is(""));
     CHECK(run("key Return\nwait") && !tab->diff.has_hunks && tab->git.problem == ProjectGitProblem::TooManyLines);
     CHECK(message_is("short.txt: no diff, too many lines to compare, more than 16777216") && app.jobs.started_count == 0);
+
+    // The project lets go of its repository in the frame that takes the next refusal, as it does
+    // when a look at HEAD fails: the words for the refusal need no repository.
+    CHECK(run("key Delete\nwait") && tab->git.problem == ProjectGitProblem::None);
+    CHECK(run("key Return"));
+    for (uint32_t frame = 0; frame < 20000 && tab->git.compute_job_index == INVALID_INDEX; frame += 1) {
+        app_run_frame(&app, nullptr, 0);
+    }
+    CHECK(tab->git.compute_job_index != INVALID_INDEX);
+    while (job_queue_unfinished_count(&app.jobs.queue) > 0) usleep(500);
+    project_git_reopen(&app, project_of(directory));
+    CHECK(run("wait") && tab->git.problem == ProjectGitProblem::TooManyLines);
+    CHECK(message_is("short.txt: no diff, too many lines to compare, more than 16777216"));
     app_end();
 }
 

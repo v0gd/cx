@@ -86,12 +86,17 @@ static bool app_document_can_begin_save(App *app, uint32_t document_index) {
     return true;
 }
 
+// True, with a message, for the document of a removed file: it has nothing to save, at its path
+// or at another one.
+static bool app_document_is_refused_as_removed(App *app, uint32_t document_index) {
+    if (!app->documents[document_index].is_removed_file) return false;
+    app_document_report(app, MessageKind::Warning, {}, document_index,
+                        string_literal(" is removed from disk: there is nothing to save"));
+    return true;
+}
+
 bool app_document_save(App *app, uint32_t document_index) {
-    if (app->documents[document_index].is_removed_file) {
-        app_document_report(app, MessageKind::Warning, {}, document_index,
-                            string_literal(" is removed from disk: there is nothing to save"));
-        return false;
-    }
+    if (app_document_is_refused_as_removed(app, document_index)) return false;
     if (app->documents[document_index].path_size == 0) return app_document_save_as(app, document_index);
     return app_document_can_begin_save(app, document_index) && app_document_start_save(app, document_index);
 }
@@ -155,6 +160,7 @@ static bool app_document_save_to(App *app, uint32_t document_index, String chose
 }
 
 bool app_document_save_as(App *app, uint32_t document_index) {
+    if (app_document_is_refused_as_removed(app, document_index)) return false;
     if (!app_document_can_begin_save(app, document_index)) return false;
     Arena *arena = &app->frame_arena;
     uint64_t used_size = arena->used_size;

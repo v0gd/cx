@@ -106,7 +106,11 @@ static void project_git_execute_tab_base_load(Job *job) {
 
     String work_tree_path = {};
     GitResult git_result = git_work_tree_find(parameters->path, &job->arena, &work_tree_path);
-    if (git_result != GitResult::Ok || !string_equals(work_tree_path, repository->work_tree_path)) return;
+    if (git_result == GitResult::NotARepository)
+        return project_git_refuse(result, ProjectGitProblem::OutsideWorkTree, GitResult::Ok);
+    if (git_result != GitResult::Ok) return project_git_refuse(result, ProjectGitProblem::Unreadable, git_result);
+    if (!string_equals(work_tree_path, repository->work_tree_path))
+        return project_git_refuse(result, ProjectGitProblem::OtherRepository, GitResult::Ok);
     String path = {};
     if (!git_path_precompose(repository, path_relative_to(work_tree_path, parameters->path), &job->arena, &path)) {
         return project_git_refuse(result, ProjectGitProblem::Unreadable, GitResult::ArenaFull);

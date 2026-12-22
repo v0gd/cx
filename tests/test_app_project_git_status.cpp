@@ -139,7 +139,7 @@ static void test_items() {
     CHECK(status_has_item("no diff: the base ref is gone"));
     app_end();
 
-    // No repository: nothing.
+    // No repository: that is said, and nothing else.
     String plain = test_path(&files, "plain");
     CHECK(mkdir(test_c_string(plain), 0755) == 0);
     write_file(plain, "notes.txt", "notes\n");
@@ -148,6 +148,7 @@ static void test_items() {
     draw();
     CHECK(status_item_starting_with("base") == nullptr && status_item_starting_with("comparing") == nullptr &&
           status_item_starting_with("+") == nullptr && status_has_item("Plain Text"));
+    CHECK(status_has_item("no diff: no repository"));
     app_end();
 }
 
