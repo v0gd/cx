@@ -106,15 +106,16 @@ endif()
 
 # The tests that ask the system for watches. Every other test has silent watches
 # (platform_test_silence_watches) and reports changes itself. The system's file event daemon serves
-# all processes of the machine one after the other, and tests that wait for its reports side by
-# side make each other wait: ctest runs one of these at a time.
+# all processes of the machine one after the other: beside tests that make and remove files it
+# answers late, reports late and out of order, and tells a watch to list everything again. So ctest
+# runs each of these while no other test runs.
 set(SYSTEM_WATCH_TESTS
     platform_events platform_lifecycle platform_watch_start platform_watch_start_model
     app_watch_start app_watch_start_moments app_project_files_watch app_system_watches)
 foreach(test_name ${SYSTEM_WATCH_TESTS})
     foreach(test_variant ${test_name} ${test_name}_guarded)
         if(TEST ${test_variant})
-            set_tests_properties(${test_variant} PROPERTIES RESOURCE_LOCK system_watches)
+            set_tests_properties(${test_variant} PROPERTIES RUN_SERIAL TRUE)
         endif()
     endforeach()
 endforeach()
