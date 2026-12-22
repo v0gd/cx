@@ -25,8 +25,10 @@
 //
 // Where git itself departs from gitignore(5), git is followed, because the list of untracked files
 // must be the one `git status` shows: with `is_case_insensitive` an uppercase letter that is escaped
-// with "\" or stands alone in a bracket expression matches nothing, and "**" directly behind the
-// leading literal part of a pattern spans directories ("ab**/c" matches "abc" and "abx/y/c").
+// with "\" or stands alone in a bracket expression matches nothing. The git that is followed is
+// 2.54: "**" that does not stand alone between separators is a "*" ("ab**/c" matches "abx/c" and
+// neither "abc" nor "abx/y/c"), which older versions read otherwise behind the literal start of a
+// pattern.
 
 constexpr uint32_t GIT_IGNORE_DEPTH_LIMIT = 256;
 constexpr uint32_t GIT_IGNORE_PATH_SIZE_LIMIT = 1u << 16;

@@ -205,9 +205,10 @@ struct GitIgnoreMatch {
 
 // Whether the pattern from `pattern_start_offset` on matches the text from `text_start_offset` on,
 // by the rules of git's wildmatch for path names: "?", a bracket expression and a run of stars match
-// no '/'; a run of two or more stars that stands between separators, or between a separator and the
-// end, spans directories, and "**/" also matches nothing at all. A run at `pattern_start_offset`
-// counts as standing behind a separator, which is how git treats the first wildcard of a pattern.
+// no '/'; a run of two or more stars that has the start of the pattern or a separator in front of it
+// and a separator or the end of the pattern behind it spans directories, and "**/" also matches
+// nothing at all. The bytes in front of `pattern_start_offset` count as the pattern's: the caller
+// has compared them.
 //
 // Only two places are ever returned to: the last run of stars in the current path component, and
 // the last run that spans directories. A component of the text matches a component of the pattern
@@ -239,7 +240,7 @@ static GitIgnoreMatch wildcard_pattern_matches(String pattern, uint64_t pattern_
             uint64_t run_end_offset = pattern_offset + 1;
             while (run_end_offset < pattern.size && pattern.data[run_end_offset] == '*') run_end_offset += 1;
             spent += run_end_offset - pattern_offset;
-            bool is_behind_separator = pattern_offset == pattern_start_offset || pattern.data[pattern_offset - 1] == '/';
+            bool is_behind_separator = pattern_offset == 0 || pattern.data[pattern_offset - 1] == '/';
             bool is_at_end = run_end_offset == pattern.size;
             bool is_before_separator = !is_at_end && pattern.data[run_end_offset] == '/';
             bool is_before_escaped_separator = run_end_offset + 1 < pattern.size && pattern.data[run_end_offset] == '\\' &&
@@ -313,7 +314,7 @@ static GitIgnoreMatch wildcard_pattern_matches(String pattern, uint64_t pattern_
 // Whether the last bytes alone show that a pattern with wildcards cannot match a name, which settles
 // most pairs without the matcher: a pattern that ends with an ordinary byte, escaped or not, matches
 // only what ends with that byte. A byte that may be a wildcard or close a bracket expression says
-// nothing, and neither does '/', because a "**/" at the end may match nothing ("ab**//" matches "ab").
+// nothing, and a '/' is left to the matcher.
 static bool last_bytes_exclude_match(String pattern_text, String name, bool is_case_insensitive) {
     uint8_t pattern_last = pattern_text.data[pattern_text.size - 1];
     uint8_t name_last = name.data[name.size - 1];

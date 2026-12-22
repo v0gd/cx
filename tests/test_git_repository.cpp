@@ -371,7 +371,10 @@ static void test_configuration() {
         "\x0c"
         "0",
         "1\x0b", "tr\x0bue", "0x7fffffff", "0x80000000", "-0x7FFFFFFF", "017777777777", "020000000000", "0x1k", "0xk",
-        "1 ; comment", "\"1\"k"};
+        "1 ; comment", "\"1\"k",
+        // The smallest number an int32_t holds is one, with and without a unit; the one below it is none.
+        "-2147483649", "-0x80000000", "-0x80000001", "-020000000000", "-020000000001", "-2097152k", "-2097153k", "-2048m",
+        "-2049m", "-2g", "-3g", "-0", "-0k"};
     uint64_t failure_count_before = test_failure_count;
     for (uint32_t index = 0; index < sizeof(truth_values) / sizeof(truth_values[0]); index += 1) {
         char text[128];

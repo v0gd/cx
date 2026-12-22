@@ -58,10 +58,6 @@ static void model_reset(Model *model, bool is_case_insensitive) {
     model->has_given_up = false;
 }
 
-static bool model_is_special(uint8_t byte) {
-    return byte == '*' || byte == '?' || byte == '[' || byte == '\\';
-}
-
 static void model_add_file(Model *model, ModelFileKind kind, String directory_path, String content) {
     ASSERT(model->file_count < MODEL_FILE_LIMIT);
     ModelFile *file = &model->files[model->file_count];
@@ -299,14 +295,7 @@ static bool model_pattern_matches(Model *model, const ModelPattern *pattern, Str
     }
     String text = pattern->text;
     if (text.size > 0 && text.data[0] == '/') text = string_slice(text, 1, text.size);
-    // git compares the part in front of the first wildcard directly and hands only the rest to its
-    // matcher, for which that rest is a whole pattern.
-    uint64_t literal_size = 0;
-    while (literal_size < text.size && !model_is_special(text.data[literal_size])) literal_size += 1;
-    if (path.size < literal_size || !model_bytes_equal(model->is_case_insensitive, text.data, path.data, literal_size))
-        return false;
-    return model_match(model, string_slice(text, literal_size, text.size), 0, string_slice(path, literal_size, path.size), 0,
-                       true);
+    return model_match(model, text, 0, path, 0, true);
 }
 
 enum struct ModelDecision : uint8_t {
@@ -574,7 +563,14 @@ static const RuleSet RULE_SETS[] = {
     // Patterns that match nothing.
     {"/\n!\n//\n!/\n \n", "-a|-d/|- ", false},
     // Where git departs from its documentation.
-    {"ab**/c\n", "+abc|+abx/c|+ab/c|+abx/y/c|-xabc|-ab", false},
+    // "**" that does not stand alone between separators is a "*", also behind the literal start of a pattern.
+    {"ab**/c\n", "-abc|+abx/c|+ab/c|-abx/y/c|-xabc|-ab", false},
+    {"a/b**/c\n", "-a/bc|+a/b/c|+a/bx/c|-a/bx/y/c|-a/b", false},
+    {"a/**b/c\n", "+a/b/c|+a/xb/c|-a/x/b/c|-a/c", false},
+    {"ab**\\/c\n", "-abc|+abx/c|+ab/c|-abx/y/c", false},
+    {"d/ab**c\n", "+d/abc|+d/abxc|-d/ab/c|-d/abx/yc", false},
+    {"a?**/c\n", "+ax/c|+axy/c|-ax/y/c|-a/c", false},
+    {"ab/**/c\nxy/**\n", "+ab/c|+ab/x/c|+ab/x/y/c|-abc|+xy/z|+xy/z/w|-xy", false},
     {"/z**\n", "+z|+zz|+zz/k|-a/z", false},
     // Comparison ignoring case.
     {"Foo\n*.TXT\nd/Bar\n[a-c]x\n", "+foo|+FOO|+a.txt|+A.Txt|+d/bar|+D/BAR|+Ax|+cX|-dx", true},

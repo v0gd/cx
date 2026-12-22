@@ -209,6 +209,7 @@ bool git_config_parse_integer(String text, int32_t *value) {
             offset += 2;
         }
     }
+    uint64_t magnitude_limit = is_negative ? (uint64_t)INT32_MAX + 1 : (uint64_t)INT32_MAX;
     uint64_t number = 0;
     uint64_t digit_count = 0;
     while (offset < text.size) {
@@ -216,7 +217,7 @@ bool git_config_parse_integer(String text, int32_t *value) {
         uint64_t digit = byte >= '0' && byte <= '9' ? byte - '0' : byte >= 'a' && byte <= 'f' ? byte - 'a' + 10 : base;
         if (digit >= base) break;
         number = number * base + digit;
-        if (number > INT32_MAX) return false;
+        if (number > magnitude_limit) return false;
         digit_count += 1;
         offset += 1;
     }
@@ -225,9 +226,9 @@ bool git_config_parse_integer(String text, int32_t *value) {
         uint8_t unit = ascii_to_lower(text.data[offset]);
         if (unit != 'k' && unit != 'm' && unit != 'g') return false;
         number <<= unit == 'k' ? 10 : unit == 'm' ? 20 : 30;
-        if (number > INT32_MAX) return false;
+        if (number > magnitude_limit) return false;
     }
-    *value = is_negative ? -(int32_t)number : (int32_t)number;
+    *value = (int32_t)(is_negative ? -(int64_t)number : (int64_t)number);
     return true;
 }
 

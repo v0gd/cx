@@ -41,7 +41,7 @@ bool git_config_entry_is(const GitConfigEntry *entry, String section, String key
 // An integer as git reads one: white space, which only a quoted value starts with, an optional
 // sign, digits that are decimal, octal after "0" or hexadecimal after "0x", and an optional unit k,
 // m or g, which multiplies by 1024, its square or its cube. False for anything else and for a
-// magnitude of 2^31 or more.
+// number that an int32_t does not hold.
 bool git_config_parse_integer(String text, int32_t *value);
 // A key without a value, "true", "yes", "on" and every integer but zero are true; "false", "no",
 // "off", zero and the empty value are false. False is returned for anything else.

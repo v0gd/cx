@@ -99,7 +99,8 @@ static void test_refs() {
     app_begin(1400, 900, 2.0f, &directory, 1);
     uint32_t project_index = project_of(directory);
     uint32_t tab_index = open_file(directory, "notes.txt");
-    String listed = git(directory, "git for-each-ref --format='%%(refname)' | wc -l");
+    // The fetch of git 2.54 also makes the remote's HEAD, which that of git 2.39 did not: a symbolic ref, and no row.
+    String listed = git(directory, "git for-each-ref --format='%%(refname)' | grep -cv '^refs/remotes/[^/]*/HEAD$'");
     uint64_t listed_count = 0;
     CHECK(string_parse_uint64(string_trim(listed), &listed_count) && listed_count == EXPECTED_REF_COUNT);
 
