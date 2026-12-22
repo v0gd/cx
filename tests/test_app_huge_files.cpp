@@ -1491,6 +1491,9 @@ static void run_cases(const char *cases) {
 }
 
 int main(int argument_count, char **arguments) {
+    // On request the test directory is made in the directory that was named: the helpers that
+    // make the repository of a case and remove its files work inside a test directory only.
+    if (argument_count > 2) setenv("TMPDIR", arguments[1], 1);
     app_tests_begin();
     directory = files.directory;
     String home = test_path(&files, "home");
@@ -1499,13 +1502,16 @@ int main(int argument_count, char **arguments) {
     if (argument_count > 2) {
         is_on_request = true;
         should_print_slow_frames = getenv("CX_HUGE_FILES_SLOW_FRAMES") != nullptr;
-        directory = string_from_c_string(arguments[1]);
         if (argument_count > 3) megabytes_argument = strtoull(arguments[3], nullptr, 10);
         printf(
             "| file | operation | time | frames | above 2 ms | worst frame (events update draw render) | footprint | what "
             "happened |\n|---|---|---|---|---|---|---|---|\n");
     }
     run_cases(argument_count > 2 ? arguments[2] : "cheap");
+    if (getenv("CX_HUGE_FILES_KEEP") != nullptr) {
+        printf("the files are kept in %s\n", test_c_string(files.directory));
+        return test_finish("app_huge_files");
+    }
     test_files_end(&files);
     return test_finish("app_huge_files");
 }

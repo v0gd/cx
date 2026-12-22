@@ -25,13 +25,14 @@
 //
 // Without arguments the files are a few megabytes, so that the run stays cheap, and only what
 // holds in every build is checked. On request:
-//     CX_USER_DIRECTORY is set by the test itself; the files go to <directory>, which needs up to
-//     three times the size of the largest file.
 //     test_app_huge_files <directory> <case>[,<case>...] [<megabytes>]
-// prints one table row per file and operation: the time by the clock, the frames, the frames above
+// makes its test directory, with the files of the cases and the directories of the user, in
+// <directory>, which needs up to three times the size of the largest file, and prints one table
+// row per file and operation: the time by the clock, the frames, the frames above
 // FRAME_BAR_NANOSECONDS, the worst frame by phase (events, update, draw, render) and the footprint.
 // The cases are listed by `test_app_huge_files <directory> list`. The numbers are meant for the
-// optimized build.
+// optimized build. With CX_HUGE_FILES_KEEP set the files stay when the run has ended, and the run
+// says where.
 
 constexpr uint64_t FRAME_BAR_NANOSECONDS = 2000000;
 
@@ -272,7 +273,7 @@ static String case_file(String case_path, const char *file_name, HugeFileKind ki
     return path;
 }
 
-// The files of a case are removed when it is done, unless CX_HUGE_FILES_KEEP is set.
+// The files of a case are removed when it is done, unless they are kept.
 static void remove_case(String case_path) {
     if (getenv("CX_HUGE_FILES_KEEP") == nullptr) test_directory_remove(case_path);
 }
