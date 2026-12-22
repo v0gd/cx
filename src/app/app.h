@@ -107,6 +107,10 @@ struct App {
     // The font size the font size commands chose, which stands in for the size of the settings and
     // the theme until it is reset; 0 when they chose none. The session keeps it (app/session.h).
     float chosen_font_size;
+    // What the settings file said about soft wrap when it was read last, as opposed to what the
+    // user toggled since, and the hash of the bytes it had then.
+    bool should_wrap_lines_by_settings;
+    uint64_t settings_text_hash;
     uint32_t settings_watch_id;       // the watch on the user's settings directory; INVALID_INDEX without one
     bool should_read_settings;        // the watch reported a change: the next update reads the settings again
     // StatusLine.message_sequence of the message in which app_read_settings last reported problems;
@@ -303,8 +307,10 @@ void app_destroy(App *app);
 // and the built-in dark theme are used. The glyph atlas is created anew only when the font family,
 // the font size or the row height changed, and a read without problems removes the report of an
 // earlier read while it is still shown. Called at start and whenever the watch on the settings
-// directory reports a change; a part may call it too. On the main loop thread it reads two files
-// of at most SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
+// directory reports a change, which it also does when nothing changed (platform_watch_directory):
+// a read that finds the settings file with the bytes it had before leaves the soft wrap as the
+// user toggled it. A part may call it too. On the main loop thread it reads two files of at most
+// SETTINGS_FILE_SIZE_LIMIT and THEME_FILE_SIZE_LIMIT bytes and loads the font.
 void app_read_settings(App *app);
 void app_handle_settings_directory_change(App *app, const PlatformEvent *event);
 // Opens the settings file in a tab; a missing one is created from settings_default_text first
@@ -320,7 +326,7 @@ void app_change_font_size(App *app, int32_t step);
 // Creates the glyph atlas anew for the font of the settings, app_font_size and the scale factor
 // of the window.
 void app_create_glyph_atlas(App *app);
-// Turns Settings.should_wrap_lines around until the settings are read again.
+// Turns Settings.should_wrap_lines around until the settings file is read with other bytes.
 void app_toggle_soft_wrap(App *app);
 
 // The system panels, behind one function each so that a script can answer them: what `choose` left

@@ -92,6 +92,14 @@ static bool starts_wait() {
     return platform_test_unfinished_watch_start_count() == 0;
 }
 
+// Waits until the start queue has begun the start at its head: a watch that is removed before
+// that is never asked for, one that is removed afterwards is.
+static bool start_in_progress_wait() {
+    uint64_t start = time_now_nanoseconds();
+    while (!platform_test_is_watch_start_in_progress() && deadline_is_ahead(start)) sleep_nanoseconds(MILLISECOND / 20);
+    return platform_test_is_watch_start_in_progress();
+}
+
 // Waits until the descriptors of ended streams are given back, which the system does on a thread
 // of its own: milliseconds after a stream has ended, and seconds after while it is busy.
 static bool descriptors_wait(uint32_t expected_count) {
@@ -214,7 +222,7 @@ static void test_start_awaited() {
     // Behind a start that is in progress for a watch that is gone.
     platform_test_set_watch_start_wait(PLATFORM_WATCH_START_WAIT_NANOSECONDS);
     CHECK(platform_watch_directory(root) == 1);
-    CHECK(platform_test_is_watch_late(1));
+    CHECK(platform_test_is_watch_late(1) && start_in_progress_wait());
     platform_unwatch_directory(1);
     platform_test_set_watch_start_wait(UINT64_MAX);
     CHECK(platform_watch_directory(root) == 1);
@@ -350,7 +358,7 @@ static void test_removal_before_and_during_start() {
     platform_begin();
     uint32_t descriptors_before = descriptor_count();
     platform_test_set_watch_start_delay(DELAY_HELD);
-    CHECK(platform_watch_directory(first_root) == 0);
+    CHECK(platform_watch_directory(first_root) == 0 && start_in_progress_wait());
     CHECK(platform_watch_directory(second_root) == 1);
     CHECK(platform_test_unfinished_watch_start_count() == 2);
     platform_unwatch_directory(1);
@@ -464,7 +472,7 @@ static void test_limit_during_starts() {
     bool are_ids_in_order = true;
     for (uint32_t index = 0; index < PLATFORM_WATCH_LIMIT; index += 1)
         are_ids_in_order = are_ids_in_order && platform_watch_directory(root) == index;
-    CHECK(are_ids_in_order);
+    CHECK(are_ids_in_order && start_in_progress_wait());
     CHECK(platform_watch_directory(root) == INVALID_INDEX);
     // The one in progress and one that has not begun make room at once.
     platform_unwatch_directory(0);
@@ -728,6 +736,7 @@ static void test_descriptors() {
                 sleep_nanoseconds(MILLISECOND / 4);
             }
             if (path == WatchPath::StartedThenRemoved || path == WatchPath::StartedThenDestroyed) CHECK(starts_wait());
+            if (path == WatchPath::RemovedDuringStart) CHECK(start_in_progress_wait());
             highest_descriptor_count = maximum(highest_descriptor_count, descriptor_count());
             if (path == WatchPath::StartedThenDestroyed) {
                 platform_destroy();

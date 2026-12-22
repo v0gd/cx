@@ -293,8 +293,6 @@ struct Session {
     // last session_request_write; INVALID_INDEX when there was none.
     uint32_t followed_tab_index;
     uint64_t use_sequence;
-    // What the settings say about soft wrap, as opposed to what the user toggled.
-    bool should_wrap_lines_by_settings;
     bool should_read_wrap_setting;       // the settings are read again in this frame
 
     // The session that is being restored, while tabs of it are not opened yet.

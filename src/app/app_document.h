@@ -255,7 +255,7 @@ bool app_documents_update_syntax(App *app, uint64_t budget_nanoseconds);
 // when the window gets the focus and by its saves only.
 constexpr uint32_t APP_RELOAD_SELECTION_LIMIT = 64;
 
-// Every loaded document is due for a check.
+// Every document is due for a check.
 void app_documents_check_files(App *app);
 // A DirectoryChange event: the documents of that directory are due for a check. O(APP_DOCUMENT_LIMIT).
 void app_documents_handle_directory_change(App *app, const PlatformEvent *event);

@@ -45,6 +45,11 @@ void platform_test_silence_watches(bool should_silence);
 // so that the watch reports the change of its whole directory when it has.
 bool platform_test_is_watch_late(uint32_t watch_id);
 
+// Whether a start has begun and is not finished: it waits for the delay of the tests or for the
+// system's answer, for whatever watch and platform of the process. A watch that is removed from
+// then on is still asked for; one whose start has not begun never is.
+bool platform_test_is_watch_start_in_progress();
+
 // The number of starts of watches that asked the system since the platform was created.
 uint64_t platform_test_asked_watch_start_count();
 

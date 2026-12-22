@@ -37,6 +37,15 @@ static void run_until_built(uint32_t project_index, uint64_t build_count) {
     run_for(600000000);
 }
 
+// Runs until the index equals the tree. A build that was running when the tree was changed has
+// listed it as it was before; the build that the report of the change starts follows it, and the
+// system takes up to two minutes for that report while it is busy.
+static bool run_until_equal(uint32_t project_index, String root) {
+    uint64_t start = time_now_nanoseconds();
+    while (!project_equals_tree(project_index, root) && time_now_nanoseconds() - start < 120000000000ull) run_for(50000000);
+    return project_equals_tree(project_index, root);
+}
+
 static void test_changes_reported_by_the_system() {
     Arena *arena = &tree_arena;
     String root = path_join(files.directory, string_literal("watched"), arena);
@@ -72,7 +81,7 @@ static void test_changes_reported_by_the_system() {
         uint64_t build_count = project_files->build_count;
         test_git_run(arena, root, "%s", steps[step]);
         run_until_built(project_index, build_count);
-        bool is_equal = project_equals_tree(project_index, root);
+        bool is_equal = run_until_equal(project_index, root);
         CHECK(project_files->build_count > build_count);
         CHECK(is_equal);
         if (!is_equal) fprintf(stderr, "after: %s\n", steps[step]);
@@ -96,14 +105,14 @@ static void test_changes_reported_by_the_system() {
     build_count = project_files->build_count;
     test_git_run(arena, files.directory, "mkdir -p watched/again && touch watched/again/file");
     run_until_built(project_index, build_count);
+    CHECK(run_until_equal(project_index, root));
     index = project_files_index(&app, project_index);
     CHECK(project_file_index_find(index, string_literal("again/file")) != INVALID_INDEX);
-    CHECK(project_equals_tree(project_index, root));
     // And it is still followed.
     build_count = project_files->build_count;
     test_git_run(arena, root, "touch again/more");
     run_until_built(project_index, build_count);
-    CHECK(project_equals_tree(project_index, root));
+    CHECK(run_until_equal(project_index, root));
     app_end();
     arena_rewind(arena, 0);
 }

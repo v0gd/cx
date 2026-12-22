@@ -103,6 +103,7 @@ void app_read_settings(App *app) {
     float atlas_row_height_factor = app->settings.row_height_factor;
     String atlas_font_family = string_copy(app->settings.font_family, scratch);
     if (app->settings.font_family.size > 0 && atlas_font_family.data == nullptr) has_atlas = false;
+    bool is_soft_wrap_toggled = app->settings.should_wrap_lines != app->should_wrap_lines_by_settings;
     arena_rewind(&app->settings_arena, 0);
     settings_set_defaults(&app->settings);
     String directory = {};
@@ -126,6 +127,12 @@ void app_read_settings(App *app) {
         settings_report_add_failure(&report, string_literal("the default settings are used, cannot read "),
                                     string_literal("settings"), result);
     }
+    uint64_t text_hash = hash_bytes(text.data, text.size) + (uint64_t)result;
+    app->should_wrap_lines_by_settings = app->settings.should_wrap_lines;
+    if (is_soft_wrap_toggled && text_hash == app->settings_text_hash) {
+        app->settings.should_wrap_lines = !app->settings.should_wrap_lines;
+    }
+    app->settings_text_hash = text_hash;
     app_read_theme(app, directory, &report);
     bool is_atlas_kept = has_atlas && atlas_font_size == app_font_size(app) &&
                          atlas_row_height_factor == app->settings.row_height_factor &&

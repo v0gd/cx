@@ -77,6 +77,8 @@ static uint64_t watch_destroyed_key_count;
 static uint32_t watch_queued_start_count;
 // Those, and the repeated starts that wait for their time.
 static uint32_t watch_unfinished_start_count;
+// The start queue waits for the delay of the tests or for the system's answer.
+static bool is_watch_start_in_progress;
 static uint64_t watch_asked_start_count;
 static uint64_t watch_start_wait_nanoseconds = PLATFORM_WATCH_START_WAIT_NANOSECONDS;
 static uint64_t watch_start_delay_nanoseconds;
@@ -187,6 +189,7 @@ static void watch_start_run(void *context) {
     bool is_wanted = watch_stream->key == key && (watch_stream->state == WatchState::Queued || watch_stream->state == WatchState::Refused);
     if (is_wanted) {
         watch_stream->state = WatchState::Starting;
+        is_watch_start_in_progress = true;
         root.size = watch_stream->root_size;
         memcpy(root_bytes, watch_stream->root, root.size);
         uint64_t start_nanoseconds = time_now_nanoseconds();
@@ -219,6 +222,7 @@ static void watch_start_run(void *context) {
         watch_stream->state = WatchState::Refused;
         should_repeat = watch_stream->is_late;
     }
+    is_watch_start_in_progress = false;
     watch_queued_start_count -= 1;
     if (!should_repeat) watch_unfinished_start_count -= 1;
     uint64_t retry_nanoseconds = watch_retry_nanoseconds;
@@ -270,6 +274,10 @@ uint32_t platform_watch_directory(String path) {
     root[path.size] = 0;
     struct stat status;
     if (stat((const char *)root, &status) != 0 || !S_ISDIR(status.st_mode)) return INVALID_INDEX;
+    // The system takes no path that is not valid UTF-8, however often it is asked.
+    CFStringRef root_string = CFStringCreateWithBytes(nullptr, path.data, (CFIndex)path.size, kCFStringEncodingUTF8, false);
+    if (root_string == nullptr) return INVALID_INDEX;
+    CFRelease(root_string);
     if (watch_queue == nullptr) {
         dispatch_queue_attr_t attributes = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
         watch_queue = dispatch_queue_create("cx.watch", attributes);
@@ -390,6 +398,14 @@ bool platform_test_is_watch_late(uint32_t watch_id) {
     bool is_late = watch_id < PLATFORM_WATCH_LIMIT && watch_streams[watch_id].is_late;
     pthread_mutex_unlock(&shared->mutex);
     return is_late;
+}
+
+bool platform_test_is_watch_start_in_progress() {
+    PlatformShared *shared = &platform_shared;
+    pthread_mutex_lock(&shared->mutex);
+    bool is_in_progress = is_watch_start_in_progress;
+    pthread_mutex_unlock(&shared->mutex);
+    return is_in_progress;
 }
 
 uint64_t platform_test_asked_watch_start_count() {

@@ -129,7 +129,7 @@ bool session_content_gather(App *app, Arena *arena, SessionContent *content) {
     *content = {};
     session_capture_positions(app, session->followed_tab_index);
     content->chosen_font_size = app->chosen_font_size;
-    content->has_soft_wrap = app->settings.should_wrap_lines != session->should_wrap_lines_by_settings;
+    content->has_soft_wrap = app->settings.should_wrap_lines != app->should_wrap_lines_by_settings;
     content->should_wrap_lines = content->has_soft_wrap && app->settings.should_wrap_lines;
     content->has_side_panel = true;
     content->is_side_panel_visible = app->is_side_panel_visible;
@@ -370,9 +370,8 @@ void session_update(App *app) {
     Session *session = &app->session;
     if (!session->is_created) return;
     if (session->should_read_wrap_setting) {
-        // Reading the settings again took the soft wrap the user toggled, which the session kept.
+        // Reading settings that changed took the soft wrap the user toggled, which the session kept.
         session->should_read_wrap_setting = false;
-        session->should_wrap_lines_by_settings = app->settings.should_wrap_lines;
         session_request_write(app);
     }
     session_update_restore(app);
@@ -399,7 +398,6 @@ void session_create(App *app) {
     ASSERT(states != nullptr);
     session->write_job_index = INVALID_INDEX;
     session->followed_tab_index = INVALID_INDEX;
-    session->should_wrap_lines_by_settings = app->settings.should_wrap_lines;
     session->restore_step_nanoseconds = app->is_headless ? UINT64_MAX : SESSION_RESTORE_FRAME_NANOSECONDS;
     session->is_created = true;
     session_begin_start(app);

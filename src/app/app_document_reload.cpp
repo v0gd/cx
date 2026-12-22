@@ -4,7 +4,7 @@
 void app_documents_check_files(App *app) {
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         AppDocument *entry = &app->documents[index];
-        if (entry->is_used && entry->is_loaded) entry->should_check_file = true;
+        if (entry->is_used) entry->should_check_file = true;
     }
 }
 
@@ -17,7 +17,7 @@ void app_documents_handle_directory_change(App *app, const PlatformEvent *event)
     String project_directory = project_path(app, project_index);
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         AppDocument *entry = &app->documents[index];
-        if (!entry->is_used || !entry->is_loaded) continue;
+        if (!entry->is_used) continue;
         String path = app_document_path(app, index);
         if (!path_is_inside(project_directory, path)) continue;
         String directory = path_directory(path_relative_to(project_directory, path));
