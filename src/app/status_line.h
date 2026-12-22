@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/command.h"
 #include "app/theme.h"
 #include "base/base.h"
 #include "base/string.h"
@@ -9,7 +10,7 @@ struct App;
 
 // The status line is the bottom row of the window. Left: the latest message, in the text, warning
 // or error color. Right, each item separated from the next by a border, for the active tab:
-//   - what project_git adds (project_git_add_status_items);
+//   - what project_git adds (project_git_add_status_items), also when there is no tab;
 //   - the progress of the job the user waits for: "loading 43%", "saving 80%";
 //   - line and column of the main caret, "line 12, column 5". The column counts the clusters in front
 //     of the caret; where the caret is more than SEGMENT_SIZE_LIMIT bytes into its line it counts
@@ -42,6 +43,8 @@ struct StatusItem {
     uint8_t text[STATUS_ITEM_SIZE_LIMIT];
     uint32_t text_size;
     ThemeColor color;
+    Command command;           // what a press on the item asks for; None for an item that only shows text
+    bool is_continuation;      // stands beside the item before it, without a border between the two
 };
 
 struct StatusLine {
@@ -75,6 +78,13 @@ String status_line_message(const App *app);
 // while the status line is drawn. Text beyond STATUS_ITEM_SIZE_LIMIT bytes is cut; an item beyond
 // STATUS_ITEM_LIMIT is dropped.
 void status_line_add_item(App *app, String text, ThemeColor color);
+// Adds an item that is a button: a press on it executes `command` when the frame is complete
+// (app_defer_command). It is drawn like the other items, and as a control while the pointer is
+// over it.
+void status_line_add_button_item(App *app, String text, ThemeColor color, Command command);
+// Continues the item added last with text in another color: the two are one item with one border,
+// kept or left out together. Does nothing when no item was added in this frame.
+void status_line_continue_item(App *app, String text, ThemeColor color);
 
 // Draws the status line into `rectangle`. O(cells of the row + selections of the active view),
 // plus at most SEGMENT_SIZE_LIMIT bytes of the caret's line for the column.

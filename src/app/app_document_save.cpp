@@ -87,6 +87,11 @@ static bool app_document_can_begin_save(App *app, uint32_t document_index) {
 }
 
 bool app_document_save(App *app, uint32_t document_index) {
+    if (app->documents[document_index].is_removed_file) {
+        app_document_report(app, MessageKind::Warning, {}, document_index,
+                            string_literal(" is removed from disk: there is nothing to save"));
+        return false;
+    }
     if (app->documents[document_index].path_size == 0) return app_document_save_as(app, document_index);
     return app_document_can_begin_save(app, document_index) && app_document_start_save(app, document_index);
 }

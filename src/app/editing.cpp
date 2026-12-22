@@ -13,6 +13,8 @@ struct EditingTarget {
     Tab *tab;
     AppDocument *entry;
     ViewOptions options;
+    // The settings of the application with the choices of the tab (project_git_tab_shows_ghost_rows).
+    Settings settings;
     // What the editor area of the tab showed in the last frame, for commands that move by rows.
     EditorArea area;
     EditorAreaGeometry geometry;
@@ -40,7 +42,9 @@ static bool editing_target_for_tab(App *app, uint32_t tab_index, Rectangle recta
     }
     area->syntax_states = &entry->syntax_states;
     area->language = entry->language;
-    area->settings = &app->settings;
+    target->settings = app->settings;
+    target->settings.should_show_ghost_rows = project_git_tab_shows_ghost_rows(app, tab_index);
+    area->settings = &target->settings;
     area->is_focused = app->focus == Focus::EditorArea && (app->window.is_focused || app->is_headless);
     area->is_caret_visible = app->is_caret_visible;
     area->composition = {app->editing.composition, app->editing.composition_size};
@@ -71,7 +75,9 @@ static void editing_report(App *app, MessageKind kind, String prefix, const Edit
 static bool editing_is_refused_for_read_only(App *app, const EditingTarget *target) {
     if (!target->entry->is_read_only) return false;
     editing_report(app, MessageKind::Warning, {}, target,
-                   string_literal(" is read-only: it starts with a byte order mark and is kept byte for byte"));
+                   target->entry->is_removed_file
+                       ? string_literal(" is removed from disk: what is shown is the file as the base has it")
+                       : string_literal(" is read-only: it starts with a byte order mark and is kept byte for byte"));
     return true;
 }
 

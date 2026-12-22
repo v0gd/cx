@@ -60,6 +60,9 @@ struct AppDocument {
     // The file is kept byte for byte although it starts with a UTF-16 or UTF-32 byte order mark
     // (FileText.is_unconverted): editing commands are refused.
     bool is_read_only;
+    // The entry stands for a file that is removed from disk and that project_git shows as it is at
+    // a base (app_document_open_removed): empty, read-only, never saved.
+    bool is_removed_file;
     // Resolved. Empty for a document that has no file yet (app_document_create_untitled): it is
     // loaded from the start, is called `untitled_name`, and its first save asks for a path.
     uint8_t path[APP_PATH_SIZE_LIMIT];
@@ -157,6 +160,12 @@ uint32_t app_document_find(const App *app, String resolved_path);
 // INVALID_INDEX, with a message in the status line, when the path is longer than
 // APP_PATH_SIZE_LIMIT, the table is full or no job is free.
 uint32_t app_document_open(App *app, String resolved_path);
+// The entry of `resolved_path` for a file that is not on disk: when there is none, an empty,
+// read-only document with that path, loaded at once (is_removed_file), for project_git, which
+// shows the lines the file has at the base as ghost rows. It is never saved. When a file appears
+// at the path, the document is loaded from it like any other whose file changed on disk, and is
+// an ordinary document from then on. INVALID_INDEX with a message as app_document_open.
+uint32_t app_document_open_removed(App *app, String resolved_path);
 void app_document_retain(App *app, uint32_t document_index);
 void app_document_release(App *app, uint32_t document_index);
 bool app_document_is_unsaved(const App *app, uint32_t document_index);

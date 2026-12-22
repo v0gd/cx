@@ -52,7 +52,8 @@ enum struct JobKind : uint8_t {
 
 constexpr uint64_t JOB_ARENA_SIZE = 256ull << 20;
 constexpr uint32_t JOB_WORKER_LIMIT = 8;
-// A lane per project, for the jobs that read its GitRepository; the lane of project p is p.
+// The lanes of project_git, two per entry of its repository table, for the jobs that read a
+// GitRepository (app/project_git.h).
 constexpr uint32_t JOB_LANE_PROJECT_FIRST = 0;
 
 // Larger files are refused (FileResult::TooLarge).

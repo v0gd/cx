@@ -64,7 +64,24 @@ void status_line_add_item(App *app, String text, ThemeColor color) {
     memcpy(item->text, text.data, size);
     item->text_size = (uint32_t)size;
     item->color = color;
+    item->command = Command::None;
+    item->is_continuation = false;
     line->item_count += 1;
+}
+
+void status_line_add_button_item(App *app, String text, ThemeColor color, Command command) {
+    StatusLine *line = &app->status_line;
+    uint32_t item_count = line->item_count;
+    status_line_add_item(app, text, color);
+    if (line->item_count > item_count) line->items[item_count].command = command;
+}
+
+void status_line_continue_item(App *app, String text, ThemeColor color) {
+    StatusLine *line = &app->status_line;
+    uint32_t item_count = line->item_count;
+    if (item_count == 0) return;
+    status_line_add_item(app, text, color);
+    if (line->item_count > item_count) line->items[item_count].is_continuation = true;
 }
 
 static void status_line_add_built_item(App *app, const StringBuilder *text) {
@@ -156,10 +173,10 @@ void status_line_draw(App *app, Rectangle rectangle) {
     StatusLine *line = &app->status_line;
     line->item_count = 0;
     uint32_t tab_index = app_active_tab(app);
+    project_git_add_status_items(app);
     if (tab_index != INVALID_INDEX) {
         const Tab *tab = &app->tabs[tab_index];
         const AppDocument *entry = &app->documents[tab->document_index];
-        project_git_add_status_items(app);
         status_line_add_progress_item(app, entry);
         if (entry->is_loaded) {
             status_line_add_caret_items(app, tab, entry);
@@ -182,16 +199,40 @@ void status_line_draw(App *app, Rectangle rectangle) {
         message_room = minimum(wanted_width, floorf(rectangle.width * STATUS_MESSAGE_WIDTH_SHARE));
     }
     float item_x = rectangle.x + rectangle.width;
-    for (uint32_t index = line->item_count; index > 0; index -= 1) {
-        const StatusItem *item = &line->items[index - 1];
-        String text = {item->text, item->text_size};
-        float width = (float)text_cell_count(text) * metrics->cell_width + 2.0f * metrics->padding_x + metrics->border;
+    uint32_t end_index = line->item_count;
+    while (end_index > 0) {
+        // An item and its continuations are placed as one.
+        uint32_t first_index = end_index - 1;
+        while (first_index > 0 && line->items[first_index].is_continuation) first_index -= 1;
+        uint32_t cell_count = 0;
+        for (uint32_t index = first_index; index < end_index; index += 1) {
+            cell_count += text_cell_count({line->items[index].text, line->items[index].text_size});
+        }
+        float width = (float)cell_count * metrics->cell_width + 2.0f * metrics->padding_x + metrics->border;
         if (item_x - width < message_x + message_room) break;
         item_x -= width;
+        const StatusItem *first_item = &line->items[first_index];
+        if (first_item->command != Command::None) {
+            Rectangle button = {item_x + metrics->border, rectangle.y + metrics->border, width - metrics->border,
+                                rectangle.height - metrics->border};
+            UiItemState state = ui_item(ui, ui_id(string_literal("status item"), first_index), button, false);
+            if (state.is_hovered || state.is_pressed) {
+                ThemeColor background =
+                    state.is_pressed ? ThemeColor::ControlBackgroundPressed : ThemeColor::ControlBackgroundHovered;
+                draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
+            }
+            if (state.was_activated) app_defer_command(app, first_item->command);
+        }
         draw_list_add_rectangle(ui->draw_list, {item_x, rectangle.y + metrics->border, metrics->border, rectangle.height},
                                 app->theme.colors[(uint32_t)ThemeColor::Border]);
-        ui_text(ui, item_x + metrics->border + metrics->padding_x, text_y, text, item->color, FontStyle::Regular,
-                UINT32_MAX);
+        float part_x = item_x + metrics->border + metrics->padding_x;
+        for (uint32_t index = first_index; index < end_index; index += 1) {
+            const StatusItem *item = &line->items[index];
+            uint32_t drawn_cell_count =
+                ui_text(ui, part_x, text_y, {item->text, item->text_size}, item->color, FontStyle::Regular, UINT32_MAX);
+            part_x += (float)drawn_cell_count * metrics->cell_width;
+        }
+        end_index = first_index;
     }
 
     float message_width = item_x - metrics->padding_x - message_x;

@@ -175,6 +175,7 @@ struct App {
     uint32_t active_project_index;               // INVALID_INDEX while no project is open
     Tab tabs[APP_TAB_LIMIT];
     ProjectFileIndexPool project_file_indexes;
+    ProjectGitTables git_tables;
 
     Closing closing;
     Editing editing;
@@ -231,7 +232,7 @@ struct App {
 //                  Tab except their part members (app/project.h); Jobs; StatusLine; Editing;
 //                  Closing (app/closing.h); Settings and Theme, which everybody reads
 //   project_files  Project.files
-//   project_git    Project.git, Tab.git, and the base and hunks of Tab.diff
+//   project_git    Project.git, Tab.git, App.git_tables, and the base and hunks of Tab.diff
 //                  (document_diff_set_base, document_diff_set_hunks); the core only lets Tab.diff
 //                  follow the document and refines it before drawing
 //   side_panel     Project.side_panel; what is drawn inside AppLayout.side_panel. The core owns

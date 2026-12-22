@@ -5,6 +5,19 @@
 #include "app/app.h"
 #include "app/strip_button.h"
 
+constexpr uint32_t TAB_LABEL_SIZE_LIMIT = 512;
+
+// What the button of a tab says: the name of its document, and "(removed)" behind the name of a
+// file that is removed from disk.
+static String tab_strip_label(const App *app, uint32_t document_index, uint8_t *bytes) {
+    String name = app_document_name(app, document_index);
+    if (!app->documents[document_index].is_removed_file) return name;
+    StringBuilder label = {bytes, 0, TAB_LABEL_SIZE_LIMIT, false};
+    string_builder_append(&label, name);
+    string_builder_append(&label, string_literal(" (removed)"));
+    return string_builder_string(&label);
+}
+
 void tab_strip_draw(App *app, Rectangle rectangle) {
     Ui *ui = &app->ui;
     const UiMetrics *metrics = &ui->metrics;
@@ -30,7 +43,8 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
     float active_end_x = 0.0f;
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         const Tab *tab = &app->tabs[project->tab_indices[position]];
-        float width = strip_button_width(app, app_document_name(app, tab->document_index));
+        uint8_t label_bytes[TAB_LABEL_SIZE_LIMIT];
+        float width = strip_button_width(app, tab_strip_label(app, tab->document_index, label_bytes));
         if (position == project->active_tab_position) {
             active_start_x = total_width - metrics->border;
             active_end_x = active_start_x + width;
@@ -55,7 +69,8 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
         uint32_t tab_index = project->tab_indices[position];
         const Tab *tab = &app->tabs[tab_index];
-        String label = app_document_name(app, tab->document_index);
+        uint8_t label_bytes[TAB_LABEL_SIZE_LIMIT];
+        String label = tab_strip_label(app, tab->document_index, label_bytes);
         float width = strip_button_width(app, label);
         Rectangle button = {x, rectangle.y, width, rectangle.height - metrics->border};
         x += width - metrics->border;

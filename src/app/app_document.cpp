@@ -149,6 +149,39 @@ uint32_t app_document_open(App *app, String resolved_path) {
     return document_index;
 }
 
+uint32_t app_document_open_removed(App *app, String resolved_path) {
+    uint32_t document_index = app_document_find(app, resolved_path);
+    if (document_index != INVALID_INDEX) return document_index;
+    if (resolved_path.size > APP_PATH_SIZE_LIMIT) {
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": the path is too long"));
+        return INVALID_INDEX;
+    }
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT && document_index == INVALID_INDEX; index += 1) {
+        if (!app->documents[index].is_used) document_index = index;
+    }
+    if (document_index == INVALID_INDEX) {
+        app_document_report_path(app, string_literal("cannot open "), resolved_path,
+                                 string_literal(": too many documents are open; close one first"));
+        return INVALID_INDEX;
+    }
+    AppDocument *entry = &app->documents[document_index];
+    app_document_begin_entry(app, entry);
+    memcpy(entry->path, resolved_path.data, resolved_path.size);
+    entry->path_size = (uint32_t)resolved_path.size;
+    Document document = {};
+    FileContent content = {};
+    content.text.is_valid_utf8 = true;
+    bool is_created = document_create(&document, {}, 1, nullptr);
+    ASSERT(is_created);
+    app_document_install(app, document_index, &document, &content, {});
+    entry->is_loaded = true;
+    entry->is_read_only = true;
+    entry->is_removed_file = true;
+    app->is_draw_needed = true;
+    return document_index;
+}
+
 String app_document_name(const App *app, uint32_t document_index) {
     const AppDocument *entry = &app->documents[document_index];
     if (entry->path_size == 0) return {entry->untitled_name, entry->untitled_name_size};
@@ -311,6 +344,7 @@ void app_document_install(App *app, uint32_t document_index, Document *document,
     entry->line_terminator = text->line_terminator;
     entry->is_valid_utf8 = text->is_valid_utf8;
     entry->is_read_only = text->is_unconverted;
+    entry->is_removed_file = false;
     entry->saved_state_id = entry->document.state_id;
     entry->is_file_missing = false;
     entry->noticed_identity = {};
