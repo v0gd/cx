@@ -893,6 +893,7 @@ static uint64_t text_git_changed_line_count(TextFixture *fixture, const char *op
     string_builder_append(&command, fixture->directory_path);
     string_builder_append(&command,
                           string_literal("' GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 LC_ALL=C"
+                                         " GIT_CEILING_DIRECTORIES=\"$GIT_CEILING_DIRECTORIES\""
                                          " git diff --no-index --numstat "));
     string_builder_append(&command, string_from_c_string(options));
     string_builder_append(&command, string_literal(" base document 2>/dev/null"));
@@ -1130,7 +1131,8 @@ struct LargeResult {
     bool is_complete;
     uint64_t hunk_count;
     uint64_t changed_line_count;
-    uint64_t nanoseconds;
+    uint64_t nanoseconds;          // by the clock
+    uint64_t thread_nanoseconds;   // of processor time of the thread that ran it
 };
 
 // Runs diff_lines on the two sides of `test`, prints what it took and checks what holds for every
@@ -1140,17 +1142,19 @@ static LargeResult large_test_run(LargeTest *test, const char *name, uint64_t wo
     Lines base = {test->base.items, test->base.count};
     Lines document = {test->document.items, test->document.count};
     array_clear(&test->hunks);
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     LargeResult result = {};
     result.is_complete = diff_lines(base.hashes, base.count, document.hashes, document.count, work_limit, &test->scratch,
                                     &test->hunks, nullptr);
-    result.nanoseconds = time_now_nanoseconds() - start_time;
+    TestTimes times = test_times_since(start);
+    result.nanoseconds = times.clock_nanoseconds;
+    result.thread_nanoseconds = times.thread_nanoseconds;
     result.hunk_count = test->hunks.count;
     result.changed_line_count = hunks_changed_line_count(test->hunks.items, test->hunks.count);
     CHECK(test->scratch.used_size == 0);
     CHECK(hunks_are_valid(base, document, test->hunks.items, test->hunks.count));
     CHECK(hunks_are_slid_down(base, document, test->hunks.items, test->hunks.count));
-    CHECK(memory_is_guarded() || result.nanoseconds < nanosecond_limit);
+    CHECK(memory_is_guarded() || result.thread_nanoseconds < nanosecond_limit);
     printf("diff_lines %-58s %8llu + %8llu lines: %9.3f ms, %7llu hunks, %8llu changed lines, %s\n", name,
            (unsigned long long)base.count, (unsigned long long)document.count, (double)result.nanoseconds / 1e6,
            (unsigned long long)result.hunk_count, (unsigned long long)result.changed_line_count,

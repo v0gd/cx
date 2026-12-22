@@ -1,95 +1,13 @@
-#include "test_app_project_git_fixture.h"
-
-#include <time.h>
+#include "test_app_project_git_scale.h"
 
 // Pathological inputs and measurements of the second half of project_git. Each test prints what
 // it took; the full sizes are those of the plain run of the optimized build, and the repository of
-// 100000 files is as large as that only with CX_MEASURE_FULL=1 there: its files are written five
-// times, which takes minutes on a busy machine.
-
-// The time the calling thread has run: what a frame costs, whatever else the machine is doing.
-// Every "frame" time below is measured with it; the other times are elapsed times.
-static uint64_t thread_run_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-}
-
-static uint64_t max_frame_nanoseconds;
-
-// Runs frames as jobs finish until the project has finished `run_count` more runs of its list,
-// and keeps the longest frame.
-static bool run_until_listed(uint32_t project_index, uint64_t run_count) {
-    static PlatformEvent events[8];
-    const ProjectGit *project_git = &app.projects[project_index].git;
-    uint64_t wanted_run_count = project_git->list_run_count + run_count;
-    for (uint32_t frame = 0; frame < 10000000 && project_git->list_run_count < wanted_run_count; frame += 1) {
-        if (app.jobs.started_count == 0 && app_wait_timeout_seconds(&app) < 0.0) return false;
-        uint32_t event_count = 0;
-        if (app.jobs.started_count > 0 && app_wait_timeout_seconds(&app) != 0.0)
-            event_count = platform_wait_events(events, 8, 0.002);
-        uint64_t start_nanoseconds = thread_run_nanoseconds();
-        app_run_frame(&app, events, event_count);
-        max_frame_nanoseconds = maximum(max_frame_nanoseconds, thread_run_nanoseconds() - start_nanoseconds);
-    }
-    return project_git->list_run_count >= wanted_run_count;
-}
-
-// `file_count` files of one line each, in directories of 500.
-static void write_files(String directory, uint32_t file_count, const char *suffix) {
-    char path[256];
-    for (uint32_t index = 0; index < file_count; index += 1) {
-        if (index % 500 == 0) {
-            snprintf(path, sizeof(path), "%s/d%04u", test_c_string(directory), index / 500);
-            mkdir(path, 0755);
-        }
-        snprintf(path, sizeof(path), "%s/d%04u/f%06u.txt", test_c_string(directory), index / 500, index);
-        FILE *file = fopen(path, "w");
-        ASSERT(file != nullptr);
-        fprintf(file, "file %u%s\n", index, suffix);
-        fclose(file);
-    }
-}
-
-// Waits for the run that is under way, if there is one: it started with the limits it found, and
-// on a busy machine the watch reports what the fixture wrote long after it was written.
-static bool wait_for_run_end(uint32_t project_index) {
-    const ProjectGit *project_git = &app.projects[project_index].git;
-    while (project_git->list_job_index != INVALID_INDEX) {
-        if (!run_until_listed(project_index, 1)) return false;
-    }
-    return true;
-}
-
-// Commits `file_count` files as write_files writes them and checks them out. The commit is made
-// by `git fast-import`, which writes one pack: adding the files one by one costs a loose object each.
-static void commit_files(String directory, uint32_t file_count) {
-    uint64_t start_nanoseconds = time_now_nanoseconds();
-    String stream_path = path_in(directory, ".git/fixture-stream");
-    FILE *stream = fopen(test_c_string(stream_path), "w");
-    ASSERT(stream != nullptr);
-    fprintf(stream, "commit refs/heads/main\ncommitter Fixture <fixture@example.com> 1700000000 +0000\ndata 6\nfirst\n\n");
-    for (uint32_t index = 0; index < file_count; index += 1) {
-        char content[32];
-        int32_t size = snprintf(content, sizeof(content), "file %u\n", index);
-        fprintf(stream, "M 100644 inline d%04u/f%06u.txt\ndata %d\n%s", index / 500, index, size, content);
-    }
-    fclose(stream);
-    git(directory, "git fast-import --quiet < .git/fixture-stream && rm .git/fixture-stream && git reset -q --hard main");
-    test_git_print_time("(the fixture: committing the files and checking them out)",
-                        time_now_nanoseconds() - start_nanoseconds);
-}
-
-static String big_repository;
-static uint32_t big_file_count;
-
-static uint64_t big_file_scale(uint64_t full_count, uint64_t reduced_count) {
-    const char *value = getenv("CX_MEASURE_FULL");
-    return value != nullptr && value[0] == '1' ? test_git_scale(full_count, reduced_count) : reduced_count;
-}
+// 100000 files is as large as that only with CX_MEASURE_FULL=1 there (big_file_scale).
 
 // A repository of 100000 files: the first run, a run when nothing changed, and every file changed.
 static void test_many_files() {
-    big_file_count = (uint32_t)big_file_scale(100000, 2000);
-    big_repository = repository_create("many-files", "");
+    uint32_t big_file_count = (uint32_t)big_file_scale(100000, 2000);
+    String big_repository = repository_create("many-files", "");
     commit_files(big_repository, big_file_count);
 
     uint64_t start_nanoseconds = time_now_nanoseconds();
@@ -173,86 +91,6 @@ static void test_many_files() {
     CHECK(used_changed_list_count() == 0 && used_base_count() == 0 && used_repository_count() == 0);
 }
 
-// Every file was touched and holds what it held: each has to be read. The limits of a run hold,
-// and what was not read is listed as unverified.
-static void test_every_file_touched() {
-    // Written again with what they held, and dated long ago, so that what a run reads of them is
-    // kept for the next (GIT_HASH_RACY_MARGIN_NANOSECONDS).
-    write_files(big_repository, big_file_count, "");
-    git(big_repository, "find . -name 'f*.txt' -exec touch -t 200201010000 {} +");
-    app_begin(800, 480, 2.0f, nullptr, 0);
-    uint64_t start_nanoseconds = time_now_nanoseconds();
-    CHECK(app_open_path(&app, big_repository));
-    uint32_t project_index = project_of(big_repository);
-    ProjectGit *project_git = &app.projects[project_index].git;
-    // A file has 7 to 12 bytes: room for 1000 to 1715 of them.
-    project_git->hashed_size_limit = 12000;
-    CHECK(run_until_listed(project_index, 1));
-    test_git_print_time("a run that may read 12000 bytes of touched files", time_now_nanoseconds() - start_nanoseconds);
-    ProjectGitChangedFiles shown = project_git_changed_files(&app, project_index);
-    uint32_t read_count = big_file_count - shown.count;
-    printf("  %u of %u touched files were read, %u are listed as unverified\n", read_count, big_file_count,
-           shown.unverified_count);
-    CHECK(shown.count == shown.unverified_count && read_count >= 1000 && read_count <= 1715 && shown.count > 0);
-    bool is_every_item_modified = true;
-    for (uint32_t index = 0; index < shown.count; index += 1) {
-        is_every_item_modified = is_every_item_modified && shown.items[index].kind == GitChangeKind::Modified;
-    }
-    CHECK(is_every_item_modified);
-    // A file that is larger than the limit for one file is not read either; what the runs before
-    // read is known.
-    project_git->hashed_size_limit = PROJECT_GIT_HASHED_SIZE_LIMIT;
-    project_git->hashed_file_size_limit = 4;
-    CHECK(wait_for_run_end(project_index));
-    shown = project_git_changed_files(&app, project_index);
-    read_count = big_file_count - shown.count;
-    CHECK(read_count >= 1000 && shown.count > 0);
-    project_git_request_changed_files(&app, project_index);
-    CHECK(run_until_listed(project_index, 1));
-    shown = project_git_changed_files(&app, project_index);
-    CHECK(shown.count == shown.unverified_count && shown.count == big_file_count - read_count);
-    // With the limits of the application every file is read, and none is changed.
-    project_git->hashed_file_size_limit = PROJECT_GIT_HASHED_FILE_SIZE_LIMIT;
-    CHECK(wait_for_run_end(project_index));
-    start_nanoseconds = time_now_nanoseconds();
-    project_git_request_changed_files(&app, project_index);
-    CHECK(run_until_listed(project_index, 1));
-    test_git_print_time("a run that reads every touched file", time_now_nanoseconds() - start_nanoseconds);
-    CHECK(project_git_changed_files(&app, project_index).count == 0);
-    CHECK(changed_files_equal_status(project_index, big_repository, "."));
-    app_end();
-}
-
-// The project is closed while its list runs.
-static void test_closed_while_listing() {
-    // Every file is touched once more, so that the run has all of them to read.
-    git(big_repository, "find . -name 'f*.txt' -exec touch -t 200301010000 {} +");
-    app_begin(800, 480, 2.0f, nullptr, 0);
-    CHECK(app_open_path(&app, big_repository));
-    uint32_t project_index = project_of(big_repository);
-    const ProjectGit *project_git = &app.projects[project_index].git;
-    static PlatformEvent events[8];
-    for (uint32_t frame = 0; frame < 1000000 && project_git->list_job_index == INVALID_INDEX; frame += 1) {
-        uint32_t event_count = app.jobs.started_count > 0 ? platform_wait_events(events, 8, 0.001) : 0;
-        app_run_frame(&app, events, event_count);
-    }
-    CHECK(project_git->list_job_index != INVALID_INDEX && used_changed_list_count() == 1);
-    uint64_t start_nanoseconds = time_now_nanoseconds();
-    CHECK(project_close(&app, project_index));
-    test_git_print_time("closing the project while its list runs", time_now_nanoseconds() - start_nanoseconds);
-    app_run_until_idle(&app);
-    test_git_print_time("until the job was taken", time_now_nanoseconds() - start_nanoseconds);
-    CHECK(app.project_count == 0 && used_changed_list_count() == 0 && used_base_count() == 0 &&
-          used_repository_count() == 0);
-    // Opened again, the list is whole.
-    CHECK(app_open_path(&app, big_repository));
-    app_run_until_idle(&app);
-    project_index = project_of(big_repository);
-    CHECK(project_git_changed_files(&app, project_index).count == 0);
-    CHECK(changed_files_equal_status(project_index, big_repository, "."));
-    app_end();
-}
-
 // git has its index locked, and rewrites it, while the list runs: a list that may mix two states
 // is not shown.
 static void test_index_rewritten() {
@@ -315,8 +153,10 @@ static void test_index_rewritten() {
     printf("  %llu runs while git rewrote its index, %llu of them seen as not current\n",
            (unsigned long long)(project_git->list_run_count - run_count),
            (unsigned long long)(project_git->list_stale_run_count - stale_run_count));
+    // The last writes of the git program, reported as the watch of the project reports them.
+    app_report_directory_change(path_in(directory, ".git"), false);
+    app_run_platform_frame(0.0);
     notice();
-    pump_events(700);
     CHECK(changed_files_equal_status(project_index, directory, ".") &&
           project_git_changed_files(&app, project_index).count == 2);
     app_end();
@@ -541,10 +381,6 @@ int main() {
 
     test_many_files();
     end_test("many_files");
-    test_every_file_touched();
-    end_test("every_file_touched");
-    test_closed_while_listing();
-    end_test("closed_while_listing");
     test_index_rewritten();
     end_test("index_rewritten");
     test_many_refs();

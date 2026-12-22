@@ -796,17 +796,19 @@ static void random_line_append_repeated(RandomLine *line, String text, uint64_t 
     while (line->size + text.size <= size) random_line_append(line, text);
 }
 
-// Average time of one call in nanoseconds. The arena is left as it was found.
-static uint64_t intraline_measure(String base_line, String document_line, Arena *arena) {
+// Average time of one call in nanoseconds, by the clock and by the processor time of this thread.
+// The arena is left as it was found.
+static TestTimes intraline_measure(String base_line, String document_line, Arena *arena) {
     uint32_t repeat_count = memory_is_guarded() ? 2 : 200;
     uint64_t arena_mark = arena->used_size;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
         IntralineDiff diff = {};
         diff_intraline(base_line, document_line, arena, &diff);
         arena_rewind(arena, arena_mark);
     }
-    return (time_now_nanoseconds() - start_time) / repeat_count;
+    TestTimes times = test_times_since(start);
+    return {times.clock_nanoseconds / repeat_count, times.thread_nanoseconds / repeat_count};
 }
 
 // Fifty times what the slowest call at the limits took when it was measured (0.4 ms optimized,
@@ -818,9 +820,9 @@ constexpr uint64_t INTRALINE_TIME_BOUND_NANOSECONDS = 250 * 1000 * 1000;
 #endif
 
 static void intraline_report_time(const char *name, String base_line, String document_line, Arena *arena) {
-    uint64_t nanoseconds = intraline_measure(base_line, document_line, arena);
-    printf("diff_intraline, %s: %llu ns\n", name, (unsigned long long)nanoseconds);
-    CHECK(memory_is_guarded() || nanoseconds < INTRALINE_TIME_BOUND_NANOSECONDS);
+    TestTimes times = intraline_measure(base_line, document_line, arena);
+    printf("diff_intraline, %s: %llu ns\n", name, (unsigned long long)times.clock_nanoseconds);
+    CHECK(memory_is_guarded() || times.thread_nanoseconds < INTRALINE_TIME_BOUND_NANOSECONDS);
 }
 
 struct TestArenas {
@@ -1150,16 +1152,19 @@ static void test_typical_lines_time() {
          string_literal("    return render_frame(window, draw_list, glyph_atlas, frame_arena, time_now_nanoseconds());")},
     };
     uint64_t total_nanoseconds = 0;
+    uint64_t total_thread_nanoseconds = 0;
     uint64_t pair_count = sizeof(pairs) / sizeof(pairs[0]);
     for (const String *pair : pairs) {
         IntralineDiff diff = {};
         CHECK(intraline_run(pair[0], pair[1], &arenas.arena, &arenas.scratch, &diff));
         arena_rewind(&arenas.arena, 0);
-        total_nanoseconds += intraline_measure(pair[0], pair[1], &arenas.arena);
+        TestTimes times = intraline_measure(pair[0], pair[1], &arenas.arena);
+        total_nanoseconds += times.clock_nanoseconds;
+        total_thread_nanoseconds += times.thread_nanoseconds;
     }
     printf("diff_intraline, typical lines of about 100 bytes: %llu ns on average\n",
            (unsigned long long)(total_nanoseconds / pair_count));
-    CHECK(memory_is_guarded() || total_nanoseconds / pair_count < INTRALINE_TIME_BOUND_NANOSECONDS);
+    CHECK(memory_is_guarded() || total_thread_nanoseconds / pair_count < INTRALINE_TIME_BOUND_NANOSECONDS);
     test_arenas_destroy(&arenas);
 }
 

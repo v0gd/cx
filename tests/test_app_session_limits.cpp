@@ -35,14 +35,14 @@ static void begin_again_timed(uint32_t width, uint32_t height, double *first_fra
     options.headless_height = height;
     options.headless_scale_factor = 2.0f;
     uint64_t start = time_now_nanoseconds();
-    uint64_t processor_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t processor_start = test_thread_time_nanoseconds();
     app_create(&app, &options);
     PlatformEvent events[16];
     uint32_t event_count = platform_wait_events(events, 16, 0.0);
     app_run_frame(&app, events, event_count);
     *first_frame_milliseconds = test_seconds_since(start) * 1000.0;
     if (processor_milliseconds != nullptr) {
-        *processor_milliseconds = (double)(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - processor_start) / 1e6;
+        *processor_milliseconds = (double)(test_thread_time_nanoseconds() - processor_start) / 1e6;
     }
     CHECK(app.drawn_frame_count == 1);
 }

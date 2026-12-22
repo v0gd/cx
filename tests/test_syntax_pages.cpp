@@ -409,13 +409,14 @@ constexpr uint64_t LONG_LINE_TIME_LIMIT_NANOSECONDS = 400ull * 1000 * 1000;
 // state and the time, and returns the state behind the line. `pattern` names the line in a report.
 static SyntaxState lex_long_line(Language language, SyntaxState state, String line, uint32_t pattern) {
     uint32_t token_count = 0;
-    uint64_t start_time = time_now_nanoseconds();
+    // The times are processor time of this thread: a call that waited for a processor is not a slow call.
+    uint64_t start_time = test_thread_time_nanoseconds();
     SyntaxState end_state = syntax_lex_line(language, state, line, page_lexer.tokens, TEST_TOKEN_CAPACITY, &token_count);
-    uint64_t tokens_time = time_now_nanoseconds() - start_time;
+    uint64_t tokens_time = test_thread_time_nanoseconds() - start_time;
     uint32_t no_token_count = 1;
-    start_time = time_now_nanoseconds();
+    start_time = test_thread_time_nanoseconds();
     SyntaxState state_only = syntax_lex_line(language, state, line, nullptr, 0, &no_token_count);
-    uint64_t state_time = time_now_nanoseconds() - start_time;
+    uint64_t state_time = test_thread_time_nanoseconds() - start_time;
     uint64_t time = maximum(tokens_time, state_time);
     bool is_right = token_count <= TEST_TOKEN_CAPACITY && test_tokens_are_valid(page_lexer.tokens, token_count, line.size) &&
                     no_token_count == 0 && test_states_equal(end_state, state_only) &&

@@ -1393,7 +1393,7 @@ static void test_combining_mark_megabyte() {
     String text = fenced_memory_place_at_end(&fence, array_string(&scratch_text));
 
     // The letter takes 31 marks; from there on every cluster is 32 marks, whatever follows.
-    uint64_t start_nanoseconds = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     uint64_t cluster_count = 0;
     uint64_t wrong_cluster_count = 0;
     uint64_t offset = 0;
@@ -1408,18 +1408,19 @@ static void test_combining_mark_megabyte() {
         offset += maximum<uint32_t>(cluster.size, 1);
         cluster_count += 1;
     }
-    uint64_t elapsed_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+    TestTimes elapsed_times = test_times_since(start_times);
+    uint64_t elapsed_nanoseconds = elapsed_times.clock_nanoseconds;
     CHECK(wrong_cluster_count == 0);
     CHECK(cluster_count == 1 + (text.size - 63 + 63) / 64);
     double nanoseconds_per_byte = (double)elapsed_nanoseconds / (double)text.size;
     printf("text_unicode: a megabyte of combining marks: cluster_next takes %.2f ns per byte\n", nanoseconds_per_byte);
-    CHECK(nanoseconds_per_byte < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
+    CHECK((double)elapsed_times.thread_nanoseconds / (double)text.size < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
 
     // Both functions have to walk back to the letter to know where the clusters of the run start.
     static const uint64_t OFFSETS[] = {0, 1, 2, 62, 63, 64, 65, 126, 127, 128, 190, 191, 192, 4096,
                                        65535, 65536, 524287, 524288, 1000000};
     uint64_t mismatch_count = 0;
-    start_nanoseconds = time_now_nanoseconds();
+    uint64_t start_nanoseconds = time_now_nanoseconds();
     for (uint64_t index = 0; index < sizeof(OFFSETS) / sizeof(uint64_t) + 130; index += 1) {
         uint64_t asked_offset = index < 130 ? text.size - index : OFFSETS[index - 130];
         if (round_divisor > 1 && index >= 8 && index < 130) continue;
@@ -2271,17 +2272,20 @@ static void measure_speed() {
         const char *name = measured_text_name((MeasuredText)kind);
         measured_text_write((MeasuredText)kind, &text, text_size);
         uint64_t best_nanoseconds = UINT64_MAX;
+        uint64_t best_thread_nanoseconds = UINT64_MAX;
         uint64_t cell_total = 0;
         for (uint32_t repeat = 0; repeat < REPEAT_COUNT; repeat += 1) {
-            uint64_t start_nanoseconds = time_now_nanoseconds();
+            TestTimes start_times = test_times_now();
             cell_total = clusters_count_cells(array_string(&text));
-            best_nanoseconds = minimum(best_nanoseconds, time_now_nanoseconds() - start_nanoseconds);
+            TestTimes times = test_times_since(start_times);
+            best_nanoseconds = minimum(best_nanoseconds, times.clock_nanoseconds);
+            best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
         }
         double nanoseconds_per_byte = (double)best_nanoseconds / (double)text.count;
         printf("text_unicode: cluster_next over %llu MB of %s: %.2f ns per byte\n",
                (unsigned long long)(text.count >> 20), name, nanoseconds_per_byte);
         CHECK(cell_total > 0 && cell_total <= 2 * text.count);
-        CHECK(nanoseconds_per_byte < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
+        CHECK((double)best_thread_nanoseconds / (double)text.count < CLUSTER_NEXT_NANOSECONDS_PER_BYTE_BOUND);
 
         // cluster_start_before at random offsets of the same text, one segment at a time.
         uint64_t call_count = (1 << 20) / round_divisor;
@@ -2290,19 +2294,21 @@ static void measure_speed() {
         uint64_t start_total = 0;
         for (uint32_t repeat = 0; repeat < REPEAT_COUNT; repeat += 1) {
             uint64_t random_state = 99;
-            uint64_t start_nanoseconds = time_now_nanoseconds();
+            TestTimes start_times = test_times_now();
             for (uint64_t call = 0; call < call_count; call += 1) {
                 uint64_t random_value = random_next(&random_state);
                 String segment = {text.items + (random_value >> 32) % segment_count * SEGMENT_SIZE, SEGMENT_SIZE};
                 start_total += cluster_start_before(segment, 1 + (random_value & 0xFFFFFFFF) % SEGMENT_SIZE);
             }
-            best_nanoseconds = minimum(best_nanoseconds, time_now_nanoseconds() - start_nanoseconds);
+            TestTimes times = test_times_since(start_times);
+            best_nanoseconds = minimum(best_nanoseconds, times.clock_nanoseconds);
+            best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
         }
         double nanoseconds_per_call = (double)best_nanoseconds / (double)call_count;
         printf("text_unicode: cluster_start_before at random offsets of %s: %.1f ns per call\n", name,
                nanoseconds_per_call);
         CHECK(start_total < REPEAT_COUNT * call_count * SEGMENT_SIZE);
-        CHECK(nanoseconds_per_call < CLUSTER_START_NANOSECONDS_PER_CALL_BOUND);
+        CHECK((double)best_thread_nanoseconds / (double)call_count < CLUSTER_START_NANOSECONDS_PER_CALL_BOUND);
     }
     array_destroy(&text);
 
@@ -2326,20 +2332,24 @@ static void measure_speed() {
         String segment = fenced_memory_place_at_end(&fence, array_string(&scratch_text));
         uint64_t expected_start = cluster_start_before(segment, segment.size);
         uint64_t best_nanoseconds = UINT64_MAX;
+        uint64_t best_thread_nanoseconds = UINT64_MAX;
         uint64_t start_total = 0;
         for (uint32_t repeat = 0; repeat < REPEAT_COUNT; repeat += 1) {
-            uint64_t start_nanoseconds = time_now_nanoseconds();
+            TestTimes start_times = test_times_now();
             for (uint64_t call = 0; call < WORST_CALL_COUNT; call += 1) {
                 start_total += cluster_start_before(segment, segment.size);
             }
-            best_nanoseconds = minimum(best_nanoseconds, time_now_nanoseconds() - start_nanoseconds);
+            TestTimes times = test_times_since(start_times);
+            best_nanoseconds = minimum(best_nanoseconds, times.clock_nanoseconds);
+            best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
         }
         double nanoseconds_per_call = (double)best_nanoseconds / (double)WORST_CALL_COUNT;
         double nanoseconds_per_byte = nanoseconds_per_call / (double)segment.size;
         printf("text_unicode: cluster_start_before at the end of a segment of %s: %.1f us per call, %.2f ns per byte\n",
                worst->name, nanoseconds_per_call / 1e3, nanoseconds_per_byte);
         CHECK(start_total == REPEAT_COUNT * WORST_CALL_COUNT * expected_start);
-        CHECK(nanoseconds_per_byte < CLUSTER_START_NANOSECONDS_PER_BYTE_BOUND);
+        CHECK((double)best_thread_nanoseconds / (double)WORST_CALL_COUNT / (double)segment.size <
+              CLUSTER_START_NANOSECONDS_PER_BYTE_BOUND);
     }
 }
 

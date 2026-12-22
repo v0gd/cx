@@ -1,5 +1,9 @@
 #include "test_app_session_fixture.h"
 
+#include <atomic>
+#include <pthread.h>
+#include <time.h>
+
 // Session files that a start must survive: cut off and changed at every byte, naming paths that
 // are no files, positions that the files do not have, and more than the tables of the
 // application hold. A start never crashes, never waits, restores nothing the file does not name
@@ -139,9 +143,16 @@ static void test_paths_that_are_no_files() {
     wanted_add_project(link_to_directory);
     wanted_write();
 
+    // A start that read a device or a pipe to its end would use the processors for it, which the
+    // processor time of the whole process shows whatever else the machine does; one that waited for
+    // a pipe would not come back within any time a busy machine explains.
     uint64_t start = time_now_nanoseconds();
+    uint64_t processor_start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID);
     app_begin_again(1400, 500, 2.0f, nullptr, 0);
-    CHECK(test_seconds_since(start) < 20.0);
+    double processor_seconds = (double)(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - processor_start) / 1e9;
+    printf("a session of paths that are no files: started in %.2f s, %.2f s of processor time of the process\n",
+           test_seconds_since(start), processor_seconds);
+    CHECK(processor_seconds < 20.0 && test_seconds_since(start) < TEST_PATIENCE_SECONDS);
     // The link to a directory is the project of that directory; the link to a file is its file,
     // which has a tab already.
     CHECK(app.project_count == 2 && string_equals(project_path(&app, app.project_order[0]), directory));
@@ -432,7 +443,57 @@ static void test_projects_and_tabs_named_twice() {
     }
 }
 
-// The session file is a pipe, a link to itself, a link to a device that never ends, a file that
+// Stands for a device that never ends, without a link to one: the application writes where its
+// session file is, and nothing it could do there may reach a device of the system. A pipe of
+// the test, which a thread of the test keeps full for as long as anybody reads it.
+struct EndlessPipe {
+    String path;
+    int32_t descriptor;
+    pthread_t thread;
+    std::atomic<bool> should_stop;
+    std::atomic<bool> is_full;
+    std::atomic<uint64_t> written_size;
+    uint64_t full_size;   // what the pipe held when it was full for the first time
+};
+
+static void *endless_pipe_run(void *argument) {
+    EndlessPipe *pipe = (EndlessPipe *)argument;
+    static const uint8_t zeros[4096] = {};
+    while (!pipe->should_stop.load()) {
+        ssize_t size = write(pipe->descriptor, zeros, sizeof(zeros));
+        if (size > 0) pipe->written_size.fetch_add((uint64_t)size);
+        if (size <= 0) {
+            pipe->is_full.store(true);
+            usleep(1000);
+        }
+    }
+    return nullptr;
+}
+
+static void endless_pipe_begin(EndlessPipe *pipe, String path) {
+    pipe->path = path;
+    pipe->should_stop.store(false);
+    pipe->is_full.store(false);
+    pipe->written_size.store(0);
+    CHECK(mkfifo(test_c_string(path), 0600) == 0);
+    // Open for both directions, the pipe never reports its end to a reader and never waits for one.
+    pipe->descriptor = open(test_c_string(path), O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+    CHECK(pipe->descriptor >= 0);
+    CHECK(pthread_create(&pipe->thread, nullptr, endless_pipe_run, pipe) == 0);
+    uint64_t start = time_now_nanoseconds();
+    while (!pipe->is_full.load() && test_seconds_since(start) < TEST_PATIENCE_SECONDS) usleep(1000);
+    CHECK(pipe->is_full.load());
+    pipe->full_size = pipe->written_size.load();
+}
+
+static void endless_pipe_end(EndlessPipe *pipe) {
+    pipe->should_stop.store(true);
+    pthread_join(pipe->thread, nullptr);
+    close(pipe->descriptor);
+    unlink(test_c_string(pipe->path));
+}
+
+// The session file is a pipe, a link to itself, a link to a pipe that never ends, a file that
 // may not be read, a link to nothing: the start does not wait and restores nothing, says so
 // where there was something to read, and the editor works. The first write of the session sets
 // aside what was not used, as it is, and the next start has a session.
@@ -448,7 +509,11 @@ static void test_session_file_that_is_no_file() {
         mkdir(test_c_string(test_user_path(&files, "state")), 0700);
         if (round == 0) CHECK(mkfifo(session_path, 0600) == 0);
         if (round == 1) CHECK(symlink("session", session_path) == 0);
-        if (round == 2) CHECK(symlink("/dev/zero", session_path) == 0);
+        EndlessPipe endless_pipe = {};
+        if (round == 2) {
+            endless_pipe_begin(&endless_pipe, test_path(&files, "endless pipe"));
+            CHECK(symlink(test_c_string(endless_pipe.path), session_path) == 0);
+        }
         if (round == 3)
             CHECK(test_file_write(session_file(), string_literal("unreadable\n")) && chmod(session_path, 0) == 0);
         if (round == 4) CHECK(symlink("linked", session_path) == 0);
@@ -484,6 +549,11 @@ static void test_session_file_that_is_no_file() {
         CHECK(message_is("") && active_file_is("file.txt") && models_equal(&model, &restored));
         CHECK(restored.tab_count == 1 && restored.tabs[0].positions.selections[0].caret_line == 2);
         app_end();
+        if (round == 2) {
+            // Nothing was read from the pipe: it was full before the start and took no byte since.
+            endless_pipe_end(&endless_pipe);
+            CHECK(endless_pipe.full_size > 0 && endless_pipe.written_size.load() == endless_pipe.full_size);
+        }
     }
     unlink(test_c_string(linked));
     app_forget_last_run();

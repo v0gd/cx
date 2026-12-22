@@ -595,7 +595,7 @@ static void test_arena_sizes() {
 }
 
 static uint64_t thread_time_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 // The most work a search can be: every file has exactly QUICK_OPEN_PLACE_LIMIT places for a

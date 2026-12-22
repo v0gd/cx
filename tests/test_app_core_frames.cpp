@@ -113,7 +113,7 @@ static void test_caret_blink_wakes() {
     app.is_headless = false;
     app_run_frame(&app, &focus, 1);
     uint64_t start = time_now_nanoseconds();
-    uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t thread_start = test_thread_time_nanoseconds();
     uint64_t drawn_before = app.drawn_frame_count;
     uint32_t frame_count = 0;
     uint32_t change_count = 0;
@@ -128,7 +128,7 @@ static void test_caret_blink_wakes() {
         frame_count += 1;
         change_count += was_visible != app.is_caret_visible ? 1 : 0;
     }
-    uint64_t thread_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start;
+    uint64_t thread_nanoseconds = test_thread_time_nanoseconds() - thread_start;
     printf("caret blink: %u frames, %llu of them drawn, %u changes of the caret and %.2f ms of CPU time in 2.3 s\n",
            frame_count, (unsigned long long)(app.drawn_frame_count - drawn_before), change_count,
            (double)thread_nanoseconds / 1.0e6);

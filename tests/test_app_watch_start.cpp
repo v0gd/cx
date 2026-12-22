@@ -26,6 +26,7 @@ static void run_for(uint64_t milliseconds) {
 // watches are silent and each reports what a late answer makes it report, which shows what the
 // application does with exactly that report and with nothing else.
 static void starts_begin(bool is_system_asked) {
+    app_watches_with_system = is_system_asked;
     platform_test_silence_watches(!is_system_asked);
     platform_test_set_watch_start_delay(is_system_asked ? DELAY_HELD : 0);
 }
@@ -168,9 +169,9 @@ static void test_start_cost() {
         for (uint32_t is_delayed = 0; is_delayed < 2; is_delayed += 1) {
             platform_test_set_watch_start_delay(is_delayed != 0 ? 10ull * 1000000000ull : 0);
             uint64_t start = time_now_nanoseconds();
-            uint64_t processor_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+            uint64_t processor_start = test_thread_time_nanoseconds();
             app_begin(800, 480, 1.0f, &directory, 1);
-            processor_times[is_delayed][round] = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - processor_start;
+            processor_times[is_delayed][round] = test_thread_time_nanoseconds() - processor_start;
             elapsed_times[is_delayed][round] = time_now_nanoseconds() - start;
             CHECK(project_of(directory) != INVALID_INDEX && base_commit_is(project_of(directory), top, "HEAD"));
             if (is_delayed != 0) CHECK(platform_test_asked_watch_start_count() == 0);

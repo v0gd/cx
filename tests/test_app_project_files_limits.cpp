@@ -170,7 +170,7 @@ static void test_depth_limit_reached_exactly() {
             CHECK(mkdir("d", 0755) == 0 && chdir("d") == 0);
             CHECK(test_file_write(string_literal("f"), {}));
         }
-        CHECK(chdir("/") == 0);
+        CHECK(chdir(test_c_string(files.directory)) == 0);
         ProjectFileIndex index = {};
         CHECK(index_build(&index, root, nullptr, nullptr) == ProjectFileBuildResult::Built);
         CHECK(index_is_consistent(&index) && index.is_complete);
@@ -207,7 +207,7 @@ static void test_work_tree_at_every_depth() {
         if (depth == PROJECT_FILE_DEPTH_LIMIT - 1)
             CHECK(test_file_write(string_literal(".gitignore"), string_literal("f\n")));
     }
-    CHECK(chdir("/") == 0);
+    CHECK(chdir(test_c_string(files.directory)) == 0);
     ProjectFileIndex index = {};
     CHECK(index_build(&index, root, nullptr, nullptr) == ProjectFileBuildResult::Built);
     CHECK(index_is_consistent(&index) && index.is_complete && !index.is_truncated && index.has_ignore_rules);
@@ -252,9 +252,14 @@ static void test_path_limit_reached_exactly() {
     CHECK(path_size == PATH_MAX - 1 && level_count >= 4);
     memset(name, 'z', 255);
     name[255] = 0;
-    CHECK(test_file_write(string_from_c_string(name), {}));
-    CHECK(mkdir("d", 0755) == 0 && test_file_write(string_literal("d/unreachable"), {}));
-    CHECK(chdir("/") == 0);
+    // No path from the root reaches these two, so test_file_write cannot tell where they lie. The
+    // directories on the way were made above, one by one, in the directory of this test.
+    int32_t descriptor = open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    CHECK(descriptor >= 0 && close(descriptor) == 0);
+    CHECK(mkdir("d", 0755) == 0);
+    descriptor = open("d/unreachable", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    CHECK(descriptor >= 0 && close(descriptor) == 0);
+    CHECK(chdir(test_c_string(files.directory)) == 0);
 
     ProjectFileIndex index = {};
     CHECK(index_build(&index, root, nullptr, nullptr) == ProjectFileBuildResult::Built);
@@ -333,6 +338,20 @@ static void test_no_descriptor_stays_open() {
         cancelled_count += result == ProjectFileBuildResult::Cancelled ? 1 : 0;
         project_file_index_destroy(&index);
     }
+    // On a busy machine every request of the 250 rounds above can come after its build ended.
+    // Then more builds are run until one request comes in time.
+    start = time_now_nanoseconds();
+    while (cancelled_count == 250 && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
+        cancel_control.is_cancel_requested.store(false);
+        cancel_delay_nanoseconds.store(random_next(&seed) % (build_nanoseconds / 4 + 1));
+        pthread_t thread = {};
+        CHECK(pthread_create(&thread, nullptr, cancel_thread_entry, nullptr) == 0);
+        ProjectFileBuildResult result = index_build(&index, root, nullptr, &cancel_control);
+        pthread_join(thread, nullptr);
+        CHECK(result == ProjectFileBuildResult::Built || result == ProjectFileBuildResult::Cancelled);
+        cancelled_count += result == ProjectFileBuildResult::Cancelled ? 1 : 0;
+        project_file_index_destroy(&index);
+    }
     CHECK(cancelled_count > 250 && cancelled_count < 750);
     CHECK(open_descriptor_count() == descriptor_count);
     arena_rewind(arena, 0);
@@ -362,10 +381,11 @@ static void test_cancellation_while_rules_are_applied() {
     project_file_index_destroy(&index);
 
     // Without a look inside the directory the build would end as Built: it has one directory.
-    // The thread that cancels can be late on a busy machine, so it gets more than one try.
+    // The thread that cancels can be late on a busy machine, so it is tried until it is in time.
     bool is_cancelled = false;
     uint64_t cancelled_nanoseconds = 0;
-    for (uint32_t attempt = 0; attempt < 8 && !is_cancelled; attempt += 1) {
+    uint64_t attempts_start = time_now_nanoseconds();
+    while (!is_cancelled && test_seconds_since(attempts_start) < TEST_PATIENCE_SECONDS) {
         pthread_t thread = {};
         cancel_control.is_cancel_requested.store(false);
         cancel_delay_nanoseconds.store(whole_nanoseconds / 8);

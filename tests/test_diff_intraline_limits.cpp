@@ -439,16 +439,17 @@ constexpr uint64_t TIME_BOUND_NANOSECONDS = 20 * 1000 * 1000;
 constexpr uint64_t TIME_BOUND_NANOSECONDS = 250 * 1000 * 1000;
 #endif
 
-static uint64_t intraline_measure(String base_line, String document_line, Arena *arena) {
+static TestTimes intraline_measure(String base_line, String document_line, Arena *arena) {
     uint32_t repeat_count = memory_is_guarded() ? 2 : 100;
     uint64_t arena_mark = arena->used_size;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
         IntralineDiff diff = {};
         diff_intraline(base_line, document_line, arena, &diff);
         arena_rewind(arena, arena_mark);
     }
-    return (time_now_nanoseconds() - start_time) / repeat_count;
+    TestTimes times = test_times_since(start);
+    return {times.clock_nanoseconds / repeat_count, times.thread_nanoseconds / repeat_count};
 }
 
 // Words made so that the low 16 bits of their hash_bytes values are equal: whatever a table does
@@ -490,9 +491,9 @@ static void test_words_with_colliding_hashes() {
     printf("diff_intraline, 16 KB of words with colliding hashes, first and last word changed: %u and %u ranges\n",
            diff.base_range_count, diff.document_range_count);
     arena_rewind(&arena, 0);
-    uint64_t nanoseconds = intraline_measure(base_line, document_line, &arena);
-    printf("diff_intraline, 16 KB of words with colliding hashes: %llu ns\n", (unsigned long long)nanoseconds);
-    CHECK(memory_is_guarded() || nanoseconds < TIME_BOUND_NANOSECONDS);
+    TestTimes times = intraline_measure(base_line, document_line, &arena);
+    printf("diff_intraline, 16 KB of words with colliding hashes: %llu ns\n", (unsigned long long)times.clock_nanoseconds);
+    CHECK(memory_is_guarded() || times.thread_nanoseconds < TIME_BOUND_NANOSECONDS);
 
     // The same words when each stands once in a short line: all are found equal.
     base.size = 0;

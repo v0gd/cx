@@ -196,14 +196,22 @@ static void run_rounds(uint64_t seed, uint32_t round_count, uint32_t delay_limit
     uint32_t damaged_round_count = 0;
     uint32_t recovery_round_count = 0;
     uint32_t highest_content_index = 0;
-    for (uint32_t round = 0; round < round_count; round += 1) {
+    uint64_t delay_limit_microseconds = (uint64_t)delay_limit_milliseconds * 1000;
+    uint64_t rounds_start = time_now_nanoseconds();
+    for (uint32_t round = 0;; round += 1) {
+        if (round >= round_count) {
+            // On a busy machine the program can take longer to start than every delay lasted, so
+            // that no round was killed while it saved. Then rounds with longer delays are added.
+            if (round_count < 20 || saved_round_count > 0 || test_seconds_since(rounds_start) > TEST_PATIENCE_SECONDS) break;
+            delay_limit_microseconds = minimum<uint64_t>(delay_limit_microseconds * 2, 20000000);
+        }
         uint64_t used_size = files.arena.used_size;
         CHECK(test_file_write(file_path, base_content));
         if (is_rewrite_in_place) CHECK(link(test_c_string(file_path), test_c_string(second_name_path)) == 0);
         pid_t child = start_program(script_path);
         CHECK(child > 0);
         if (child <= 0) return;
-        usleep((useconds_t)(random_next(&seed) % ((uint64_t)delay_limit_milliseconds * 1000)));
+        usleep((useconds_t)(random_next(&seed) % delay_limit_microseconds));
         kill(child, SIGKILL);
         TestChildOutcome outcome = test_child_wait(child);
         // A program that ran through its script before the signal came has saved everything.

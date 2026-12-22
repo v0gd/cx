@@ -40,13 +40,19 @@ inline void test_git_environment_set(String home_path) {
     unsetenv("GIT_INDEX_FILE");
     unsetenv("GIT_OBJECT_DIRECTORY");
     unsetenv("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-    unsetenv("GIT_CEILING_DIRECTORIES");
     arena_destroy(&arena);
 }
 
-// Runs a shell command in `directory`. Its standard output, up to `output_capacity` bytes, is
-// returned in `arena`. Returns the exit status.
+// Runs a shell command in `directory`, which must be a test directory or lie inside one. Its
+// standard output, up to `output_capacity` bytes, is returned in `arena`. Returns the exit status,
+// or -1 when the command was not run.
 inline int32_t test_git_command_run(Arena *arena, String directory, String command, uint64_t output_capacity, String *output) {
+    if (output != nullptr) *output = {};
+    if (!test_path_is_inside_test_directory(directory)) {
+        fprintf(stderr, "test_git_command_run: \"%.*s\" is not inside a test directory: the command is not run\n",
+                (int)minimum<uint64_t>(directory.size, 1024), (const char *)directory.data);
+        return -1;
+    }
     Arena command_arena = arena_create(TEST_GIT_COMMAND_SIZE_LIMIT + directory.size + 64);
     StringBuilder builder = string_builder_create(TEST_GIT_COMMAND_SIZE_LIMIT + directory.size + 32, &command_arena);
     string_builder_append(&builder, string_literal("cd '"));

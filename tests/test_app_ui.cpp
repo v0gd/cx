@@ -3833,13 +3833,17 @@ static void test_measurements() {
     ordinary_frame_build(&fixture, &ordinary_field, nullptr, 0);
     uint64_t ordinary_quiet_nanoseconds = UINT64_MAX;
     uint64_t ordinary_busy_nanoseconds = UINT64_MAX;
+    // Beside each time that a CHECK judges, the processor time of this thread: that is judged.
+    uint64_t ordinary_busy_thread_nanoseconds = UINT64_MAX;
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
         uint64_t start = time_now_nanoseconds();
         ordinary_frame_build(&fixture, &ordinary_field, nullptr, 0);
         ordinary_quiet_nanoseconds = minimum(ordinary_quiet_nanoseconds, time_now_nanoseconds() - start);
-        start = time_now_nanoseconds();
+        TestTimes start_times = test_times_now();
         ordinary_frame_build(&fixture, &ordinary_field, ordinary_events, 4);
-        ordinary_busy_nanoseconds = minimum(ordinary_busy_nanoseconds, time_now_nanoseconds() - start);
+        TestTimes times = test_times_since(start_times);
+        ordinary_busy_nanoseconds = minimum(ordinary_busy_nanoseconds, times.clock_nanoseconds);
+        ordinary_busy_thread_nanoseconds = minimum(ordinary_busy_thread_nanoseconds, times.thread_nanoseconds);
     }
     CHECK(fixture.ui.items.count > 200 && fixture.ui.items.count < 400 && !fixture.list.is_truncated);
     printf("ordinary frame of %llu items (%llu instances): %llu us at rest, %llu us with four events\n",
@@ -3849,13 +3853,16 @@ static void test_measurements() {
     // The frame at both limits, as bare items and as buttons, and what the events add to it.
     for (uint32_t pass = 0; pass < 2; pass += 1) {
         uint64_t limit_nanoseconds[2] = {UINT64_MAX, UINT64_MAX};
+        uint64_t limit_thread_nanoseconds[2] = {UINT64_MAX, UINT64_MAX};
         limit_frame_build(&fixture, false, pass == 1);
         for (uint32_t repeat = 0; repeat < (memory_is_guarded() ? 1u : 5u); repeat += 1) {
             for (uint32_t is_with_events = 0; is_with_events < 2; is_with_events += 1) {
-                uint64_t start = time_now_nanoseconds();
+                TestTimes start_times = test_times_now();
                 limit_frame_build(&fixture, is_with_events == 1, pass == 1);
-                limit_nanoseconds[is_with_events] =
-                    minimum(limit_nanoseconds[is_with_events], time_now_nanoseconds() - start);
+                TestTimes times = test_times_since(start_times);
+                limit_nanoseconds[is_with_events] = minimum(limit_nanoseconds[is_with_events], times.clock_nanoseconds);
+                limit_thread_nanoseconds[is_with_events] =
+                    minimum(limit_thread_nanoseconds[is_with_events], times.thread_nanoseconds);
                 CHECK(fixture.ui.items.count == UI_ITEM_LIMIT && !fixture.list.is_truncated);
                 CHECK(fixture.ui.pointer_event_count == (is_with_events == 1 ? UI_POINTER_EVENT_LIMIT : 0u));
             }
@@ -3865,9 +3872,9 @@ static void test_measurements() {
                (unsigned long long)(limit_nanoseconds[0] / 1000), (unsigned long long)(limit_nanoseconds[1] / 1000),
                UI_POINTER_EVENT_LIMIT);
         // A gross bound: an accidental product of items, events and items would take a minute.
-        if (!memory_is_guarded()) CHECK(limit_nanoseconds[1] < 2000ull * 1000 * 1000);
+        if (!memory_is_guarded()) CHECK(limit_thread_nanoseconds[1] < 2000ull * 1000 * 1000);
     }
-    if (!memory_is_guarded()) CHECK(ordinary_busy_nanoseconds < 20ull * 1000 * 1000);
+    if (!memory_is_guarded()) CHECK(ordinary_busy_thread_nanoseconds < 20ull * 1000 * 1000);
 
     // A frame with 2000 items and 200 buttons: without events, and with a move, a press and a release.
     PlatformEvent events[3] = {event_move(1000.0f, 1000.0f), event_press(95.0f, 25.0f, PointerButton::Left, 1, 0),
@@ -3875,12 +3882,15 @@ static void test_measurements() {
     measured_frame_build(&fixture, nullptr, 0);
     uint64_t quiet_nanoseconds = UINT64_MAX;
     uint64_t busy_nanoseconds = UINT64_MAX;
+    uint64_t quiet_thread_nanoseconds = UINT64_MAX;
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start_times = test_times_now();
         uint32_t activated_count = measured_frame_build(&fixture, nullptr, 0);
-        quiet_nanoseconds = minimum(quiet_nanoseconds, time_now_nanoseconds() - start);
+        TestTimes times = test_times_since(start_times);
+        quiet_nanoseconds = minimum(quiet_nanoseconds, times.clock_nanoseconds);
+        quiet_thread_nanoseconds = minimum(quiet_thread_nanoseconds, times.thread_nanoseconds);
         CHECK(activated_count == 0);
-        start = time_now_nanoseconds();
+        uint64_t start = time_now_nanoseconds();
         activated_count = measured_frame_build(&fixture, events, 3);
         busy_nanoseconds = minimum(busy_nanoseconds, time_now_nanoseconds() - start);
         CHECK(activated_count == 1);
@@ -3925,15 +3935,18 @@ static void test_measurements() {
     uint32_t event_count = 200;
     uint64_t move_nanoseconds = UINT64_MAX;
     uint64_t scroll_nanoseconds = UINT64_MAX;
+    uint64_t move_thread_nanoseconds = UINT64_MAX;
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
         frame_begin(&fixture);
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start_times = test_times_now();
         for (uint32_t index = 0; index < event_count; index += 1) {
             PlatformEvent event = event_move(index % 2 == 0 ? 5.0f : 1100.0f, index % 2 == 0 ? 3.0f : 750.0f);
             ui_handle_event(&fixture.ui, &event);
         }
-        move_nanoseconds = minimum(move_nanoseconds, time_now_nanoseconds() - start);
-        start = time_now_nanoseconds();
+        TestTimes times = test_times_since(start_times);
+        move_nanoseconds = minimum(move_nanoseconds, times.clock_nanoseconds);
+        move_thread_nanoseconds = minimum(move_thread_nanoseconds, times.thread_nanoseconds);
+        uint64_t start = time_now_nanoseconds();
         for (uint32_t index = 0; index < event_count; index += 1) {
             PlatformEvent event = event_scroll(index % 2 == 0 ? 5.0f : 1100.0f, index % 2 == 0 ? 3.0f : 750.0f, 0.0f, 1.0f,
                                                ScrollPhase::Single, false);
@@ -3952,8 +3965,8 @@ static void test_measurements() {
            (double)scroll_nanoseconds / 1000.0 / (double)event_count);
     // Gross bounds only: fifty times what an M3 takes, to catch an accidental quadratic.
     if (!memory_is_guarded()) {
-        CHECK(quiet_nanoseconds < 50ull * 1000 * 1000);
-        CHECK(move_nanoseconds / event_count < 5ull * 1000 * 1000);
+        CHECK(quiet_thread_nanoseconds < 50ull * 1000 * 1000);
+        CHECK(move_thread_nanoseconds / event_count < 5ull * 1000 * 1000);
     }
 
     // ui_text_field_handle_key on a full field of ASCII and on one of emoji: moving by cluster, by
@@ -4027,6 +4040,7 @@ static void test_measurements() {
     CHECK(harness.field.size == UI_TEXT_FIELD_SIZE_LIMIT);
     uint64_t field_nanoseconds = UINT64_MAX;
     uint64_t pressed_field_nanoseconds = UINT64_MAX;
+    uint64_t pressed_field_thread_nanoseconds = UINT64_MAX;
     uint64_t word_nanoseconds = UINT64_MAX;
     float press_x = harness.rectangle.x + harness.rectangle.width / 2.0f;
     float press_y = harness.rectangle.y + harness.rectangle.height / 2.0f;
@@ -4044,9 +4058,11 @@ static void test_measurements() {
                                                  : event_release(press_x, press_y, PointerButton::Left);
             CHECK(ui_handle_event(&fixture.ui, &event));
         }
-        start = time_now_nanoseconds();
+        TestTimes start_times = test_times_now();
         ui_text_field(&fixture.ui, harness.id, harness.rectangle, &harness.field, true, {});
-        pressed_field_nanoseconds = minimum(pressed_field_nanoseconds, time_now_nanoseconds() - start);
+        TestTimes times = test_times_since(start_times);
+        pressed_field_nanoseconds = minimum(pressed_field_nanoseconds, times.clock_nanoseconds);
+        pressed_field_thread_nanoseconds = minimum(pressed_field_thread_nanoseconds, times.thread_nanoseconds);
         ui_end_frame(&fixture.ui);
         CHECK(harness.field.anchor_offset == 0 && harness.field.caret_offset == harness.field.size);
 
@@ -4064,7 +4080,7 @@ static void test_measurements() {
            UI_POINTER_EVENT_LIMIT);
     printf("ui_text_field_handle_key on them: %.1f us for a word move back, one forward, a backspace and an insertion\n",
            (double)word_nanoseconds / 1000.0);
-    if (!memory_is_guarded()) CHECK(pressed_field_nanoseconds < 200ull * 1000 * 1000);
+    if (!memory_is_guarded()) CHECK(pressed_field_thread_nanoseconds < 200ull * 1000 * 1000);
     fixture_destroy(&fixture);
 }
 

@@ -100,8 +100,8 @@ static void test_watch_flood() {
         CHECK(tab_open(&app, project_index, paths[index]) != INVALID_INDEX);
     }
     CHECK(run("wait") && used_document_count() == APP_DOCUMENT_LIMIT);
-    // The real watch has reported the files that were just made; what follows is counted alone.
-    usleep(600000);
+    // The watches of this test are silent: the making of the files is not reported, and what
+    // follows is counted alone.
     CHECK(run("wait"));
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 16) {
         CHECK(test_file_write(paths[index], string_literal("changed behind the editor\n")));

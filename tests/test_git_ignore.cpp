@@ -2024,14 +2024,15 @@ static void test_work_limit(IgnoreFixture *fixture) {
     git_ignore_enter_directory(&ignore, string_literal("x"));
     CHECK(git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 2030, string_literal("c")), false));
     CHECK(!git_ignore_is_ignored(&ignore, repeated_bytes(arena, 'a', 5000, string_literal("c")), false));
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     constexpr uint32_t CALL_COUNT = 200;
     String long_name = repeated_bytes(arena, 'a', 5000, string_literal("c"));
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
-    uint64_t call_nanoseconds = (time_now_nanoseconds() - start_time) / CALL_COUNT;
+    TestTimes call_times = test_times_since(start_times);
+    uint64_t call_nanoseconds = call_times.clock_nanoseconds / CALL_COUNT;
     printf("git_ignore: a match given up at the work limit takes %llu ns\n", (unsigned long long)call_nanoseconds);
     // Generous: a step is a few instructions, so fifty times the 100 thousand steps still fit.
-    CHECK(call_nanoseconds < 50ull * 1000 * 1000);
+    CHECK(call_times.thread_nanoseconds / CALL_COUNT < 50ull * 1000 * 1000);
     git_ignore_destroy(&ignore);
 }
 
@@ -2186,13 +2187,14 @@ static void test_call_work_limit(IgnoreFixture *fixture) {
     CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
     CHECK(ignore.is_truncated);
     constexpr uint32_t CALL_COUNT = 5;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     for (uint32_t call = 0; call < CALL_COUNT; call += 1) CHECK(!git_ignore_is_ignored(&ignore, long_name, false));
-    uint64_t call_nanoseconds = (time_now_nanoseconds() - start_time) / CALL_COUNT;
+    TestTimes call_times = test_times_since(start_times);
+    uint64_t call_nanoseconds = call_times.clock_nanoseconds / CALL_COUNT;
     printf("git_ignore: a call given up at the work limit, with %u patterns that take 60000 steps each, takes %llu ns\n", PATTERN_COUNT,
            (unsigned long long)call_nanoseconds);
     // Generous, as in test_work_limit: without the limit of a call this is fifty times as much.
-    CHECK(call_nanoseconds < 2000ull * 1000 * 1000);
+    CHECK(call_times.thread_nanoseconds / CALL_COUNT < 2000ull * 1000 * 1000);
     git_ignore_destroy(&ignore);
 
     // A "**/" that finds no directory to span looks through the rest of the name for a '/', and

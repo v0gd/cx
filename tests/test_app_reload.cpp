@@ -38,6 +38,43 @@ static uint64_t main_caret_line(const Tab *tab, const Document *document) {
     return document_line_at_offset(document, tab->view.selections.items[tab->view.main_selection_index].caret_offset);
 }
 
+// Changes the file of the active document and runs frames until a reload of it is being read, so
+// that what the test does next meets a reload job that has not been taken. A worker can finish the
+// reload before the frame that started it has ended; the application takes it in that same frame,
+// the document is reloaded, and the same is tried with the next change of the file, for as long as a
+// busy machine can keep that up. False when no reload was ever met while it was read.
+static bool reload_begin_reading(String path) {
+    AppDocument *entry = active_entry();
+    uint64_t start = time_now_nanoseconds();
+    for (uint32_t attempt = 0; test_seconds_since(start) < TEST_PATIENCE_SECONDS; attempt += 1) {
+        StringBuilder content = string_builder_create(64, &files.arena);
+        string_builder_append(&content, string_literal("changed on disk "));
+        string_builder_append_uint64(&content, attempt);
+        string_builder_append_byte(&content, '\n');
+        uint32_t generation = entry->generation;
+        if (!test_file_write(path, string_builder_string(&content))) return false;
+        send_focus();
+        while (entry->load_job_index == INVALID_INDEX && app.jobs.started_count > 0) app_run_frame(&app, nullptr, 0);
+        if (entry->load_job_index != INVALID_INDEX) return true;
+        // No reload at all would be a failure of its own: the document must have followed the file.
+        if (!run("wait") || entry->generation != generation + 1 || !document_is(string_builder_string(&content))) return false;
+    }
+    return false;
+}
+
+// The bytes of the active document with `text` inserted at the caret of the active tab.
+static String document_with_typed(const char *text) {
+    AppDocument *entry = active_entry();
+    const Tab *tab = &app.tabs[app_active_tab(&app)];
+    uint64_t caret_offset = tab->view.selections.items[tab->view.main_selection_index].caret_offset;
+    String bytes = document_bytes(&entry->document, &files.arena);
+    StringBuilder typed = string_builder_create(bytes.size + strlen(text) + 1, &files.arena);
+    string_builder_append(&typed, string_slice(bytes, 0, caret_offset));
+    string_builder_append(&typed, string_from_c_string(text));
+    string_builder_append(&typed, string_slice(bytes, caret_offset, bytes.size));
+    return string_builder_string(&typed);
+}
+
 static String numbered_lines(uint32_t first, uint32_t count) {
     StringBuilder text = string_builder_create(16ull * count + 16, &files.arena);
     for (uint32_t line = 0; line < count; line += 1) {
@@ -121,14 +158,12 @@ static void test_reload_from_watch() {
     CHECK(run("wait") && deep->generation == 2 && top->generation == 2);
     CHECK(string_equals(document_bytes(&top->document, &files.arena), string_literal("top 3\n")));
 
-    // The real watch: the platform reports the change by itself within a few seconds.
+    // The change reported as the system reports it to the watch of the project: the directory of
+    // the file. What the system itself reports has tests/test_app_system_watches.cpp.
     CHECK(test_file_write(paths[2], string_literal("deep 4\n")));
-    uint64_t start = time_now_nanoseconds();
-    static PlatformEvent events[64];
-    while (deep->generation == 2 && time_now_nanoseconds() - start < 20000000000ull) {
-        uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(64, app_event_capacity(&app)), 0.05);
-        app_run_frame(&app, events, event_count);
-    }
+    app_report_change(paths[2]);
+    app_run_platform_frame(0.0);
+    CHECK(run("wait") && top->generation == 2);
     CHECK(deep->generation == 3 && document_is(string_literal("deep 4\n")));
     app_end();
 }
@@ -162,19 +197,18 @@ static void test_changed_with_unsaved_changes() {
     CHECK(test_file_equals(path, string_literal("theirs\nagain\nlonger\n")));
 
     // Typed while the reload was reading the file: the document stays and the notice comes instead.
-    CHECK(test_file_write(path, string_literal("read while typing\n")));
-    send_focus();
-    while (entry->load_job_index == INVALID_INDEX && app.jobs.started_count > 0) app_run_frame(&app, nullptr, 0);
-    CHECK(entry->load_job_index != INVALID_INDEX);
-    CHECK(run("text typed \nwait") && document_is(string_literal("theirs\nagaintyped \nlonger\n")));
-    CHECK(entry->generation == 1 && message_starts_with("edited.txt changed on disk and has unsaved changes here"));
+    CHECK(reload_begin_reading(path));
+    uint32_t generation = entry->generation;
+    String typed = document_with_typed("typed ");
+    CHECK(run("text typed \nwait") && document_is(typed));
+    CHECK(entry->generation == generation && message_starts_with("edited.txt changed on disk and has unsaved changes here"));
     CHECK(entry->job_count == 0 && !entry->has_reloaded_document && entry->reloaded_document.size == 0);
     // A check during a save does not take the save's own file for a change.
     CHECK(run("key Command+S\nwait\nanswer Overwrite") && entry->save_job_index != INVALID_INDEX);
     send_focus();
-    CHECK(run("wait") && message_is("saved edited.txt") && entry->generation == 1);
+    CHECK(run("wait") && message_is("saved edited.txt") && entry->generation == generation);
     send_focus();
-    CHECK(run("wait") && message_is("saved edited.txt") && entry->generation == 1);
+    CHECK(run("wait") && message_is("saved edited.txt") && entry->generation == generation && document_is(typed));
     app_end();
 }
 
@@ -290,12 +324,11 @@ static void test_reload_waits() {
     CHECK(entry->save_job_index == INVALID_INDEX && test_file_equals(path, string_literal("xsecond\n")));
     // Saved while a reload was reading the file: what the reload read is older than the file now,
     // so it is dropped, and the document stays what was saved.
+    CHECK(reload_begin_reading(path));
     uint32_t generation_before = entry->generation;
-    CHECK(test_file_write(path, string_literal("from outside\n")));
-    send_focus();
-    while (entry->load_job_index == INVALID_INDEX && app.jobs.started_count > 0) app_run_frame(&app, nullptr, 0);
-    CHECK(entry->load_job_index != INVALID_INDEX && run("text y\nkey Command+S\nwait\nanswer Overwrite\nwait"));
-    CHECK(document_is(string_literal("xysecond\n")) && test_file_equals(path, string_literal("xysecond\n")));
+    String saved = document_with_typed("y");
+    CHECK(run("text y\nkey Command+S\nwait\nanswer Overwrite\nwait"));
+    CHECK(document_is(saved) && test_file_equals(path, saved));
     CHECK(entry->generation == generation_before && !entry->has_reloaded_document && !entry->is_reload_outdated);
     CHECK(!app_document_is_unsaved(&app, document_index) && entry->job_count == 0 && message_is("saved held.txt"));
     // Asked for while the first load still runs, there is nothing to reload yet.
@@ -309,7 +342,7 @@ static void test_reload_waits() {
     // A forced reload of a document that is not unsaved and whose file did not change.
     uint32_t generation = entry->generation;
     CHECK(app_document_reload(&app, document_index) && run("wait") && entry->generation == generation + 1);
-    CHECK(message_is("reloaded held.txt") && document_is(string_literal("xysecond\n")));
+    CHECK(message_is("reloaded held.txt") && document_is(saved));
     app_end();
 }
 

@@ -22,12 +22,6 @@ constexpr bool IS_OPTIMIZED_BUILD = true;
 constexpr bool IS_OPTIMIZED_BUILD = false;
 #endif
 
-// The processor time this thread has used. Every time that a CHECK judges is taken with it: on a busy
-// machine a call that waited for a processor is not a slow call.
-inline uint64_t thread_time_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-}
-
 constexpr uint64_t MODEL_TEXT_SIZE_LIMIT = 64ull << 20;
 constexpr uint64_t MODEL_BOUNDARY_LIMIT = 8ull << 20;
 constexpr uint64_t MODEL_SELECTION_LIMIT = 1ull << 16;
@@ -1858,10 +1852,10 @@ inline ViewResult fixture_execute(Fixture *fixture, ViewCommand command, bool sh
     fixture->action_argument = page_row_count;
     ViewResult expected = model_execute_command(fixture, command, should_extend_selection, page_row_count);
     if (!fixture->is_snapshot_off) view_snapshot_take(&fixture->snapshot, &fixture->view, &fixture->document);
-    uint64_t start_nanoseconds = thread_time_nanoseconds();
+    uint64_t start_nanoseconds = test_thread_time_nanoseconds();
     ViewResult result = view_execute_command(&fixture->view, &fixture->document, &fixture->layout, &fixture->options,
                                              command, should_extend_selection, page_row_count);
-    fixture->view_nanoseconds = thread_time_nanoseconds() - start_nanoseconds;
+    fixture->view_nanoseconds = test_thread_time_nanoseconds() - start_nanoseconds;
     if (result == ViewResult::Refused && !fixture->is_snapshot_off)
         view_snapshot_check(&fixture->snapshot, &fixture->view, &fixture->document);
     fixture_follow_hunks(fixture);

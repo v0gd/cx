@@ -2192,18 +2192,22 @@ static void test_merge_base_wide_commits() {
     CHECK(git_commit_read(&repository, random_id, &test_arena, &commit) == GitResult::Ok && commit.parent_count == PARENT_COUNT);
     // Two commits are read and no parent: what is timed is the making of the parents' nodes.
     uint64_t random_elapsed = UINT64_MAX;
+    uint64_t random_thread_elapsed = UINT64_MAX;
     for (uint32_t run = 0; run < 3; run += 1) {
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start = test_times_now();
         CHECK(test_merge_base_result(&repository, random_id, other_id, 2, &base_id) == GitResult::LimitExceeded);
-        random_elapsed = minimum(random_elapsed, time_now_nanoseconds() - start);
+        TestTimes times = test_times_since(start);
+        random_elapsed = minimum(random_elapsed, times.clock_nanoseconds);
+        random_thread_elapsed = minimum(random_thread_elapsed, times.thread_nanoseconds);
     }
     test_git_print_time("git_merge_base meets 50000 parents with random ids", random_elapsed);
     for (uint32_t equal_offset = 0; equal_offset <= 12; equal_offset += 4) {
         GitObjectId equal_id = test_wide_commit_write(path, PARENT_COUNT, 3 + equal_offset, true, equal_offset);
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start = test_times_now();
         CHECK(test_merge_base_result(&repository, equal_id, other_id, 2, &base_id) == GitResult::LimitExceeded);
-        uint64_t equal_elapsed = time_now_nanoseconds() - start;
-        CHECK(equal_elapsed < 10 * random_elapsed + 100000000);
+        TestTimes equal_times = test_times_since(start);
+        uint64_t equal_elapsed = equal_times.clock_nanoseconds;
+        CHECK(equal_times.thread_nanoseconds < 10 * random_thread_elapsed + 100000000);
         if (equal_offset == 0) test_git_print_time("git_merge_base meets 50000 parents that agree in 8 bytes", equal_elapsed);
     }
     // Absent parents end the walk as a boundary does, however many there are.
@@ -2912,14 +2916,16 @@ static void test_large_tree_and_merge_base() {
     uint64_t pread_count_before = git_pread_call_count.load();
     uint64_t list_mark = test_arena.used_size;
     uint64_t start = time_now_nanoseconds();
+    uint64_t thread_start = test_thread_time_nanoseconds();
     CHECK(git_tree_list_files(&repository, tree_id, &test_arena, &files, &listed_count, nullptr) == GitResult::Ok);
+    uint64_t thread_elapsed = test_thread_time_nanoseconds() - thread_start;
     uint64_t elapsed = time_now_nanoseconds() - start;
     CHECK(listed_count == file_count);
     snprintf(text, sizeof(text), "git_tree_list_files, %u files", file_count);
     test_git_print_time(text, elapsed);
     printf("  %-58s %10.0f files per second, %llu pread calls, %.1f MB of the arena\n", "", (double)file_count / ((double)elapsed / 1e9),
            (unsigned long long)(git_pread_call_count.load() - pread_count_before), (double)(test_arena.used_size - list_mark) / 1e6);
-    CHECK(elapsed < 20ull * 1000000000);
+    CHECK(thread_elapsed < 20ull * 1000000000);
     start = time_now_nanoseconds();
     uint32_t found_count = 0;
     for (uint32_t file_index = 0; file_index < listed_count; file_index += 1) {
@@ -2932,14 +2938,16 @@ static void test_large_tree_and_merge_base() {
     GitObjectId base_id;
     pread_count_before = git_pread_call_count.load();
     start = time_now_nanoseconds();
+    thread_start = test_thread_time_nanoseconds();
     CHECK(git_merge_base(&repository, first_id, second_id, UINT32_MAX, &base_id, nullptr) == GitResult::Ok);
+    thread_elapsed = test_thread_time_nanoseconds() - thread_start;
     elapsed = time_now_nanoseconds() - start;
     CHECK(git_object_id_equals(base_id, root_id) && repository.scratch.used_size == 0);
     snprintf(text, sizeof(text), "git_merge_base across %u commits", 2 * side_size + 1);
     test_git_print_time(text, elapsed);
     printf("  %-58s %10.0f commits per second, %.2f pread calls per commit\n", "", (double)(2 * side_size + 1) / ((double)elapsed / 1e9),
            (double)(git_pread_call_count.load() - pread_count_before) / (double)(2 * side_size + 1));
-    CHECK(elapsed < 60ull * 1000000000);
+    CHECK(thread_elapsed < 60ull * 1000000000);
     CHECK(git_merge_base(&repository, second_id, first_id, 2 * side_size + 1, &base_id, nullptr) == GitResult::Ok);
     CHECK(git_object_id_equals(base_id, root_id));
     CHECK(git_merge_base(&repository, first_id, second_id, 2 * side_size, &base_id, nullptr) == GitResult::LimitExceeded);

@@ -700,12 +700,13 @@ static void test_load_results() {
     CHECK(file_load(files.directory, NO_SIZE_LIMIT, &content, nullptr) == FileResult::IsDirectory);
     CHECK(content.memory == nullptr);
 
-    // A pipe that nobody writes to must not make the load wait for a writer.
+    // A pipe that nobody writes to must not make the load wait for a writer. No writer ever comes,
+    // so that the call returns at all is the evidence; the time only catches a wait that gives up.
     String pipe_path = test_path(&files, "pipe");
     CHECK(mkfifo(test_c_string(pipe_path), 0644) == 0);
     uint64_t start = time_now_nanoseconds();
     CHECK(file_load(pipe_path, NO_SIZE_LIMIT, &content, nullptr) == FileResult::NotRegularFile);
-    CHECK(test_seconds_since(start) < 10);
+    CHECK(test_seconds_since(start) < TEST_PATIENCE_SECONDS);
     CHECK(file_load(string_literal("/dev/null"), NO_SIZE_LIMIT, &content, nullptr) == FileResult::NotRegularFile);
     CHECK(content.memory == nullptr);
 
@@ -756,10 +757,11 @@ static void test_load_results() {
     unlink(test_c_string(probe_path));
     if (is_refusing && ftruncate(descriptor, (off_t)giant_size) == 0) {
         file_fault_is_clone_refused = true;
-        start = time_now_nanoseconds();
+        // A copy that was begun would cost this thread processor time, however busy the machine is.
+        uint64_t thread_start = test_thread_time_nanoseconds();
         CHECK(file_load(giant_path, NO_SIZE_LIMIT, &content, nullptr) == FileResult::NoSpace);
         file_fault_is_clone_refused = false;
-        CHECK(test_seconds_since(start) < 10);
+        CHECK(test_thread_time_nanoseconds() - thread_start < 10ull * 1000000000);
         CHECK(content.memory == nullptr);
         CHECK(file_load(giant_path, giant_size - 1, &content, nullptr) == FileResult::TooLarge);
     } else {
@@ -851,9 +853,10 @@ static void test_read_all() {
     CHECK(file_read_all(files.directory, 1 << 20, &arena, &content) == FileResult::IsDirectory);
     String pipe_path = test_path(&files, "pipe");
     CHECK(mkfifo(test_c_string(pipe_path), 0644) == 0);
+    // As in test_load_errors: that the call returns is the evidence that it waits for no writer.
     uint64_t start = time_now_nanoseconds();
     CHECK(file_read_all(pipe_path, 100, &arena, &content) == FileResult::NotRegularFile);
-    CHECK(test_seconds_since(start) < 10);
+    CHECK(test_seconds_since(start) < TEST_PATIENCE_SECONDS);
     if (geteuid() != 0) {
         CHECK(chmod(test_c_string(path), 0) == 0);
         CHECK(file_read_all(path, 100, &arena, &content) == FileResult::AccessDenied);
@@ -917,7 +920,8 @@ static void test_directory_list() {
     CHECK(symlink("sub", test_c_string(path_join(directory, string_literal("link-to-directory"), &files.arena))) == 0);
     CHECK(symlink("nowhere", test_c_string(path_join(directory, string_literal("link-to-nothing"), &files.arena))) == 0);
     CHECK(symlink("link-to-file", test_c_string(path_join(directory, string_literal("link-to-link"), &files.arena))) == 0);
-    CHECK(symlink("/dev/null", test_c_string(path_join(directory, string_literal("link-to-device"), &files.arena))) == 0);
+    // A link to what is neither a file nor a directory: the pipe below, so that no link leaves the directory of the test.
+    CHECK(symlink("pipe", test_c_string(path_join(directory, string_literal("link-to-pipe"), &files.arena))) == 0);
     CHECK(mkfifo(test_c_string(path_join(directory, string_literal("pipe"), &files.arena)), 0644) == 0);
     constexpr uint32_t ENTRY_COUNT = 10;
 
@@ -931,7 +935,7 @@ static void test_directory_list() {
     CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-directory")), DirectoryEntryKind::Directory, true));
     CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-nothing")), DirectoryEntryKind::Other, true));
     CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-link")), DirectoryEntryKind::File, true));
-    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-device")), DirectoryEntryKind::Other, true));
+    CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("link-to-pipe")), DirectoryEntryKind::Other, true));
     CHECK(directory_entry_is(directory_entry_find(entries, entry_count, string_from_c_string("pipe")), DirectoryEntryKind::Other, false));
     CHECK(directory_entry_find(entries, entry_count, string_literal(".")) == nullptr);
     CHECK(directory_entry_find(entries, entry_count, string_literal("..")) == nullptr);

@@ -652,9 +652,9 @@ static void test_clipboard() {
         }
         CHECK(platform_write_clipboard_text({large, EDITING_CLIPBOARD_SIZE_LIMIT}) == ClipboardResult::Ok);
         uint64_t size_before = active_entry()->document.size;
-        uint64_t paste_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+        uint64_t paste_start = test_thread_time_nanoseconds();
         send_key(Key::V, MODIFIER_COMMAND);
-        uint64_t paste_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - paste_start;
+        uint64_t paste_nanoseconds = test_thread_time_nanoseconds() - paste_start;
         uint64_t size_after = active_entry()->document.size;
         bool is_pasted = size_after == size_before + caret_count * EDITING_CLIPBOARD_SIZE_LIMIT;
         bool is_refused = size_after == size_before && status_line_message(&app).size > 0;

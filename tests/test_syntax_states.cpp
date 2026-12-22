@@ -555,8 +555,13 @@ static bool long_document_states_are_exact(const LongDocument *document, const S
     return true;
 }
 
-static double milliseconds_since(uint64_t start_time) {
-    return (double)(time_now_nanoseconds() - start_time) / 1e6;
+static double milliseconds_since(TestTimes start_time) {
+    return (double)test_times_since(start_time).clock_nanoseconds / 1e6;
+}
+
+// What a CHECK judges: the processor time of this thread since `start_time`.
+static double thread_milliseconds_since(TestTimes start_time) {
+    return (double)test_times_since(start_time).thread_nanoseconds / 1e6;
 }
 
 // Far above what any step here takes, and far below what it would take if it were quadratic.
@@ -579,9 +584,10 @@ static void test_lines_that_all_open() {
         document.line_count = line_count;
         SyntaxStates states;
         syntax_states_create(&states, line_count);
-        uint64_t start_time = time_now_nanoseconds();
+        TestTimes start_time = test_times_now();
         uint64_t lexed_count = long_document_lex(&document, &states);
         double pass_time = milliseconds_since(start_time);
+        double pass_time_of_thread = thread_milliseconds_since(start_time);
         // Either the pass is done or it ran into the run limit; what it recorded is exact.
         uint64_t exact_line_count = states.is_truncated ? states.stale_ranges[0].first_line + 1 : line_count;
         CHECK(states.is_truncated || states.stale_range_count == 0);
@@ -589,7 +595,7 @@ static void test_lines_that_all_open() {
         // line whose end state found no room.
         CHECK(lexed_count == exact_line_count);
         CHECK(long_document_states_are_exact(&document, &states, exact_line_count));
-        CHECK(pass_time < PASS_TIME_LIMIT_MILLISECONDS);
+        CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
         printf("%-10.*s %llu lines of \"%.*s\": pass %8.2f ms, %llu runs%s\n", (int)language_name(document.language).size,
                (const char *)language_name(document.language).data, (unsigned long long)line_count, (int)document.lines[0].size,
                (const char *)document.lines[0].data, pass_time, (unsigned long long)states_run_count(&states),
@@ -612,15 +618,16 @@ static void test_run_limit() {
 
     SyntaxStates states;
     syntax_states_create(&states, line_count);
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_time = test_times_now();
     uint64_t lexed_count = long_document_lex(&document, &states);
     double pass_time = milliseconds_since(start_time);
+    double pass_time_of_thread = thread_milliseconds_since(start_time);
     CHECK(states.is_truncated && syntax_states_next_line(&states) == INVALID_LINE);
     CHECK(states_run_count(&states) == SYNTAX_RUN_LIMIT);
     // Every line from 1 to SYNTAX_RUN_LIMIT has a run, and the end state of the last of them found no room.
     CHECK(lexed_count == SYNTAX_RUN_LIMIT + 1 && states.stale_range_count == 1 && states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT);
     CHECK(long_document_states_are_exact(&document, &states, SYNTAX_RUN_LIMIT + 1));
-    CHECK(pass_time < PASS_TIME_LIMIT_MILLISECONDS);
+    CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
     printf("run limit: %llu lines alternating between two states: pass stops after %llu lines and %8.2f ms\n",
            (unsigned long long)line_count, (unsigned long long)lexed_count, pass_time);
 
@@ -672,14 +679,16 @@ static void test_run_limit() {
 // One change in `document` at its changed line, followed until nothing is stale. Prints what it cost.
 static void long_document_change_line(LongDocument *document, SyntaxStates *states, String changed_text, const char *what) {
     document->changed_text = changed_text;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_time = test_times_now();
     syntax_states_apply_change(states, document->changed_line, 0, 0);
     double change_time = milliseconds_since(start_time);
-    start_time = time_now_nanoseconds();
+    double change_time_of_thread = thread_milliseconds_since(start_time);
+    start_time = test_times_now();
     uint64_t lexed_count = long_document_lex(document, states);
     double lex_time = milliseconds_since(start_time);
+    double lex_time_of_thread = thread_milliseconds_since(start_time);
     CHECK(states->stale_range_count == 0 && !states->is_truncated);
-    CHECK(change_time + lex_time < PASS_TIME_LIMIT_MILLISECONDS);
+    CHECK(change_time_of_thread + lex_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
     printf("  %-46s apply_change %9.4f ms, lexing loop %9.4f ms for %llu lines, %llu runs\n", what, change_time, lex_time,
            (unsigned long long)lexed_count, (unsigned long long)states_run_count(states));
 }
@@ -702,12 +711,13 @@ static void test_javascript_without_semicolons() {
 
         SyntaxStates states;
         syntax_states_create(&states, line_count);
-        uint64_t start_time = time_now_nanoseconds();
+        TestTimes start_time = test_times_now();
         uint64_t lexed_count = long_document_lex(&document, &states);
         double pass_time = milliseconds_since(start_time);
+        double pass_time_of_thread = thread_milliseconds_since(start_time);
         CHECK(lexed_count == line_count - 1 && !states.is_truncated && states_run_count(&states) == 0);
         CHECK(long_document_states_are_exact(&document, &states, line_count));
-        CHECK(pass_time < PASS_TIME_LIMIT_MILLISECONDS);
+        CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
         printf("%.*s %llu lines without semicolons: pass %8.2f ms, %llu runs\n", (int)language_name(language).size,
                (const char *)language_name(language).data, (unsigned long long)line_count, pass_time,
                (unsigned long long)states_run_count(&states));
@@ -748,13 +758,14 @@ static void test_million_line_document() {
 
     SyntaxStates states;
     syntax_states_create(&states, line_count);
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_time = test_times_now();
     uint64_t lexed_count = long_document_lex(&document, &states);
     double pass_time = milliseconds_since(start_time);
+    double pass_time_of_thread = thread_milliseconds_since(start_time);
     CHECK(lexed_count == line_count - 1 && states.stale_range_count == 0 && !states.is_truncated);
     CHECK(states_run_count(&states) == (line_count + 39) / 50 + (line_count + 36) / 50);
     CHECK(long_document_states_are_exact(&document, &states, line_count));
-    CHECK(pass_time < PASS_TIME_LIMIT_MILLISECONDS);
+    CHECK(pass_time_of_thread < PASS_TIME_LIMIT_MILLISECONDS);
     printf("full pass over %llu lines (%.1f MB of C++): %8.2f ms, %.1f MB/s, %llu runs\n", (unsigned long long)line_count,
            (double)document.text.size / 1e6, pass_time, (double)document.text.size / 1e3 / maximum(pass_time, 0.001),
            (unsigned long long)states_run_count(&states));
@@ -788,7 +799,7 @@ static void test_costs_with_many_runs() {
     document.line_count = LINE_COUNT;
     SyntaxStates states;
     syntax_states_create(&states, LINE_COUNT);
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_time = test_times_now();
     long_document_lex(&document, &states);
     double pass_time = milliseconds_since(start_time);
     CHECK(states_run_count(&states) == LINE_COUNT - 1 && !states.is_truncated);
@@ -796,7 +807,7 @@ static void test_costs_with_many_runs() {
     double batch_times[3] = {};
     uint64_t random_state = 11;
     for (uint32_t order = 0; order < 3; order += 1) {
-        start_time = time_now_nanoseconds();
+        start_time = test_times_now();
         uint64_t lexed_count = 0;
         for (uint64_t index = 0; index < CHANGE_COUNT; index += 1) {
             uint64_t line = index * (LINE_COUNT / CHANGE_COUNT) + 7;
@@ -815,7 +826,7 @@ static void test_costs_with_many_runs() {
 
     constexpr uint64_t LOOKUP_COUNT = 1000000;
     uint64_t state_sum = 0;
-    start_time = time_now_nanoseconds();
+    start_time = test_times_now();
     for (uint64_t index = 0; index < LOOKUP_COUNT; index += 1) {
         state_sum += syntax_states_at_line(&states, random_next(&random_state) % LINE_COUNT).mode;
     }

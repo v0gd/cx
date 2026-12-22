@@ -66,14 +66,12 @@ static void test_settings_at_start() {
     CHECK(run("wait") && message_is(""));
     CHECK(status_has_item("tab characters") && !app.theme.is_dark && app.atlas.font_size == app.theme.font_size);
     CHECK(string_equals(app.theme.name, string_literal("light")));
-    // The watch itself reports the change within a few seconds.
+    // The change reported as the system reports it to the watch of the settings directory. What
+    // the system itself reports has tests/test_app_system_watches.cpp.
     write_settings("tab_width = 7\n");
-    uint64_t start = time_now_nanoseconds();
-    static PlatformEvent events[64];
-    while (app.settings.tab_width != 7 && time_now_nanoseconds() - start < 20000000000ull) {
-        uint32_t event_count = platform_wait_events(events, minimum<uint32_t>(64, app_event_capacity(&app)), 0.05);
-        app_run_frame(&app, events, event_count);
-    }
+    app_report_change(settings_path);
+    app_run_platform_frame(0.0);
+    CHECK(run("wait"));
     CHECK(app.settings.tab_width == 7 && app.theme.is_dark && status_has_item("4 spaces"));
     app_end();
 

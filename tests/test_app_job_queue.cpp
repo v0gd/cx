@@ -16,7 +16,7 @@
 // More than the machine has cores, so that workers are also descheduled in the middle of a call.
 constexpr uint32_t TEST_WORKER_LIMIT = 48;
 constexpr uint32_t TEST_COUNTER_COUNT = 8;
-constexpr uint64_t TEST_TIMEOUT_NANOSECONDS = 30ull * 1000 * 1000 * 1000;
+constexpr uint64_t TEST_TIMEOUT_NANOSECONDS = (uint64_t)(TEST_PATIENCE_SECONDS * 1e9);
 
 struct TestJob {
     uint32_t record_index;

@@ -406,22 +406,23 @@ static void test_many_hunks_timing() {
     uint64_t line_count = hunk_count * 4;
     uint64_t random_state = 7;
 
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     for (uint64_t change = 0; change < change_count; change++) {
         diff_hunks_apply_change(&hunks, random_next(&random_state) % hunk_count * 4, 0, 0);
     }
-    uint64_t inside_time = time_now_nanoseconds() - start_time;
+    uint64_t inside_time = test_times_since(start).clock_nanoseconds;
     CHECK(hunks.count == hunk_count && hunks_are_valid(&hunks, line_count, line_count));
 
-    start_time = time_now_nanoseconds();
+    start = test_times_now();
     for (uint64_t change = 0; change < change_count; change++) {
         diff_hunks_apply_change(&hunks, random_next(&random_state) % 64, 0, 1);
         line_count += 1;
     }
-    uint64_t shift_time = time_now_nanoseconds() - start_time;
+    TestTimes shift_times = test_times_since(start);
+    uint64_t shift_time = shift_times.clock_nanoseconds;
     CHECK(hunks_are_valid(&hunks, hunk_count * 4, line_count));
 
-    start_time = time_now_nanoseconds();
+    start = test_times_now();
     uint64_t applied_count = 0;
     for (uint64_t change = 0; change < change_count; change++) {
         uint64_t first_line = random_next(&random_state) % line_count;
@@ -432,7 +433,7 @@ static void test_many_hunks_timing() {
             applied_count += 1;
         }
     }
-    uint64_t random_time = time_now_nanoseconds() - start_time;
+    uint64_t random_time = test_times_since(start).clock_nanoseconds;
     CHECK(applied_count == change_count);
     CHECK(hunks_are_valid(&hunks, hunk_count * 4, line_count));
 
@@ -441,7 +442,7 @@ static void test_many_hunks_timing() {
            (unsigned long long)hunk_count, (unsigned long long)(inside_time / change_count),
            (unsigned long long)(shift_time / change_count), (unsigned long long)(random_time / change_count));
     // The unoptimized build needs about half a millisecond to move 100 thousand hunks.
-    CHECK(memory_is_guarded() || shift_time / change_count < 25000000);
+    CHECK(memory_is_guarded() || shift_times.thread_nanoseconds / change_count < 25000000);
     array_destroy(&hunks);
 }
 

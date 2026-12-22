@@ -128,6 +128,28 @@ static inline void commit_all(String directory, const char *message) {
     git(directory, "git add -A && git commit -q --allow-empty -m '%s'", message);
 }
 
+// A shell command as git() runs it, and then the report of what it changed on disk at and below
+// `directory` to the watches of the application, which are silent in a test: the directories the
+// system would name (app_report_tree_changes). The application takes the report with the next
+// frame that gets the events of the platform (pump_events, app_run_platform_frame).
+__attribute__((format(printf, 2, 3))) static inline void git_reported(String directory, const char *format, ...) {
+    char command[TEST_GIT_COMMAND_SIZE_LIMIT];
+    va_list arguments;
+    va_start(arguments, format);
+    int32_t size = vsnprintf(command, sizeof(command), format, arguments);
+    va_end(arguments);
+    ASSERT(size >= 0 && (uint64_t)size < sizeof(command));
+    uint64_t used_size = git_arena.used_size;
+    AppTreeState state = app_tree_state_take(directory, &git_arena);
+    git(directory, "%s", command);
+    app_report_tree_changes(&state, &git_arena);
+    arena_rewind(&git_arena, used_size);
+}
+
+static inline void commit_all_reported(String directory, const char *message) {
+    git_reported(directory, "git add -A && git commit -q --allow-empty -m '%s'", message);
+}
+
 static inline uint32_t project_of(String directory) {
     for (uint32_t index = 0; index < APP_PROJECT_LIMIT; index += 1) {
         if (app.projects[index].is_used && string_equals(project_path(&app, index), directory)) return index;
@@ -404,8 +426,8 @@ static inline const StatusItem *status_item_starting_with(const char *prefix) {
     return nullptr;
 }
 
-// The rounds of pump_events(50) a test waits for what a watch reports: two minutes, which the
-// system takes on a busy machine. A wait ends with the report.
+// The rounds of pump_events(50) a test waits for what follows from a report of a watch: two
+// minutes, for the jobs that a report starts on a busy machine. A wait ends when that is there.
 constexpr uint32_t WATCH_WAIT_ROUND_COUNT = 2400;
 
 // Runs frames with the events of the platform, the directory changes among them, for about
@@ -597,7 +619,8 @@ static inline uint32_t used_changed_list_count() {
 }
 
 // Runs frames with the events of the platform until the list of the project holds `count` changed
-// files, for 10 s at most: how a change in the work tree arrives, through the watch and the pause.
+// files, for two minutes at most: how a change in the work tree arrives, through the report of
+// the watch and the pause.
 static inline bool wait_for_changed_count(uint32_t project_index, uint32_t count) {
     uint64_t run_count = app.projects[project_index].git.list_run_count;
     for (uint32_t round = 0; round < WATCH_WAIT_ROUND_COUNT; round += 1) {

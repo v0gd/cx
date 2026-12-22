@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <limits.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -12,6 +13,7 @@
 #include "base/string.h"
 #include "platform/platform.h"
 #include "platform/platform_test.h"
+#include "platform_test_helpers.h"
 #include "test.h"
 
 // The event queue, waking, the clipboard, directory watches and key naming, all in headless mode.
@@ -21,12 +23,19 @@ constexpr uint32_t EVENT_CAPACITY = 2 * PLATFORM_EVENT_LIMIT;
 constexpr uint32_t FRAME_WIDTH = 320;
 constexpr uint32_t FRAME_HEIGHT = 200;
 // How long a test waits for something that must happen before it calls it missing.
-constexpr double PATIENCE_SECONDS = 10.0;
+// A limit for a call that must return without waiting: only a call that hangs reaches it.
+constexpr double PROMPT_SECONDS_LIMIT = 60.0;
 
 static Arena arena;
 static PlatformEvent *events;
 
+// The directory of each watch that watch_begin made, by watch id; empty for any other id.
+static String watch_paths[PLATFORM_WATCH_LIMIT];
+// Whether that path is the one the system reports changes by: it has no symbolic link in it.
+static bool watch_path_is_resolved[PLATFORM_WATCH_LIMIT];
+
 static void platform_begin() {
+    for (String &watch_path : watch_paths) watch_path = {};
     PlatformOptions options = {};
     options.is_headless = true;
     options.headless_width = FRAME_WIDTH;
@@ -129,7 +138,7 @@ static void test_first_events() {
     uint64_t start = time_now_nanoseconds();
     CHECK(!platform_choose_open_path(&path_arena, &path));
     CHECK(!platform_choose_save_path(string_literal("/tmp"), string_literal("name.txt"), &path_arena, &path));
-    CHECK(seconds_since(start) < 1.0);
+    CHECK(seconds_since(start) < PROMPT_SECONDS_LIMIT);
     arena_destroy(&path_arena);
     Rectangle rectangles[2] = {{0, 0, 100, 20}, {200, 0, 50, 20}};
     platform_set_window_drag_rectangles(rectangles, 2);
@@ -143,7 +152,7 @@ static void test_first_events() {
     platform_stop_system_loop();
     platform_run_system_loop();
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == 0);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == 0);
     platform_wake();
 }
@@ -166,23 +175,26 @@ static void test_timeouts() {
     platform_begin();
     uint64_t start = time_now_nanoseconds();
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == 0);
-    CHECK(seconds_since(start) < 1.0);
+    CHECK(seconds_since(start) < PROMPT_SECONDS_LIMIT);
     start = time_now_nanoseconds();
     CHECK(platform_wait_events(events, EVENT_CAPACITY, __builtin_nan("")) == 0);
-    CHECK(seconds_since(start) < 1.0);
+    CHECK(seconds_since(start) < PROMPT_SECONDS_LIMIT);
 
     start = time_now_nanoseconds();
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.05) == 0);
     double waited_seconds = seconds_since(start);
-    CHECK(waited_seconds >= 0.05 && waited_seconds < 2.5);
+    CHECK(waited_seconds >= 0.05 && waited_seconds < PROMPT_SECONDS_LIMIT);
 
-    // An event that is already there ends a wait at once, whatever the timeout.
+    // An event that is already there ends a wait at once, whatever the timeout: the timeout is
+    // ten times what a call may take that returns at once.
     CHECK(push(key_press(Key::A)));
     start = time_now_nanoseconds();
-    CHECK(platform_wait_events(events, EVENT_CAPACITY, 5.0) == 1 && events[0].kind == PlatformEventKind::KeyPress);
-    CHECK(seconds_since(start) < 2.5);
+    CHECK(platform_wait_events(events, EVENT_CAPACITY, 10.0 * PROMPT_SECONDS_LIMIT) == 1 && events[0].kind == PlatformEventKind::KeyPress);
+    CHECK(seconds_since(start) < PROMPT_SECONDS_LIMIT);
 
-    double timeouts[] = {-1.0, -1.0e30, 1.0e30, 30.0};
+    // A wait that ended by its timeout would bring no event, so the Wake itself shows that the
+    // call ended the wait; the clock only shows that it did not end before the call.
+    double timeouts[] = {-1.0, -1.0e30, 1.0e30, 10.0 * PROMPT_SECONDS_LIMIT};
     for (double timeout : timeouts) {
         WakeCaller caller = {};
         caller.delay_nanoseconds = 50000000;
@@ -193,10 +205,10 @@ static void test_timeouts() {
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, timeout);
         waited_seconds = seconds_since(start);
         CHECK(event_count == 1 && events[0].kind == PlatformEventKind::Wake);
-        CHECK(waited_seconds >= 0.05 && waited_seconds < 2.5);
+        CHECK(waited_seconds >= 0.05 && waited_seconds < PROMPT_SECONDS_LIMIT);
         pthread_join(thread, nullptr);
     }
-    platform_destroy();
+    test_platform_destroy();
 }
 
 struct WakeRounds {
@@ -249,7 +261,7 @@ static void test_wake() {
     for (uint32_t round = 1; round <= ROUND_COUNT; round += 1) {
         rounds.requested_round.store(round);
         if (round % 3 == 0) sched_yield();
-        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, PATIENCE_SECONDS);
+        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, TEST_PATIENCE_SECONDS);
         if (event_count == 1 && events[0].kind == PlatformEventKind::Wake) wake_count += 1;
     }
     rounds.should_stop.store(true);
@@ -271,7 +283,7 @@ static void test_wake() {
     CHECK(is_always_one_wake);
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) <= 1);
     platform_wake();
-    CHECK(platform_wait_events(events, EVENT_CAPACITY, PATIENCE_SECONDS) == 1 && events[0].kind == PlatformEventKind::Wake);
+    CHECK(platform_wait_events(events, EVENT_CAPACITY, TEST_PATIENCE_SECONDS) == 1 && events[0].kind == PlatformEventKind::Wake);
 
     // The time from the call on one thread to the return of the wait on another.
     constexpr uint32_t SAMPLE_COUNT = 200;
@@ -281,7 +293,7 @@ static void test_wake() {
         caller.delay_nanoseconds = 2000000;
         caller.call_count = 1;
         CHECK(pthread_create(&thread, nullptr, wake_caller_run, &caller) == 0);
-        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, PATIENCE_SECONDS);
+        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, TEST_PATIENCE_SECONDS);
         uint64_t return_nanoseconds = time_now_nanoseconds();
         pthread_join(thread, nullptr);
         CHECK(event_count == 1);
@@ -292,7 +304,7 @@ static void test_wake() {
            "longest %.1f us (%u samples)\n",
            (double)latency / 1.0e3, (double)latencies[SAMPLE_COUNT - 1] / 1.0e3, SAMPLE_COUNT);
     CHECK(latency < 50000000);
-    platform_destroy();
+    test_platform_destroy();
 }
 
 static void test_event_capacity() {
@@ -318,7 +330,7 @@ static void test_event_capacity() {
         }
     }
     CHECK(next_index == 10);
-    platform_destroy();
+    test_platform_destroy();
 }
 
 static void queue_fill(uint32_t count) {
@@ -447,7 +459,7 @@ static void test_queue_rules() {
     CHECK(push(text_input({text, PLATFORM_EVENT_TEXT_SIZE_LIMIT})));
     CHECK(platform_wait_events(events, EVENT_CAPACITY, 0.0) == 1 && events[0].text.size == PLATFORM_EVENT_TEXT_SIZE_LIMIT);
     arena_rewind(&arena, arena_mark);
-    platform_destroy();
+    test_platform_destroy();
 }
 
 struct ModelEvent {
@@ -521,7 +533,7 @@ static void test_queue_random() {
         }
         CHECK(is_matching);
         if (!is_matching) printf("test_queue_random: seed %llu fails in round %u\n", (unsigned long long)seed, failed_round);
-        platform_destroy();
+        test_platform_destroy();
     }
     arena_rewind(&arena, arena_mark);
 }
@@ -603,7 +615,7 @@ static void test_queue_partial_deliveries() {
         }
         // Enough to have moved what remained queued several times, events and text alike.
         CHECK(delivered_event_count > 3 * PLATFORM_EVENT_LIMIT && delivered_text_size > 6 * PLATFORM_EVENT_TEXT_SIZE_LIMIT);
-        platform_destroy();
+        test_platform_destroy();
     }
     arena_rewind(&arena, arena_mark);
 }
@@ -653,10 +665,10 @@ static void test_clipboard() {
     arena_destroy(&small_arena);
 
     // A new platform starts with an empty clipboard.
-    platform_destroy();
+    test_platform_destroy();
     platform_begin();
     CHECK(platform_read_clipboard_text(&text_arena, &text) == ClipboardResult::Empty);
-    platform_destroy();
+    test_platform_destroy();
     arena_destroy(&text_arena);
 }
 
@@ -696,8 +708,8 @@ static bool watch_wait(WatchExpectation *expectations, uint32_t expectation_coun
         bool is_complete = true;
         for (uint32_t index = 0; index < expectation_count; index += 1) is_complete = is_complete && expectations[index].is_found;
         if (is_complete) return true;
-        bool is_late = seconds_since(start) > PATIENCE_SECONDS;
-        if (seconds_since(start) > PATIENCE_SECONDS + 1.0) return false;
+        bool is_late = seconds_since(start) > TEST_PATIENCE_SECONDS;
+        if (seconds_since(start) > TEST_PATIENCE_SECONDS + 1.0) return false;
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.1);
         for (uint32_t index = 0; index < event_count; index += 1) {
             const PlatformEvent *event = &events[index];
@@ -737,26 +749,144 @@ static void watch_starts_wait() {
     CHECK(platform_test_unfinished_watch_start_count() == 0);
 }
 
-// Lets the changes made so far arrive, and forgets them.
+static bool watch_path_is_at_or_below(String ancestor, String path) {
+    if (ancestor.size == 0) return true;
+    if (path.size < ancestor.size || memcmp(path.data, ancestor.data, ancestor.size) != 0) return false;
+    return path.size == ancestor.size || path.data[ancestor.size] == '/';
+}
+
+// The changes watch_settle may make in one call, each in a directory of its own.
+constexpr uint32_t SETTLE_ROUND_COUNT = 8;
+
+// platform_watch_directory for a watch that watch_settle waits for. The directory gets the
+// directories "settle/0", "settle/1" and so on first, in which nothing but watch_settle makes changes.
+static uint32_t watch_begin(String path) {
+    while (path.size > 1 && path.data[path.size - 1] == '/') path.size -= 1;
+    path = string_copy(path, &arena);
+    mkdir(path_c_string(path, "settle"), 0755);
+    for (uint32_t round = 0; round < SETTLE_ROUND_COUNT; round += 1) {
+        char name[32];
+        snprintf(name, sizeof(name), "settle/%u", round);
+        mkdir(path_c_string(path, name), 0755);
+    }
+    uint32_t watch_id = platform_watch_directory(path);
+    if (watch_id < PLATFORM_WATCH_LIMIT) {
+        char resolved[PATH_MAX];
+        watch_paths[watch_id] = path;
+        watch_path_is_resolved[watch_id] =
+            realpath(path_c_string(path, ""), resolved) != nullptr && string_equals(string_from_c_string(resolved), path);
+    }
+    return watch_id;
+}
+
+static void watch_end(uint32_t watch_id) {
+    platform_unwatch_directory(watch_id);
+    if (watch_id < PLATFORM_WATCH_LIMIT) watch_paths[watch_id] = {};
+}
+
+// Lets the changes made so far arrive at every watch of watch_begin, and forgets them. The system
+// reports the changes below a watched directory in the order in which they were made, so a watch has
+// reported everything once it reports a change that is made now: an entry of its directory
+// "settle/0" comes or goes, which is waited for however long a busy machine takes. Only the report
+// of that very directory counts: a change of everything below a directory above it can stand for
+// something older, such as the making of the watched directory, which the system reports to a watch
+// that began just after it. Should the system have reported the change that way, the next one is
+// made in "settle/1" after 1 s, in "settle/2" after 2 s more, then 4 s and so on, and only the last
+// one made counts. A watch on a path with a symbolic link is told of every change as a change of
+// everything: for it that report counts, and its directory changes once. A watch whose directory
+// is gone is left out.
 static void watch_settle() {
     watch_starts_wait();
+    static bool is_awaited[PLATFORM_WATCH_LIMIT][PLATFORM_WATCH_LIMIT];
+    uint64_t arena_mark = arena.used_size;
+    memset(is_awaited, 0, sizeof(is_awaited));
+    uint32_t awaited_count = 0;
+    uint32_t round_count = 0;
+    char name[32] = "";
     uint64_t start = time_now_nanoseconds();
-    while (seconds_since(start) < 0.7) platform_wait_events(events, EVENT_CAPACITY, 0.1);
+    double next_change_seconds = 0.0;
+    double change_interval_seconds = 1.0;
+    for (;;) {
+        if (round_count < SETTLE_ROUND_COUNT && seconds_since(start) >= next_change_seconds) {
+            snprintf(name, sizeof(name), "settle/%u", round_count);
+            for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
+                String changed_path = watch_paths[changed_id];
+                if (changed_path.size == 0 || (round_count > 0 && !watch_path_is_resolved[changed_id])) continue;
+                bool is_first_of_path = true;
+                for (uint32_t earlier_id = 0; earlier_id < changed_id; earlier_id += 1) {
+                    is_first_of_path = is_first_of_path && !string_equals(watch_paths[earlier_id], changed_path);
+                }
+                if (!is_first_of_path) continue;
+                for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) is_awaited[watch_id][changed_id] = false;
+                String entry_path = path_join(path_join(changed_path, string_from_c_string(name), &arena), string_literal("entry"), &arena);
+                if (rmdir(path_c_string(entry_path, "")) != 0 && mkdir(path_c_string(entry_path, ""), 0755) != 0) continue;
+                for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
+                    is_awaited[watch_id][changed_id] =
+                        watch_paths[watch_id].size != 0 && watch_path_is_at_or_below(watch_paths[watch_id], changed_path);
+                }
+            }
+            round_count += 1;
+            next_change_seconds = seconds_since(start) + change_interval_seconds;
+            change_interval_seconds *= 2.0;
+        }
+        awaited_count = 0;
+        for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 1) {
+            for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) awaited_count += is_awaited[watch_id][changed_id] ? 1 : 0;
+        }
+        if (awaited_count == 0 || seconds_since(start) >= TEST_PATIENCE_SECONDS) break;
+        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.1);
+        for (uint32_t index = 0; index < event_count; index += 1) {
+            const PlatformEvent *event = &events[index];
+            if (event->kind != PlatformEventKind::DirectoryChange || event->watch_id >= PLATFORM_WATCH_LIMIT) continue;
+            String watch_path = watch_paths[event->watch_id];
+            for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
+                if (!is_awaited[event->watch_id][changed_id]) continue;
+                String settle_path = path_join(watch_paths[changed_id], string_from_c_string(name), &arena);
+                String directory = string_slice(settle_path, watch_path.size + 1, settle_path.size);
+                bool is_reported = watch_path_is_resolved[event->watch_id] ? string_equals(event->text, directory)
+                                                                           : event->text.size == 0 && event->is_subtree_changed;
+                if (is_reported) is_awaited[event->watch_id][changed_id] = false;
+            }
+        }
+    }
+    CHECK(awaited_count == 0);
+    for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT && awaited_count > 0; watch_id += 1) {
+        for (uint32_t changed_id = 0; changed_id < PLATFORM_WATCH_LIMIT; changed_id += 1) {
+            if (!is_awaited[watch_id][changed_id]) continue;
+            printf("  watch %u on \"%.*s\" did not report the change in \"%.*s/%s\"\n", watch_id, (int32_t)watch_paths[watch_id].size,
+                   (const char *)watch_paths[watch_id].data, (int32_t)watch_paths[changed_id].size, (const char *)watch_paths[changed_id].data,
+                   name);
+        }
+    }
+    while (platform_wait_events(events, EVENT_CAPACITY, 0.0) > 0) {
+    }
+    arena_rewind(&arena, arena_mark);
 }
 
 // Counts the DirectoryChange events of one watch that arrive within `seconds`, or with
 // INVALID_INDEX those of every watch.
-static uint32_t watch_event_count(uint32_t watch_id, double seconds) {
+static uint32_t watch_event_count_or_print(uint32_t watch_id, double seconds, bool should_print) {
     uint32_t change_count = 0;
     uint64_t start = time_now_nanoseconds();
     while (seconds_since(start) < seconds) {
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.1);
         for (uint32_t index = 0; index < event_count; index += 1) {
             if (events[index].kind != PlatformEventKind::DirectoryChange) continue;
-            if (watch_id == INVALID_INDEX || events[index].watch_id == watch_id) change_count += 1;
+            if (watch_id != INVALID_INDEX && events[index].watch_id != watch_id) continue;
+            change_count += 1;
+            if (should_print) watch_event_print(&events[index]);
         }
     }
     return change_count;
+}
+
+static uint32_t watch_event_count(uint32_t watch_id, double seconds) {
+    return watch_event_count_or_print(watch_id, seconds, false);
+}
+
+// For a stretch in which no DirectoryChange may arrive: those that do are printed.
+static uint32_t watch_unexpected_event_count(uint32_t watch_id, double seconds) {
+    return watch_event_count_or_print(watch_id, seconds, true);
 }
 
 static void test_watch_changes() {
@@ -765,7 +895,7 @@ static void test_watch_changes() {
     CHECK(platform_watch_directory(root) == INVALID_INDEX);
     platform_begin();
     CHECK(mkdir(path_c_string(root, "src"), 0755) == 0);
-    uint32_t watch_id = platform_watch_directory(root);
+    uint32_t watch_id = watch_begin(root);
     CHECK(watch_id != INVALID_INDEX);
     watch_settle();
 
@@ -814,8 +944,8 @@ static void test_watch_changes() {
     // watch that was removed sees nothing.
     CHECK(mkdir(path_c_string(root, "src/deep"), 0755) == 0);
     CHECK(mkdir(path_c_string(root, "other"), 0755) == 0);
-    uint32_t nested_watch_id = platform_watch_directory(string_from_c_string(path_c_string(root, "src/")));
-    uint32_t removed_watch_id = platform_watch_directory(string_from_c_string(path_c_string(root, "other")));
+    uint32_t nested_watch_id = watch_begin(string_from_c_string(path_c_string(root, "src/")));
+    uint32_t removed_watch_id = watch_begin(string_from_c_string(path_c_string(root, "other")));
     CHECK(nested_watch_id != INVALID_INDEX && removed_watch_id != INVALID_INDEX);
     CHECK(nested_watch_id != watch_id && removed_watch_id != watch_id && nested_watch_id != removed_watch_id);
     watch_settle();
@@ -823,13 +953,15 @@ static void test_watch_changes() {
     WatchExpectation before[2] = {{removed_watch_id, "", false, false}, {watch_id, "other", false, false}};
     CHECK(watch_wait(before, 2));
     watch_settle();
-    platform_unwatch_directory(removed_watch_id);
+    watch_end(removed_watch_id);
     file_write(root, "other/after.txt", "x");
     file_write(root, "src/deep/file.txt", "x");
     WatchExpectation nested[3] = {{watch_id, "src/deep", false, false}, {nested_watch_id, "deep", false, false}, {watch_id, "other", false, false}};
     CHECK(watch_wait(nested, 3));
-    CHECK(watch_event_count(removed_watch_id, 0.7) == 0);
-    platform_unwatch_directory(nested_watch_id);
+    // The change in "other" has reached the watch above it by now. A busy machine can only make an
+    // event later, which this check then misses: it never fails for an event that is not there.
+    CHECK(watch_unexpected_event_count(removed_watch_id, 0.7) == 0);
+    watch_end(nested_watch_id);
     platform_unwatch_directory(nested_watch_id);
     platform_unwatch_directory(INVALID_INDEX);
 
@@ -850,7 +982,7 @@ static void test_watch_changes() {
     uint32_t reported_count = 0;
     bool is_bounded = true;
     start = time_now_nanoseconds();
-    while (reported_count < BURST_COUNT && seconds_since(start) < PATIENCE_SECONDS) {
+    while (reported_count < BURST_COUNT && seconds_since(start) < TEST_PATIENCE_SECONDS) {
         uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.1);
         uint32_t change_count = 0;
         for (uint32_t index = 0; index < event_count; index += 1) {
@@ -877,7 +1009,7 @@ static void test_watch_changes() {
     uint32_t found_counts[3] = {};
     uint32_t other_count = 0;
     start = time_now_nanoseconds();
-    while ((found_counts[0] == 0 || found_counts[1] == 0 || found_counts[2] == 0) && seconds_since(start) < PATIENCE_SECONDS) {
+    while ((found_counts[0] == 0 || found_counts[1] == 0 || found_counts[2] == 0) && seconds_since(start) < TEST_PATIENCE_SECONDS) {
         if (platform_wait_events(events, 1, 0.1) == 0) continue;
         bool is_expected = false;
         for (uint32_t index = 0; index < 3; index += 1) {
@@ -885,11 +1017,14 @@ static void test_watch_changes() {
             found_counts[index] += 1;
             is_expected = true;
         }
-        if (!is_expected) other_count += 1;
+        if (!is_expected) {
+            other_count += 1;
+            if (other_count <= 8) watch_event_print(&events[0]);
+        }
     }
     CHECK(found_counts[0] > 0 && found_counts[1] > 0 && found_counts[2] > 0 && other_count == 0);
 
-    platform_destroy();
+    test_platform_destroy();
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
 }
@@ -902,9 +1037,9 @@ static void test_watch_root_changes() {
     CHECK(mkdir(path_c_string(other_root, "watched"), 0755) == 0);
     CHECK(mkdir(path_c_string(other_root, "real"), 0755) == 0);
     CHECK(symlink(path_c_string(other_root, "real"), path_c_string(other_root, "link")) == 0);
-    uint32_t removed_watch_id = platform_watch_directory(removed_root);
-    uint32_t moved_watch_id = platform_watch_directory(string_from_c_string(path_c_string(other_root, "watched")));
-    uint32_t link_watch_id = platform_watch_directory(string_from_c_string(path_c_string(other_root, "link")));
+    uint32_t removed_watch_id = watch_begin(removed_root);
+    uint32_t moved_watch_id = watch_begin(string_from_c_string(path_c_string(other_root, "watched")));
+    uint32_t link_watch_id = watch_begin(string_from_c_string(path_c_string(other_root, "link")));
     CHECK(removed_watch_id != INVALID_INDEX && moved_watch_id != INVALID_INDEX && link_watch_id != INVALID_INDEX);
     watch_settle();
 
@@ -926,7 +1061,7 @@ static void test_watch_root_changes() {
     platform_unwatch_directory(removed_watch_id);
     platform_unwatch_directory(moved_watch_id);
     platform_unwatch_directory(link_watch_id);
-    platform_destroy();
+    test_platform_destroy();
     test_directory_remove(other_root);
     arena_rewind(&arena, arena_mark);
 }
@@ -980,8 +1115,10 @@ static void test_watch_change_rules() {
     platform_begin();
     String root = test_directory_create(&arena);
     constexpr uint32_t WATCH_COUNT = 3;
+    // Silent watches: every change below comes from the test, and none from the system, which
+    // reports the making of the directory to a watch that began just after it, when it likes.
+    platform_test_silence_watches(true);
     for (uint32_t index = 0; index < WATCH_COUNT; index += 1) CHECK(platform_watch_directory(root) == index);
-    watch_settle();
 
     // A directory that changes again before it is delivered is one event; a change of its whole
     // subtree makes that event one of the subtree and takes in what lies below.
@@ -1086,7 +1223,6 @@ static void test_watch_change_rules() {
     platform_unwatch_directory(1);
     CHECK(watch_drain(EVENT_CAPACITY) == 1 && watch_event_matches(&events[0], 2, string_literal("kept"), false));
     CHECK(platform_watch_directory(root) == 1);
-    watch_settle();
 
     // Random changes and calls with random room, against the list above.
     constexpr uint32_t NAME_COUNT = 7;
@@ -1163,7 +1299,9 @@ static void test_watch_change_rules() {
         for (uint32_t watch_id = 0; watch_id < WATCH_COUNT; watch_id += 1) model[watch_id] = {};
     }
 
-    platform_destroy();
+    CHECK(platform_test_asked_watch_start_count() == 0);
+    platform_test_silence_watches(false);
+    test_platform_destroy();
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
 }
@@ -1188,7 +1326,7 @@ static void test_watch_limit() {
     bool is_used[PLATFORM_WATCH_LIMIT] = {};
     bool is_valid = true;
     for (uint32_t index = 0; index < PLATFORM_WATCH_LIMIT; index += 1) {
-        uint32_t watch_id = platform_watch_directory(root);
+        uint32_t watch_id = watch_begin(root);
         is_valid = is_valid && watch_id < PLATFORM_WATCH_LIMIT && !is_used[watch_id];
         if (watch_id < PLATFORM_WATCH_LIMIT) is_used[watch_id] = true;
     }
@@ -1242,15 +1380,17 @@ static void test_watch_limit() {
     // platform_destroy ends the watches that are left: a change in their directory reaches the
     // next platform under no watch id, while its own watch elsewhere takes the first id again.
     CHECK(mkdir(path_c_string(root, "quiet"), 0755) == 0);
-    platform_destroy();
+    test_platform_destroy();
     platform_begin();
-    CHECK(platform_watch_directory(string_from_c_string(path_c_string(root, "quiet"))) == 0);
+    CHECK(watch_begin(string_from_c_string(path_c_string(root, "quiet"))) == 0);
     watch_settle();
     file_write(root, "file.txt", "changed again");
-    CHECK(watch_event_count(INVALID_INDEX, 0.7) == 0);
+    // Nothing is on its way after watch_settle, so an event here can only come from the change
+    // above; a busy machine can make it late and so missed, never make one that is not there.
+    CHECK(watch_unexpected_event_count(INVALID_INDEX, 0.7) == 0);
     file_write(root, "quiet/file.txt", "x");
     CHECK(watch_wait_one(0, ""));
-    platform_destroy();
+    test_platform_destroy();
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
 }
@@ -1268,6 +1408,11 @@ static void test_watch_reuse() {
     uint32_t stale_count = 0;
     uint32_t reported_count = 0;
     bool is_id_reused = true;
+    // What the system still has to say about the making of the quiet directory is taken first, so
+    // that on a busy machine none of it is left for the watches below, where it would count as stale.
+    uint32_t settled_watch_id = watch_begin(quiet_root);
+    watch_settle();
+    watch_end(settled_watch_id);
     for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
         uint64_t round_mark = arena.used_size;
         uint32_t watch_ids[WATCH_COUNT];
@@ -1312,14 +1457,14 @@ static void test_watch_reuse() {
     uint32_t watch_id = platform_watch_directory(busy_root);
     watch_settle();
     uint64_t start = time_now_nanoseconds();
-    while (reported_count == 0 && seconds_since(start) < PATIENCE_SECONDS) {
+    while (reported_count == 0 && seconds_since(start) < TEST_PATIENCE_SECONDS) {
         file_write(busy_root, "even", "z");
         reported_count += watch_event_count(watch_id, 0.1);
     }
     CHECK(reported_count > 0);
     CHECK(is_id_reused);
     CHECK(stale_count == 0);
-    platform_destroy();
+    test_platform_destroy();
     test_directory_remove(busy_root);
     test_directory_remove(quiet_root);
     arena_rewind(&arena, arena_mark);
@@ -1929,7 +2074,7 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         window_send(quit);
         uint64_t wait_start = time_now_nanoseconds();
         const PlatformEvent *quit_request = nullptr;
-        while (quit_request == nullptr && seconds_since(wait_start) < PATIENCE_SECONDS) {
+        while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
                 if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
@@ -1945,7 +2090,7 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         kill(getpid(), quit_signals[signal_index]);
         uint64_t wait_start = time_now_nanoseconds();
         const PlatformEvent *quit_request = nullptr;
-        while (quit_request == nullptr && seconds_since(wait_start) < PATIENCE_SECONDS) {
+        while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
             window_collect_events(start_nanoseconds, 0.05);
             for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
                 if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
@@ -2209,7 +2354,7 @@ static bool window_has_title(String title) {
 // A title reaches the window on the first thread some time after the call that set it.
 static bool window_title_becomes(String title, bool should_exist) {
     uint64_t start = time_now_nanoseconds();
-    while (window_has_title(title) != should_exist && seconds_since(start) < PATIENCE_SECONDS) sleep_nanoseconds(5000000);
+    while (window_has_title(title) != should_exist && seconds_since(start) < TEST_PATIENCE_SECONDS) sleep_nanoseconds(5000000);
     return window_has_title(title) == should_exist;
 }
 
@@ -2249,7 +2394,7 @@ static std::atomic<bool> has_second_window_events;
 // platform_wait_events would end.
 static void *window_second_watchdog_run(void *) {
     uint64_t start = time_now_nanoseconds();
-    while (!has_second_window_events.load() && seconds_since(start) < PATIENCE_SECONDS) sleep_nanoseconds(10000000);
+    while (!has_second_window_events.load() && seconds_since(start) < TEST_PATIENCE_SECONDS) sleep_nanoseconds(10000000);
     if (has_second_window_events.load()) return nullptr;
     printf("window check: NOT reached: the first events of a second platform in the same process\n");
     fflush(stdout);
@@ -2295,7 +2440,7 @@ static void *window_second_loop_run(void *) {
     window_send_kind(PlatformTestInputKind::QuitEvent);
     const PlatformEvent *quit_request = nullptr;
     uint64_t wait_start = time_now_nanoseconds();
-    while (quit_request == nullptr && seconds_since(wait_start) < PATIENCE_SECONDS) {
+    while (quit_request == nullptr && seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
         window_collect_events(start, 0.05);
         for (uint32_t index = seen_event_search_start; index < seen_event_count && quit_request == nullptr; index += 1) {
             if (seen_events[index].event.kind == PlatformEventKind::QuitRequest) quit_request = &seen_events[index].event;
@@ -2362,7 +2507,7 @@ static void test_window() {
     platform_run_system_loop();
     printf("window check: the system loop returned after %.2f s\n", seconds_since(start));
     pthread_join(thread, nullptr);
-    platform_destroy();
+    test_platform_destroy();
     printf("window check: destroyed after %.2f s; memory footprint %.1f MB before platform_create, %.1f MB now\n", seconds_since(start),
            (double)footprint_start / 1048576.0, (double)memory_footprint_size() / 1048576.0);
     CHECK(thread_count_named("cx drawable") == 0);
@@ -2375,7 +2520,7 @@ static void test_window() {
     platform_run_system_loop();
     pthread_join(thread, nullptr);
     pthread_join(watchdog, nullptr);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(thread_count_named("cx drawable") == 0);
     printf("window check: the second platform is destroyed after %.2f s\n", seconds_since(start));
 
@@ -2400,7 +2545,7 @@ static void test_window() {
         platform_run_system_loop();
         pthread_join(thread, nullptr);
         uint64_t destroy_start = time_now_nanoseconds();
-        platform_destroy();
+        test_platform_destroy();
         longest_destroy_seconds = maximum(longest_destroy_seconds, seconds_since(destroy_start));
     }
     uint64_t footprint_after = memory_footprint_size();
@@ -2420,6 +2565,9 @@ static void test_window() {
 int main() {
     arena = arena_create(1ull << 30);
     events = arena_allocate_array<PlatformEvent>(&arena, EVENT_CAPACITY);
+    // The watch tests count what the system reports: no watch is answered late, which would add the
+    // change of its whole directory. tests/test_platform_watch_start.cpp has the late answers.
+    platform_test_set_watch_start_wait(UINT64_MAX);
 
     test_first_events();
     test_timeouts();

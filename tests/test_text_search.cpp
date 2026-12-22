@@ -711,16 +711,21 @@ static double timed_search(const SearchTest *test, const char *label, String pat
     if (expected != INVALID_OFFSET) passed_size = is_backward ? test->text.size - expected : expected + pattern.size;
     uint64_t actual = INVALID_OFFSET;
     double megabytes_per_second = 0;
-    // Where the speed is checked, a search that looks far too slow is repeated: on a busy machine the
-    // process may just have been set aside for a while.
+    // The speed that is checked is the one by the processor time of this thread; the one by the
+    // clock is for the report. Where the speed is checked, a search that looks far too slow is repeated.
+    double thread_megabytes_per_second = 0;
     bool is_speed_checked = IS_OPTIMIZED_BUILD && !memory_is_guarded();
     uint32_t attempt_limit = is_speed_checked ? 3 : 1;
-    for (uint32_t attempt = 0; attempt < attempt_limit && megabytes_per_second < 10 * TIMED_SPEED_MINIMUM; attempt += 1) {
-        uint64_t start_time = time_now_nanoseconds();
+    for (uint32_t attempt = 0; attempt < attempt_limit && thread_megabytes_per_second < 10 * TIMED_SPEED_MINIMUM; attempt += 1) {
+        TestTimes start_times = test_times_now();
         actual = is_backward ? document_search_backward(&test->document, pattern, options, 0, UINT64_MAX)
                              : document_search_forward(&test->document, pattern, options, 0, UINT64_MAX);
-        uint64_t elapsed = maximum<uint64_t>(time_now_nanoseconds() - start_time, 1);
+        TestTimes times = test_times_since(start_times);
+        uint64_t elapsed = maximum<uint64_t>(times.clock_nanoseconds, 1);
+        uint64_t thread_elapsed = maximum<uint64_t>(times.thread_nanoseconds, 1);
         megabytes_per_second = maximum(megabytes_per_second, (double)passed_size / 1048576.0 / ((double)elapsed / 1e9));
+        thread_megabytes_per_second =
+            maximum(thread_megabytes_per_second, (double)passed_size / 1048576.0 / ((double)thread_elapsed / 1e9));
     }
     CHECK(actual == expected);
     if (actual != expected) {
@@ -736,7 +741,7 @@ static double timed_search(const SearchTest *test, const char *label, String pat
                  options.is_case_sensitive ? "case-sensitive" : "ignoring case",
                  options.is_whole_word ? ", whole word" : "");
     }
-    if (is_speed_checked) CHECK(megabytes_per_second > TIMED_SPEED_MINIMUM);
+    if (is_speed_checked) CHECK(thread_megabytes_per_second > TIMED_SPEED_MINIMUM);
     return megabytes_per_second;
 }
 

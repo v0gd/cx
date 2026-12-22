@@ -1776,16 +1776,18 @@ static void test_damaged_files(IndexFixture *fixture, String init_options, uint3
 }
 
 // The fastest of `run_count` reads of the index at `index_path`, in nanoseconds; the last read stays in `index`.
-static uint64_t index_read_measure(String index_path, uint32_t object_id_size, uint32_t run_count, GitIndex *index) {
-    uint64_t best_nanoseconds = UINT64_MAX;
+static TestTimes index_read_measure(String index_path, uint32_t object_id_size, uint32_t run_count, GitIndex *index) {
+    TestTimes best = {UINT64_MAX, UINT64_MAX};
     for (uint32_t run = 0; run < run_count; run += 1) {
         git_index_destroy(index);
-        uint64_t start_nanoseconds = time_now_nanoseconds();
+        TestTimes start = test_times_now();
         GitResult result = git_index_read(index, index_path, object_id_size);
-        best_nanoseconds = minimum(best_nanoseconds, time_now_nanoseconds() - start_nanoseconds);
+        TestTimes times = test_times_since(start);
+        best.clock_nanoseconds = minimum(best.clock_nanoseconds, times.clock_nanoseconds);
+        best.thread_nanoseconds = minimum(best.thread_nanoseconds, times.thread_nanoseconds);
         CHECK(result == GitResult::Ok);
     }
-    return best_nanoseconds;
+    return best;
 }
 
 // An index of 100 thousand entries, written by git in versions 2 and 4.
@@ -1818,13 +1820,14 @@ static void test_many_entries(IndexFixture *fixture, String init_options, uint32
         String file = repository_read_index_file(fixture, repository_path);
         CHECK(index_file_has_extension(file, "IEOT") && index_file_has_extension(file, "EOIE"));
         GitIndex index = {};
-        uint64_t nanoseconds = index_read_measure(repository_index_path(fixture, repository_path), object_id_size, 5, &index);
+        TestTimes times = index_read_measure(repository_index_path(fixture, repository_path), object_id_size, 5, &index);
+        uint64_t nanoseconds = times.clock_nanoseconds;
         printf("git_index_read, %u entries, version %u, %u-byte ids: %.2f ms, file %.1f MB, index memory %.1f MB%s%s\n",
                index.entry_count, index.version, object_id_size, (double)nanoseconds / 1e6, (double)file.size / 1e6,
                (double)index.arena.used_size / 1e6, index_file_has_extension(file, "IEOT") ? ", IEOT" : "",
                index_file_has_extension(file, "EOIE") ? ", EOIE" : "");
         // A read that takes 50 times what was measured (5 ms optimized) has turned quadratic.
-        CHECK(nanoseconds < 2000000000);
+        CHECK(times.thread_nanoseconds < 2000000000);
         git_index_destroy(&index);
         arena_rewind(&fixture->arena, 0);
     }
@@ -1902,12 +1905,13 @@ static void measure_largest_index(IndexFixture *fixture) {
         git_fixture_write_file(&fixture->git, path, string_builder_string(&file));
 
         GitIndex index = {};
-        uint64_t nanoseconds = index_read_measure(path, GIT_SHA1_SIZE, 2, &index);
+        TestTimes times = index_read_measure(path, GIT_SHA1_SIZE, 2, &index);
+        uint64_t nanoseconds = times.clock_nanoseconds;
         printf("git_index_read, %u entries, version %u: %.0f ms, file %.0f MB, index memory %.0f MB\n", index.entry_count,
                index.version, (double)nanoseconds / 1e6, (double)file.size / 1e6, (double)index.arena.used_size / 1e6);
         CHECK(index.entry_count == ENTRY_COUNT && index.version == version);
         // 50 times what was measured (0.3 s optimized).
-        CHECK(nanoseconds < 15000000000);
+        CHECK(times.thread_nanoseconds < 15000000000);
         uint64_t random_state = 0x1a26e57;
         uint8_t sample_path[64];
         for (uint32_t sample = 0; sample < 20000 && index.entry_count == ENTRY_COUNT; sample += 1) {

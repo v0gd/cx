@@ -378,6 +378,11 @@ static inline void file_tree_change(String root, uint64_t *seed, bool has_reposi
 }
 
 static inline void file_tree_create(String root, uint64_t *seed, uint32_t entry_count, bool has_repository, Arena *arena) {
+    // Links of the tree lead to the directory above the root and to a file beside it: both must lie
+    // in a directory of the test.
+    bool is_root_below_test_directory = test_path_is_inside_test_directory(path_directory(root));
+    CHECK(is_root_below_test_directory);
+    if (!is_root_below_test_directory) return;
     CHECK(mkdir(string_to_c_string(root, arena), 0755) == 0);
     if (has_repository) {
         test_git_run(arena, root, "git init -q .");

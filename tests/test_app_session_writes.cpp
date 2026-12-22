@@ -115,7 +115,7 @@ static void test_killed_while_writing() {
         if (spawn_result != 0) break;
         // Once the child has written for the first time, a write of it runs most of the time.
         uint64_t wait_start = time_now_nanoseconds();
-        while (time_now_nanoseconds() - wait_start < 30ull * 1000000000) {
+        while (test_seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
             FileIdentity written = test_identity(session_file());
             if (written.is_present && !test_identity_is_exactly(&written, &last_identity)) break;
             usleep(2000);
@@ -238,7 +238,8 @@ static void test_session_file_is_for_the_user_alone() {
 }
 
 // The state directory is a file, and then a link to nowhere: the session is not written, which
-// is said once; the editor works, and the file that is in the way is left as it is.
+// is said once; the editor works, and the file that is in the way is left as it is. The link names
+// a path below a file of this test, where nobody can make a directory, whoever runs the test.
 static void test_state_directory_in_the_way() {
     app_forget_last_run();
     String directory = make_directory("in the way");
@@ -246,9 +247,12 @@ static void test_state_directory_in_the_way() {
     String state_directory = test_user_path(&files, "state");
     String aside_directory = test_user_path(&files, "state aside");
     CHECK(rename(test_c_string(state_directory), test_c_string(aside_directory)) == 0 || errno == ENOENT);
+    String blocking_file = test_path(&files, "a file in the way");
+    CHECK(test_file_write(blocking_file, string_literal("not a directory either\n")));
+    String nowhere = path_join(blocking_file, string_literal("nowhere/at/all"), &files.arena);
     for (uint32_t round = 0; round < 2; round += 1) {
         if (round == 0) CHECK(test_file_write(state_directory, string_literal("not a directory\n")));
-        if (round == 1) CHECK(symlink("/nowhere/at/all", test_c_string(state_directory)) == 0);
+        if (round == 1) CHECK(symlink(test_c_string(nowhere), test_c_string(state_directory)) == 0);
         app_begin_again(900, 400, 2.0f, paths, 1);
         CHECK(app.project_count == 1 && run("key Down\nkey Down\nwait"));
         session_pass_delay();
@@ -261,10 +265,14 @@ static void test_state_directory_in_the_way() {
         CHECK(run("key Command+Z\nwait"));
         app_end();
         if (round == 0) CHECK(test_file_equals(state_directory, string_literal("not a directory\n")));
-        char target[64];
-        if (round == 1) CHECK(readlink(test_c_string(state_directory), target, sizeof(target)) == 15);
+        char target[PATH_MAX];
+        if (round == 1) {
+            CHECK(readlink(test_c_string(state_directory), target, sizeof(target)) == (ssize_t)nowhere.size);
+            CHECK(test_file_equals(blocking_file, string_literal("not a directory either\n")));
+        }
         CHECK(unlink(test_c_string(state_directory)) == 0);
     }
+    CHECK(unlink(test_c_string(blocking_file)) == 0);
     rename(test_c_string(aside_directory), test_c_string(state_directory));
 }
 

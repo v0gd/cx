@@ -10,9 +10,7 @@
 static const char *FILE_NAME = "notes.txt";
 
 static uint64_t thread_cpu_nanoseconds() {
-    struct timespec time = {};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
-    return (uint64_t)time.tv_sec * 1000000000ull + (uint64_t)time.tv_nsec;
+    return test_thread_time_nanoseconds();
 }
 
 // Tells every watch of the project that everything below it changed.

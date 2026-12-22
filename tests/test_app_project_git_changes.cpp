@@ -38,10 +38,10 @@ static void test_commit_beside() {
 
     // The watch: nothing but the directory change tells the application.
     CHECK(run("text again \nkey Command+S\nwait") && tab->diff.hunks.count == 1);
-    commit_all(directory, "third");
+    commit_all_reported(directory, "third");
     uint64_t start_nanoseconds = time_now_nanoseconds();
     for (uint32_t round = 0; round < WATCH_WAIT_ROUND_COUNT && tab->diff.hunks.count != 0; round += 1) pump_events(50);
-    printf("  a commit beside the editor is noticed through the watch after %.0f ms\n",
+    printf("  a commit beside the editor is followed %.0f ms after the watch reported it\n",
            (double)(time_now_nanoseconds() - start_nanoseconds) / 1e6);
     CHECK(tab->diff.hunks.count == 0 && base_commit_is(project_index, directory, "HEAD"));
     CHECK(tab_matches_base(tab_index, directory, "HEAD", FILE_NAME));
@@ -226,8 +226,10 @@ static void test_linked_work_tree() {
     // A commit in the main work tree moves another branch: this project keeps its base.
     uint64_t base_generation = project_git->base_generation;
     write_file(main_directory, "other.txt", "other, on main\n");
-    commit_all(main_directory, "on main");
-    pump_events(600);
+    commit_all_reported(main_directory, "on main");
+    app_run_platform_frame(0.0);
+    app_run_until_idle(&app);
+    CHECK(project_git->base_generation == base_generation && base_commit_is(project_index, directory, "side"));
     notice();
     CHECK(project_git->base_generation == base_generation && base_commit_is(project_index, directory, "side"));
     CHECK(message_starts_with("saved "));

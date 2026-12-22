@@ -6,6 +6,7 @@
 #include "base/string.h"
 #include "platform/platform.h"
 #include "platform/platform_test.h"
+#include "platform_test_helpers.h"
 #include "test.h"
 
 // A platform is created and destroyed many times in one process and leaves nothing behind, and
@@ -71,7 +72,7 @@ static void test_calls_without_platform() {
     uint64_t arena_mark = arena.used_size;
     String directory = test_directory_create(&arena);
     for (uint32_t round = 0; round < 2; round += 1) {
-        platform_destroy();
+        test_platform_destroy();
         platform_run_system_loop();
         platform_stop_system_loop();
         platform_wake();
@@ -122,7 +123,7 @@ static void test_calls_without_platform() {
         platform_render(&list, &atlas, {1, 2, 3, 255});
         CHECK(platform_write_clipboard_text(string_literal("text")) == ClipboardResult::Ok);
         CHECK(platform_watch_directory(directory) == 0);
-        platform_destroy();
+        test_platform_destroy();
         atlas.coverage.changed_end_x = ATLAS_SIZE;
         atlas.coverage.changed_end_y = ATLAS_SIZE;
         atlas.color.changed_end_x = ATLAS_SIZE;
@@ -182,15 +183,19 @@ static void test_headless_cycles() {
         platform_test_add_watch_change(kept_watch_id, string_literal("left/over"), false);
         platform_wake();
         platform_unwatch_directory(removed_watch_id);
-        platform_destroy();
-        platform_destroy();
+        test_platform_destroy();
+        test_platform_destroy();
         arena_rewind(&arena, cycle_mark);
     }
     double milliseconds = (double)(time_now_nanoseconds() - start) / 1.0e6;
     ProcessCounts after = process_counts();
-    // The system closes the descriptors of a watch that was removed on a thread of its own, on a busy
-    // machine many seconds later. Descriptors that are left behind for good never go away.
-    for (uint32_t attempt = 0; attempt < 12000 && after.descriptor_count >= before.descriptor_count + 4; attempt += 1) {
+    // The system closes the descriptors of a removed watch and ends its own worker threads on threads
+    // of its own, on a busy machine many seconds later: the counts are waited for. What is left
+    // behind for good never goes away, however long the wait.
+    uint64_t wait_start = time_now_nanoseconds();
+    while ((after.thread_count >= before.thread_count + CYCLE_COUNT / 4 || after.descriptor_count >= before.descriptor_count + 4 ||
+            after.port_count >= before.port_count + CYCLE_COUNT / 4 || after.footprint_size >= before.footprint_size + (8ull << 20)) &&
+           (double)(time_now_nanoseconds() - wait_start) / 1.0e9 < TEST_PATIENCE_SECONDS) {
         usleep(10000);
         after = process_counts();
     }

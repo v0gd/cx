@@ -857,15 +857,15 @@ static void test_huge_line() {
         CHECK(document_utf8_step_start(document, code_point_offset + distance) == (distance < 4 ? code_point_offset : code_point_offset + 4));
     }
 
-    uint64_t time_before = time_now_nanoseconds();
+    uint64_t time_before = test_thread_time_nanoseconds();
     uint64_t line_sum = 0;
     for (uint64_t index = 0; index < 20000; index += 1) {
         line_sum += document_line_at_offset(document, random_next(&test.random_state) % (document->size + 1));
         line_sum += document_line_range(document, index % 2).end_offset;
     }
-    uint64_t elapsed = time_now_nanoseconds() - time_before;
+    uint64_t elapsed = test_thread_time_nanoseconds() - time_before;
     CHECK(line_sum > 0);
-    // A scan of a whole line per call would take minutes.
+    // A scan of a whole line per call would take minutes of processor time.
     CHECK(elapsed < 5000000000ull);
 
     text_test_edit(&test, 1000, line_size / 3, string_literal("cut\r"));

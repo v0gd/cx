@@ -406,11 +406,11 @@ struct Measurement {
 };
 
 static void measurement_start(Measurement *measurement) {
-    measurement->start_nanoseconds = thread_time_nanoseconds();
+    measurement->start_nanoseconds = test_thread_time_nanoseconds();
 }
 
 static void measurement_stop(Measurement *measurement) {
-    uint64_t nanoseconds = thread_time_nanoseconds() - measurement->start_nanoseconds;
+    uint64_t nanoseconds = test_thread_time_nanoseconds() - measurement->start_nanoseconds;
     if (measurement->call_count == 0 || nanoseconds < measurement->best_nanoseconds)
         measurement->best_nanoseconds = nanoseconds;
     measurement->call_count += 1;

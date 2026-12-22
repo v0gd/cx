@@ -1131,7 +1131,7 @@ static bool caret_is_at(uint64_t offset) {
 }
 
 static uint64_t thread_time_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 // Opening at a place on disk: a file whose name holds a colon, a line far down that the view

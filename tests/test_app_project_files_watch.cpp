@@ -27,14 +27,15 @@ static void run_for(uint64_t nanoseconds) {
     }
 }
 
-// Runs until a build has finished after `build_count` builds and nothing more arrives for a
-// while. The system reports within a second or two; under load it has taken longer than thirty,
-// so the wait ends after two minutes.
-static void run_until_built(uint32_t project_index, uint64_t build_count) {
+// Runs until the index of the project says that its directory cannot be read, however long a
+// busy machine takes to report that the directory went away.
+static void run_until_unreadable(uint32_t project_index) {
     uint64_t start = time_now_nanoseconds();
-    while (app.projects[project_index].files.build_count == build_count && time_now_nanoseconds() - start < 120000000000ull)
+    while (test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
+        const ProjectFileIndex *index = project_files_index(&app, project_index);
+        if (index->entry_count == 1 && index->entries[0].is_unreadable && !project_files_is_building(&app, project_index)) break;
         run_for(50000000);
-    run_for(600000000);
+    }
 }
 
 // Runs until the index equals the tree. A build that was running when the tree was changed has
@@ -57,7 +58,7 @@ static void test_changes_reported_by_the_system() {
     const ProjectFiles *project_files = &app.projects[project_index].files;
     CHECK(app.projects[project_index].watch_id != INVALID_INDEX);
     // What creating the tree still reports arrives before the first step.
-    run_for(1000000000);
+    app_watch_settle(project_index);
     CHECK(project_equals_tree(project_index, root));
 
     const char *const steps[] = {
@@ -80,14 +81,17 @@ static void test_changes_reported_by_the_system() {
     for (uint32_t step = 0; step < sizeof(steps) / sizeof(steps[0]); step += 1) {
         uint64_t build_count = project_files->build_count;
         test_git_run(arena, root, "%s", steps[step]);
-        run_until_built(project_index, build_count);
+        // A build lists only the directories whose change was reported, and the settling reports
+        // "watch settled" alone: the index equals the tree only if the system reported the step.
+        app_watch_settle(project_index);
         bool is_equal = run_until_equal(project_index, root);
         CHECK(project_files->build_count > build_count);
         CHECK(is_equal);
         if (!is_equal) fprintf(stderr, "after: %s\n", steps[step]);
     }
 
-    // Ten seconds in which nothing changes: no build.
+    // Ten seconds in which nothing changes: no build. Everything the steps made the system report
+    // has arrived, so a busy machine brings no late report into these seconds.
     uint64_t build_count = project_files->build_count;
     uint64_t generation = project_files_index(&app, project_index)->generation;
     run_for(10000000000ull);
@@ -98,20 +102,22 @@ static void test_changes_reported_by_the_system() {
     // again: the index has what is in it now.
     String away = path_join(files.directory, string_literal("watched-away"), arena);
     CHECK(rename(string_to_c_string(root, arena), string_to_c_string(away, arena)) == 0);
-    run_until_built(project_index, build_count);
+    run_until_unreadable(project_index);
+    CHECK(project_files->build_count > build_count);
     const ProjectFileIndex *index = project_files_index(&app, project_index);
     CHECK(index->entry_count == 1 && index->entries[0].is_unreadable && !index->entries[0].is_listed);
     CHECK(message_starts_with("cannot list the files of "));
     build_count = project_files->build_count;
     test_git_run(arena, files.directory, "mkdir -p watched/again && touch watched/again/file");
-    run_until_built(project_index, build_count);
+    app_watch_settle(project_index);
     CHECK(run_until_equal(project_index, root));
     index = project_files_index(&app, project_index);
     CHECK(project_file_index_find(index, string_literal("again/file")) != INVALID_INDEX);
     // And it is still followed.
     build_count = project_files->build_count;
     test_git_run(arena, root, "touch again/more");
-    run_until_built(project_index, build_count);
+    app_watch_settle(project_index);
+    CHECK(project_file_index_find(project_files_index(&app, project_index), string_literal("again/more")) != INVALID_INDEX);
     CHECK(run_until_equal(project_index, root));
     app_end();
     arena_rewind(arena, 0);
@@ -119,6 +125,7 @@ static void test_changes_reported_by_the_system() {
 
 int main() {
     app_tests_begin();
+    app_tests_watch_with_system();
     test_git_environment_set(files.user_directory);
     model_arena = arena_create(256ull << 20);
     tree_arena = arena_create(16ull << 20);

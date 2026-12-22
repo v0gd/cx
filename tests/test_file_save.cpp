@@ -117,11 +117,18 @@ static void test_save_new_file() {
     FileSaveRequest pipe_request = test_save_request(pipe_path, &empty_snapshot, {});
     pipe_request.should_overwrite_changed_file = true;
     pipe_request.should_rewrite_in_place = true;
+    // No reader ever comes, so that the call returns at all is the evidence; the time only
+    // catches a wait that gives up.
     uint64_t start = time_now_nanoseconds();
     CHECK(file_save(&pipe_request, &outcome, nullptr) == FileResult::NotRegularFile);
-    CHECK(test_seconds_since(start) < 10);
-    pipe_request.path = string_literal("/dev/null");
-    CHECK(file_save(&pipe_request, &outcome, nullptr) == FileResult::NotRegularFile);
+    CHECK(test_seconds_since(start) < TEST_PATIENCE_SECONDS);
+    // The one path outside the directory of the test that a save is asked for. Without the rights
+    // of root nothing can be created beside the device or put in its place, and bytes written
+    // to it are gone, so a save that went wrong would change nothing; with them it is not tried.
+    if (geteuid() != 0) {
+        pipe_request.path = string_literal("/dev/null");
+        CHECK(file_save(&pipe_request, &outcome, nullptr) == FileResult::NotRegularFile);
+    }
     String sub_directory = test_path(&files, "sub");
     CHECK(mkdir(test_c_string(sub_directory), 0755) == 0);
     pipe_request.path = sub_directory;
@@ -989,7 +996,8 @@ static void test_save_no_space() {
     unlink(test_c_string(probe_path));
 
     if (is_refusing) {
-        uint64_t start = time_now_nanoseconds();
+        // Writing that was begun would cost this thread processor time, however busy the machine is.
+        uint64_t thread_start = test_thread_time_nanoseconds();
         FileSaveRequest request = test_save_request(path, &snapshot, {});
         outcome.has_changed_owner = true;
         CHECK(file_save(&request, &outcome, nullptr) == FileResult::NoSpace);
@@ -1003,7 +1011,7 @@ static void test_save_no_space() {
         FileIdentity identity_now = test_identity(path);
         CHECK(test_identity_is_exactly(&identity_now, &old_identity) && test_file_equals(path, old_text));
         CHECK(test_directory_entry_count(files.directory) == 1);
-        CHECK(test_seconds_since(start) < 20);
+        CHECK(test_thread_time_nanoseconds() - thread_start < 20ull * 1000000000);
     } else {
         printf("test_save_no_space: this volume does not refuse a reservation of %llu bytes, a replacement is not tried\n",
                (unsigned long long)giant_size);
@@ -2003,7 +2011,7 @@ static void test_write_all() {
     CHECK(mkfifo(test_c_string(pipe_path), 0644) == 0);
     uint64_t start = time_now_nanoseconds();
     CHECK(file_write_all(pipe_path, small_content) == FileResult::NotRegularFile);
-    CHECK(test_seconds_since(start) < 10);
+    CHECK(test_seconds_since(start) < TEST_PATIENCE_SECONDS);
     CHECK(test_directory_entry_count(files.directory) == entry_count + 1);
     if (geteuid() != 0) {
         String closed_directory = test_path(&files, "closed");
@@ -2593,8 +2601,10 @@ static void measure_save() {
     if (test_volume_free_size(files.directory) > 4 * large_size) {
         FileSaveRequest request = test_save_request(path, &snapshot, {});
         uint64_t start = time_now_nanoseconds();
+        TestTimes new_file_start = test_times_now();
         CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
         double new_file_seconds = test_seconds_since(start);
+        double new_file_thread_seconds = (double)test_times_since(new_file_start).thread_nanoseconds / 1e9;
 
         // The same document over the file that is there now, with the phases told apart.
         JobControl control = {};
@@ -2609,11 +2619,26 @@ static void measure_save() {
         memory[0] = 'A';
         request.expected_identity = outcome.identity;
         start = time_now_nanoseconds();
+        TestTimes replace_start = test_times_now();
         CHECK(file_save(&request, &outcome, &control) == FileResult::Ok);
+        double thread_seconds = (double)test_times_since(replace_start).thread_nanoseconds / 1e9;
         uint64_t end = time_now_nanoseconds();
+        uint64_t done_size = control.done_size.load();
         sampler.should_stop.store(true);
         pthread_join(thread, nullptr);
         CHECK(outcome.identity.size == large_size);
+        // Every byte was written once and read back once when the save returned. The sampling
+        // thread only tells the phases apart for the line below: on a busy machine it can look
+        // late, or not before the save has returned, and what it did not see in time counts as
+        // seen at the end.
+        CHECK(done_size >= 2 * large_size);
+        if (sampler.read_back_end_nanoseconds == 0 || sampler.read_back_end_nanoseconds > end) sampler.read_back_end_nanoseconds = end;
+        if (sampler.read_back_start_nanoseconds == 0 || sampler.read_back_start_nanoseconds > end) {
+            sampler.read_back_start_nanoseconds = sampler.read_back_end_nanoseconds;
+        }
+        if (sampler.written_nanoseconds == 0 || sampler.written_nanoseconds > end) {
+            sampler.written_nanoseconds = sampler.read_back_start_nanoseconds;
+        }
         CHECK(sampler.written_nanoseconds >= start && sampler.read_back_start_nanoseconds >= sampler.written_nanoseconds);
         CHECK(sampler.read_back_end_nanoseconds >= sampler.read_back_start_nanoseconds && end >= sampler.read_back_end_nanoseconds);
         double seconds = (double)(end - start) / 1e9;
@@ -2628,9 +2653,11 @@ static void measure_save() {
                test_megabytes(large_size) / seconds, write_seconds, 100 * write_seconds / seconds, sync_seconds,
                100 * sync_seconds / seconds, verify_seconds, 100 * verify_seconds / seconds, rest_seconds,
                100 * rest_seconds / seconds);
-        // Fifty times what these took when they were written: a bound for a mistake in the
-        // algorithm, not for a slow day.
-        if (is_measuring) CHECK(new_file_seconds < 60 && seconds < 60);
+        printf("measure: of these the calling thread ran %.3f s and %.3f s\n", new_file_thread_seconds, thread_seconds);
+        // Fifty times what these took when they were written (0.2 s of the calling thread): a
+        // bound for a mistake in the algorithm, not for a slow day, so it is the time the thread
+        // ran that is held to it and not the time it waited for a busy disk.
+        if (is_measuring) CHECK(new_file_thread_seconds < 10 && thread_seconds < 10);
         CHECK(unlink(test_c_string(path)) == 0);
     } else {
         printf("measure: file_save of %.0f MB is not measured, the volume of $TMPDIR has too little room\n",
@@ -2646,10 +2673,13 @@ static void measure_save() {
     DocumentSnapshot small_snapshot = test_snapshot_of_bytes(small_text, &small_piece);
     FileSaveRequest request = test_save_request(path, &small_snapshot, {});
     uint64_t start = time_now_nanoseconds();
+    TestTimes small_start = test_times_now();
     CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
     double new_file_seconds = test_seconds_since(start);
+    double new_file_thread_seconds = (double)test_times_since(small_start).thread_nanoseconds / 1e9;
     double replace_seconds = 0;
     double fastest_seconds = 1e9;
+    small_start = test_times_now();
     for (uint32_t save_index = 0; save_index < SMALL_SAVE_COUNT; save_index += 1) {
         request.expected_identity = outcome.identity;
         start = time_now_nanoseconds();
@@ -2658,12 +2688,15 @@ static void measure_save() {
         replace_seconds += seconds;
         fastest_seconds = minimum(fastest_seconds, seconds);
     }
+    double replace_thread_seconds = (double)test_times_since(small_start).thread_nanoseconds / 1e9;
     CHECK(test_file_equals(path, small_text));
     printf("measure: file_save of %llu bytes: as a new file %.2f ms; over the old file %.2f ms on average and %.2f ms at best "
            "(%u saves)\n",
            (unsigned long long)SMALL_SIZE, new_file_seconds * 1e3, replace_seconds / SMALL_SAVE_COUNT * 1e3, fastest_seconds * 1e3,
            SMALL_SAVE_COUNT);
-    if (is_measuring) CHECK(new_file_seconds < 1 && replace_seconds / SMALL_SAVE_COUNT < 1);
+    printf("measure: of these the calling thread ran %.2f ms and %.2f ms on average\n", new_file_thread_seconds * 1e3,
+           replace_thread_seconds / SMALL_SAVE_COUNT * 1e3);
+    if (is_measuring) CHECK(new_file_thread_seconds < 0.05 && replace_thread_seconds / SMALL_SAVE_COUNT < 0.05);
 
     test_files_end(&files);
 }

@@ -1444,7 +1444,8 @@ static void test_symbolic_links() {
     CHECK(symlink("target", work_path(&fixture, "directory")) == 0);
     work_write(&fixture, "target/new.txt", "new\n");
     CHECK(symlink("../outside.txt", work_path(&fixture, "target/link-new")) == 0);
-    CHECK(symlink("/", work_path(&fixture, "link-to-root")) == 0);
+    // A link to a directory far above the work tree, which holds the work tree itself.
+    CHECK(symlink((const char *)fixture.root_path.data, work_path(&fixture, "link-to-root")) == 0);
 
     GitChangedFiles changed_files = {};
     EXPECT_LIST(&fixture, "HEAD", &changed_files,
@@ -1923,16 +1924,17 @@ static void test_hostile_base() {
     base_files[0].path = String{deep_path, 2 * (uint64_t)depth + 5};
     base_files[0].mode = GIT_MODE_FILE;
     run.request.base_file_count = 1;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     run_list(&run, &changed_files);
-    uint64_t elapsed_time = time_now_nanoseconds() - start_time;
+    TestTimes elapsed_times = test_times_since(start_times);
+    uint64_t elapsed_time = elapsed_times.clock_nanoseconds;
     CHECK(run.result == GitResult::Ok && changed_files.count == 3);
     if (changed_files.count == 3) {
         CHECK(string_equals(changed_files.items[1].path, base_files[0].path) &&
               changed_files.items[1].kind == GitChangeKind::Removed);
     }
     printf("  a base path of %u nested directories: %.1f ms\n", depth, (double)elapsed_time / 1e6);
-    CHECK(elapsed_time < 60ull * 1000000000);
+    CHECK(elapsed_times.thread_nanoseconds < 60ull * 1000000000);
     run_close(&run);
     git_changed_files_destroy(&changed_files);
     fixture_destroy(&fixture);
@@ -1985,7 +1987,10 @@ static const char *const RANDOM_CONTENTS[] = {
     "one\n", "two\n", "one\ntwo\n", "one\r\ntwo\r\n", "three\nfour\nfive\n", "", "no newline", "three\r\nfour\r\nfive\r\n"};
 static const char *const RANDOM_PATTERNS[] = {"*.log", "/a/",   "a.b/",   "!e.log", "d",     "/d/e/",
                                               "a0",    "*.txt", "!f.txt", "b/",     "bulk*/"};
-static const char *const RANDOM_TARGETS[] = {"c.txt", "a", "../a", "nowhere", "d", "a/b", "/"};
+// The targets of symbolic links. None leads further than one directory above its link, and links are
+// made in directories that are no links themselves (random_clear_path), so whatever a link names
+// lies in the root of the fixture. "<root>" stands for the path of that root.
+static const char *const RANDOM_TARGETS[] = {"c.txt", "a", "../a", "nowhere", "d", "a/b", "<root>"};
 static const char *const RANDOM_BASES[] = {"HEAD", "HEAD", "HEAD", nullptr, "base0", "base1", "base2", "HEAD~1"};
 
 template <uint64_t N> static const char *random_choice(uint64_t *random_state, const char *const (&choices)[N]) {
@@ -2121,7 +2126,9 @@ static void random_apply_operation(RandomWalkState *state, uint32_t round) {
                    round, random_next(random_state) % 2 == 0 ? "&& git add" : "&& ls", module);
     } else if (choice < 92) {
         random_clear_path(state);
-        symlink(random_choice(random_state, RANDOM_TARGETS), work_path(fixture, path));
+        const char *target = random_choice(random_state, RANDOM_TARGETS);
+        if (strcmp(target, "<root>") == 0) target = (const char *)fixture->root_path.data;
+        symlink(target, work_path(fixture, path));
     } else if (choice < 97) {
         const char *flags[] = {"update-index --assume-unchanged",
                                "update-index --no-assume-unchanged",
@@ -2170,8 +2177,14 @@ static void test_random_states() {
         for (uint32_t round = 0; round < round_count && is_equal; round += 1) {
             arena_rewind(&fixture.scratch, 0);
             uint32_t operation_count = 1 + (uint32_t)(random_next(&state.random_state) % 3);
-            for (uint32_t operation_index = 0; operation_index < operation_count; operation_index += 1) {
+            for (uint32_t operation_index = 0; operation_index < operation_count && is_equal; operation_index += 1) {
                 random_apply_operation(&state, round);
+                is_equal = test_directory_links_stay_inside(fixture.root_path);
+                CHECK(is_equal);
+            }
+            if (!is_equal) {
+                fprintf(stderr, "  a link leads out of the fixture after: %s\n", state.operation);
+                break;
             }
             const char *revision = random_choice(&state.random_state, RANDOM_BASES);
             if (revision != nullptr && test_git_status(&fixture.scratch, fixture.work_tree_path,
@@ -2307,11 +2320,20 @@ static void test_cancellation() {
     uint64_t random_state = 0xCA9CE1;
     uint32_t round_count = (uint32_t)test_git_scale(80, 40);
     uint32_t cancelled_count = 0;
-    for (uint32_t round = 0; round < round_count; round += 1) {
+    uint64_t delay_limit = run_time + run_time / 4;
+    uint64_t rounds_start_time = time_now_nanoseconds();
+    for (uint32_t round = 0; round < round_count || cancelled_count == 0 || cancelled_count == round; round += 1) {
+        // A machine that became busier or calmer since the run above was timed can make every
+        // round end the same way. Then rounds are added, with delays that follow what was seen.
+        if (round >= round_count) {
+            if ((double)(time_now_nanoseconds() - rounds_start_time) / 1e9 > TEST_PATIENCE_SECONDS) break;
+            delay_limit = cancelled_count == 0 ? delay_limit / 2 : delay_limit * 2;
+            round_count = round + 1;
+        }
         // Every other round starts with nothing remembered, so that files are read while the request arrives.
         if (round % 2 == 0) git_changed_files_destroy(&changed_files);
         control.is_cancel_requested.store(false);
-        CancelThread thread = {&control, random_next(&random_state) % (run_time + run_time / 4 + 1)};
+        CancelThread thread = {&control, random_next(&random_state) % (delay_limit + 1)};
         pthread_t thread_handle;
         CHECK(pthread_create(&thread_handle, nullptr, cancel_thread_main, &thread) == 0);
         GitResult result = git_changed_files_list(&run.repository, &run.request, &changed_files, &control);
@@ -2487,6 +2509,7 @@ static void test_work_tree_disappears() {
 
 struct Measurement {
     double milliseconds;
+    double thread_milliseconds;   // processor time of the calling thread: what the bounds judge
     uint64_t system_call_count;
     uint64_t hashed_size;
     uint32_t count;
@@ -2495,10 +2518,12 @@ struct Measurement {
 
 static Measurement run_measure(Run *run, GitChangedFiles *changed_files, const char *label) {
     uint64_t system_call_count = git_system_call_count.load();
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     run_list(run, changed_files);
+    TestTimes times = test_times_since(start_times);
     Measurement measurement = {};
-    measurement.milliseconds = (double)(time_now_nanoseconds() - start_time) / 1e6;
+    measurement.milliseconds = (double)times.clock_nanoseconds / 1e6;
+    measurement.thread_milliseconds = (double)times.thread_nanoseconds / 1e6;
     measurement.system_call_count = git_system_call_count.load() - system_call_count;
     measurement.hashed_size = changed_files->hashed_size;
     measurement.count = changed_files->count;
@@ -2532,7 +2557,7 @@ static void test_measurements() {
     Measurement unchanged_again = run_measure(&run, &changed_files, "the same again");
     printf("  system calls per tracked file: %.3f\n", (double)unchanged_again.system_call_count / tracked_count);
     CHECK(unchanged_again.system_call_count <= 2ull * tracked_count + 4ull * directory_count + 64);
-    double bound_milliseconds = 50 * unchanged.milliseconds + 1000;
+    double bound_milliseconds = 50 * unchanged.thread_milliseconds + 1000;
     start_time = time_now_nanoseconds();
     git(&fixture, "status --porcelain | wc -l");
     printf("  for comparison, `git status --porcelain` (a process, its index refresh included): %.1f ms\n",
@@ -2545,7 +2570,7 @@ static void test_measurements() {
     CHECK(changed_files.hashed_files.count == tracked_count);
     Measurement warm = run_measure(&run, &changed_files, "all touched, none changed, hashed files kept (warm)");
     CHECK(warm.result == GitResult::Ok && warm.count == 0 && warm.hashed_size == 0);
-    CHECK(warm.milliseconds < bound_milliseconds);
+    CHECK(warm.thread_milliseconds < bound_milliseconds);
     printf("  system calls per tracked file: cold %.3f, warm %.3f\n", (double)cold.system_call_count / tracked_count,
            (double)warm.system_call_count / tracked_count);
 
@@ -2560,7 +2585,7 @@ static void test_measurements() {
           modified_cold.hashed_size == 9ull * modified_count);
     Measurement modified_warm = run_measure(&run, &fresh_changed_files, "1000 modified files, hashed files kept (warm)");
     CHECK(modified_warm.result == GitResult::Ok && modified_warm.count == modified_count && modified_warm.hashed_size == 0);
-    CHECK(modified_warm.milliseconds < bound_milliseconds);
+    CHECK(modified_warm.thread_milliseconds < bound_milliseconds);
     bool is_as_git_says = check_against_git(&fixture, "HEAD", &fresh_changed_files, "1000 modified files", 0, 0);
     CHECK(is_as_git_says);
     git_changed_files_destroy(&fresh_changed_files);
@@ -2571,11 +2596,11 @@ static void test_measurements() {
     run.base_file_count = 0;
     Measurement untracked = run_measure(&run, &changed_files, "all untracked, in directories of 400 files");
     CHECK(untracked.result == GitResult::Ok && untracked.count == directory_count && untracked.hashed_size == 0);
-    CHECK(untracked.milliseconds < bound_milliseconds);
+    CHECK(untracked.thread_milliseconds < bound_milliseconds);
     work_write(&fixture, ".git/info/exclude", "*.txt\n");
     Measurement ignored_files = run_measure(&run, &changed_files, "the same, every file ignored by its name");
     CHECK(ignored_files.result == GitResult::Ok && ignored_files.count == 0);
-    CHECK(ignored_files.milliseconds < bound_milliseconds);
+    CHECK(ignored_files.thread_milliseconds < bound_milliseconds);
     work_write(&fixture, ".git/info/exclude", "/d*/\n");
     Measurement ignored_directories = run_measure(&run, &changed_files, "the same, every directory ignored");
     CHECK(ignored_directories.result == GitResult::Ok && ignored_directories.count == 0);
@@ -2589,23 +2614,23 @@ static void test_measurements() {
         CHECK(string_equals(changed_files.items[0].path, string_literal("untracked/")) &&
               changed_files.items[0].is_directory);
     }
-    CHECK(untracked_directory.milliseconds < bound_milliseconds);
+    CHECK(untracked_directory.thread_milliseconds < bound_milliseconds);
     work_write(&fixture, ".git/info/exclude", "/untracked/\n");
     Measurement ignored_directory = run_measure(&run, &changed_files, "one untracked directory of all files, ignored");
     CHECK(ignored_directory.result == GitResult::Ok && ignored_directory.count == 0);
-    CHECK(ignored_directory.milliseconds < bound_milliseconds);
+    CHECK(ignored_directory.thread_milliseconds < bound_milliseconds);
     uint32_t flat_count = getenv("CX_MEASURE_FULL") != nullptr ? tracked_count : tracked_count / 10;
     work_write_numbered(&fixture, "flat/file", ".txt", flat_count);
     char label[128];
     snprintf(label, sizeof(label), "one untracked directory with %u entries, not ignored", flat_count);
     Measurement flat = run_measure(&run, &changed_files, label);
     CHECK(flat.result == GitResult::Ok && flat.count == (flat_count > GIT_UNTRACKED_DIRECTORY_FILE_LIMIT ? 1 : flat_count));
-    CHECK(flat.milliseconds < bound_milliseconds);
+    CHECK(flat.thread_milliseconds < bound_milliseconds);
     work_write(&fixture, ".git/info/exclude", "/untracked/\n/flat/\n");
     snprintf(label, sizeof(label), "one untracked directory with %u entries, ignored", flat_count);
     Measurement ignored_flat = run_measure(&run, &changed_files, label);
     CHECK(ignored_flat.result == GitResult::Ok && ignored_flat.count == 0);
-    CHECK(ignored_flat.milliseconds < bound_milliseconds);
+    CHECK(ignored_flat.thread_milliseconds < bound_milliseconds);
     run_close(&run);
     git_changed_files_destroy(&changed_files);
     fixture_destroy(&fixture);

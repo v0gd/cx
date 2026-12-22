@@ -238,15 +238,21 @@ struct DescriptorSampler {
     uint64_t inode;
     pthread_t thread;
     std::atomic<bool> should_stop;
+    std::atomic<bool> is_running;
     // Read when the thread has ended.
     uint64_t sample_count;              // the passes that found the file open
     uint32_t last_non_blocking_count;   // its descriptors with O_NONBLOCK in the last of them
+    uint32_t unseen_count;              // the calls in a row during which the thread found nothing
 };
+
+// How often a call is repeated because the sampling thread, on a busy machine, got no turn while it ran.
+constexpr uint32_t SAMPLER_UNSEEN_LIMIT = 200;
 
 // The entry point the OS demands for a thread.
 static void *descriptor_sampler_run(void *argument) {
     DescriptorSampler *sampler = (DescriptorSampler *)argument;
     while (!sampler->should_stop.load()) {
+        sampler->is_running.store(true);
         uint32_t descriptor_count = 0;
         uint32_t non_blocking_count = 0;
         for (int32_t descriptor = 3; descriptor < 64; descriptor += 1) {
@@ -271,15 +277,34 @@ static void descriptor_sampler_start(DescriptorSampler *sampler, String path) {
     sampler->device = identity.device;
     sampler->inode = identity.inode;
     sampler->should_stop.store(false);
+    sampler->is_running.store(false);
     sampler->sample_count = 0;
     sampler->last_non_blocking_count = 0;
-    CHECK(pthread_create(&sampler->thread, nullptr, descriptor_sampler_run, sampler) == 0);
+    bool is_started = pthread_create(&sampler->thread, nullptr, descriptor_sampler_run, sampler) == 0;
+    CHECK(is_started);
+    // The call that is watched begins when the thread looks, not when it was asked for.
+    while (is_started && !sampler->is_running.load()) sched_yield();
 }
 
 // True when the file was seen open and, the last time it was, no descriptor of it had O_NONBLOCK.
 static bool descriptor_sampler_stop(DescriptorSampler *sampler) {
     sampler->should_stop.store(true);
     CHECK(pthread_join(sampler->thread, nullptr) == 0);
+    return sampler->sample_count > 0 && sampler->last_non_blocking_count == 0;
+}
+
+// descriptor_sampler_stop for a call that can be made again: true when the thread got no turn
+// while the file was open, which on a busy machine happens, and the call is to be repeated. After
+// SAMPLER_UNSEEN_LIMIT such calls in a row it is false, and descriptor_sampler_was_blocking fails.
+static bool descriptor_sampler_should_repeat(DescriptorSampler *sampler) {
+    descriptor_sampler_stop(sampler);
+    sampler->unseen_count = sampler->sample_count == 0 ? sampler->unseen_count + 1 : 0;
+    return sampler->sample_count == 0 && sampler->unseen_count < SAMPLER_UNSEEN_LIMIT;
+}
+
+// What descriptor_sampler_stop returns, for the last call that descriptor_sampler_should_repeat ended.
+static bool descriptor_sampler_was_blocking(DescriptorSampler *sampler) {
+    sampler->unseen_count = 0;
     return sampler->sample_count > 0 && sampler->last_non_blocking_count == 0;
 }
 
@@ -298,18 +323,24 @@ static void test_regular_files_are_read_blocking() {
     String path = test_path(&files, "read-into-memory.bin");
     CHECK(sparse_file_create_with_start(path, FILE_MEMORY_LOAD_SIZE_LIMIT, start));
     FileContent content = {};
-    descriptor_sampler_start(&sampler, path);
-    CHECK(file_load(path, UINT64_MAX, &content, nullptr) == FileResult::Ok);
-    CHECK(descriptor_sampler_stop(&sampler));
+    do {
+        file_content_destroy(&content);
+        descriptor_sampler_start(&sampler, path);
+        CHECK(file_load(path, UINT64_MAX, &content, nullptr) == FileResult::Ok);
+    } while (descriptor_sampler_should_repeat(&sampler));
+    CHECK(descriptor_sampler_was_blocking(&sampler));
     CHECK(!content.is_mapped && content.text.bytes.size == FILE_MEMORY_LOAD_SIZE_LIMIT);
     file_content_destroy(&content);
 
     path = test_path(&files, "copied.bin");
     CHECK(sparse_file_create_with_start(path, FILE_MEMORY_LOAD_SIZE_LIMIT + 4097, start));
     file_fault_is_clone_refused = true;
-    descriptor_sampler_start(&sampler, path);
-    CHECK(file_load(path, UINT64_MAX, &content, nullptr) == FileResult::Ok);
-    CHECK(descriptor_sampler_stop(&sampler));
+    do {
+        file_content_destroy(&content);
+        descriptor_sampler_start(&sampler, path);
+        CHECK(file_load(path, UINT64_MAX, &content, nullptr) == FileResult::Ok);
+    } while (descriptor_sampler_should_repeat(&sampler));
+    CHECK(descriptor_sampler_was_blocking(&sampler));
     file_fault_is_clone_refused = false;
     CHECK(content.is_mapped && content.text.bytes.size == FILE_MEMORY_LOAD_SIZE_LIMIT + 4097);
     file_content_destroy(&content);
@@ -318,9 +349,12 @@ static void test_regular_files_are_read_blocking() {
     CHECK(sparse_file_create_with_start(path, TEXT_SIZE, start));
     String read_content = {};
     uint64_t used_size = files.arena.used_size;
-    descriptor_sampler_start(&sampler, path);
-    CHECK(file_read_all(path, UINT64_MAX, &files.arena, &read_content) == FileResult::Ok);
-    CHECK(descriptor_sampler_stop(&sampler));
+    do {
+        arena_rewind(&files.arena, used_size);
+        descriptor_sampler_start(&sampler, path);
+        CHECK(file_read_all(path, UINT64_MAX, &files.arena, &read_content) == FileResult::Ok);
+    } while (descriptor_sampler_should_repeat(&sampler));
+    CHECK(descriptor_sampler_was_blocking(&sampler));
     CHECK(read_content.size == TEXT_SIZE);
     arena_rewind(&files.arena, used_size);
 
@@ -328,9 +362,11 @@ static void test_regular_files_are_read_blocking() {
     FileSaveOutcome outcome = {};
     path = test_path(&files, "replaced.txt");
     CHECK(test_file_write(path, start));
-    descriptor_sampler_start(&sampler, path);
-    CHECK(test_save_text(path, text, test_identity(path), false, &outcome) == FileResult::Ok);
-    CHECK(descriptor_sampler_stop(&sampler));
+    do {
+        descriptor_sampler_start(&sampler, path);
+        CHECK(test_save_text(path, text, test_identity(path), false, &outcome) == FileResult::Ok);
+    } while (descriptor_sampler_should_repeat(&sampler));
+    CHECK(descriptor_sampler_was_blocking(&sampler));
     CHECK(test_file_equals(path, text));
 
     path = test_path(&files, "rewritten.txt");
@@ -338,11 +374,13 @@ static void test_regular_files_are_read_blocking() {
     CHECK(link(test_c_string(path), test_c_string(test_path(&files, "rewritten-link.txt"))) == 0);
     Piece piece;
     DocumentSnapshot snapshot = test_snapshot_of_bytes(text, &piece);
-    FileSaveRequest request = test_save_request(path, &snapshot, test_identity(path));
-    request.should_rewrite_in_place = true;
-    descriptor_sampler_start(&sampler, path);
-    CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
-    CHECK(descriptor_sampler_stop(&sampler));
+    do {
+        FileSaveRequest request = test_save_request(path, &snapshot, test_identity(path));
+        request.should_rewrite_in_place = true;
+        descriptor_sampler_start(&sampler, path);
+        CHECK(file_save(&request, &outcome, nullptr) == FileResult::Ok);
+    } while (descriptor_sampler_should_repeat(&sampler));
+    CHECK(descriptor_sampler_was_blocking(&sampler));
     CHECK(test_file_equals(path, text));
     test_files_end(&files);
 }

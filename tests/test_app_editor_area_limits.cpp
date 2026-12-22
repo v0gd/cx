@@ -38,13 +38,13 @@ static uint64_t fixture_measure(Fixture *fixture, uint32_t frame_count) {
     return times[frame_count / 2] / 1000;
 }
 
-// Draws `frame_count` frames and returns the shortest time of editor_area_update in nanoseconds:
-// what the frame costs when nothing else on the machine takes time from it.
+// Draws `frame_count` frames and returns the least processor time that editor_area_update took
+// of this thread, in nanoseconds.
 static uint64_t fixture_measure_fastest(Fixture *fixture, uint32_t frame_count) {
     uint64_t fastest_nanoseconds = UINT64_MAX;
     for (uint32_t frame = 0; frame < frame_count; frame += 1) {
         fixture_frame(fixture);
-        fastest_nanoseconds = minimum(fastest_nanoseconds, fixture->update_nanoseconds);
+        fastest_nanoseconds = minimum(fastest_nanoseconds, fixture->update_thread_nanoseconds);
     }
     return fastest_nanoseconds;
 }
@@ -53,11 +53,12 @@ static uint64_t fixture_measure_fastest(Fixture *fixture, uint32_t frame_count) 
 static void check_frame(Fixture *fixture, const char *name) {
     EditorAreaResult result = fixture_frame(fixture);
     uint64_t first_microseconds = fixture->update_nanoseconds / 1000;
+    uint64_t first_thread_nanoseconds = fixture->update_thread_nanoseconds;
     for (uint32_t frame = 0; frame < 8 && result.needs_another_frame; frame += 1) result = fixture_frame(fixture);
     uint64_t microseconds = fixture_measure(fixture, 9);
     printf("  %-58s %6llu us (first frame %llu us), %llu instances\n", name, microseconds, first_microseconds,
            fixture->list.instances.count);
-    CHECK(fixture->update_nanoseconds < FRAME_NANOSECONDS_LIMIT && first_microseconds * 1000 < FRAME_NANOSECONDS_LIMIT);
+    CHECK(fixture->update_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT && first_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT);
     // Per cell at most a glyph and a few rectangles, per row a few more, whatever the document.
     uint64_t row_count = fixture->geometry.viewport_row_count + 2;
     uint64_t cell_count = fixture->geometry.viewport_cell_count + 2;
@@ -366,16 +367,18 @@ static void check_hunk_at_limits(uint32_t line_size, const char *name) {
     fixture.area.detail_budget_nanoseconds = 1000 * 1000;
     uint32_t frame_count = 0;
     uint64_t longest_nanoseconds = 0;
+    uint64_t longest_thread_nanoseconds = 0;
     while (frame_count < 100000) {
         EditorAreaResult result = fixture_frame(&fixture);
         frame_count += 1;
         longest_nanoseconds = maximum(longest_nanoseconds, fixture.update_nanoseconds);
+        longest_thread_nanoseconds = maximum(longest_thread_nanoseconds, fixture.update_thread_nanoseconds);
         if (!result.needs_another_frame) break;
     }
     const HunkDetail *detail = &fixture.hunk_details.details.items[0];
     CHECK(fixture.hunk_details.details.count == 1 && detail->pair_count == line_count);
     CHECK(detail->compared_pair_count == line_count);
-    CHECK(longest_nanoseconds < FRAME_NANOSECONDS_LIMIT);
+    CHECK(longest_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT);
     printf("  %s: budget 1 ms: %u frames, the longest %llu us\n", name, frame_count, longest_nanoseconds / 1000);
 
     hunk_details_destroy(&fixture.hunk_details);
@@ -605,10 +608,11 @@ static void test_lines_of_one_kind() {
         }
         fixture_frame_with_events(&fixture, events, 2);
         uint64_t drag_microseconds = fixture.update_nanoseconds / 1000;
+        uint64_t drag_thread_nanoseconds = fixture.update_thread_nanoseconds;
         fixture_frame(&fixture);
         printf("  %-58s %6llu us and %llu us\n", "a double press and a drag below the viewport", drag_microseconds,
                fixture.update_nanoseconds / 1000);
-        CHECK(drag_microseconds * 1000 < FRAME_NANOSECONDS_LIMIT);
+        CHECK(drag_thread_nanoseconds < FRAME_NANOSECONDS_LIMIT);
         fixture_destroy(&fixture);
     }
     arena_destroy(&arena);

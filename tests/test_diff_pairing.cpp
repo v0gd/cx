@@ -459,15 +459,16 @@ static bool pairs_are_diagonal(const DiffLinePair *pairs, uint32_t pair_count, u
     return true;
 }
 
-// Average time of one call in nanoseconds.
-static uint64_t pairing_measure(const TestHunk *hunk, Arena *scratch) {
+// Average time of one call in nanoseconds, by the clock and by the processor time of this thread.
+static TestTimes pairing_measure(const TestHunk *hunk, Arena *scratch) {
     uint32_t repeat_count = memory_is_guarded() ? 1 : 20;
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
         diff_pair_lines(hunk->base_lines, hunk->line_count, hunk->document_lines, hunk->line_count, scratch, hunk->pairs,
                         hunk->line_count);
     }
-    return (time_now_nanoseconds() - start_time) / repeat_count;
+    TestTimes times = test_times_since(start);
+    return {times.clock_nanoseconds / repeat_count, times.thread_nanoseconds / repeat_count};
 }
 
 // Fifty to seventy times what the slowest call at the limits took when it was measured (0.5 ms
@@ -479,9 +480,9 @@ constexpr uint64_t PAIRING_TIME_BOUND_NANOSECONDS = 600 * 1000 * 1000;
 #endif
 
 static void pairing_report_time(const char *name, const TestHunk *hunk, Arena *scratch) {
-    uint64_t nanoseconds = pairing_measure(hunk, scratch);
-    printf("diff_pair_lines, %s: %llu ns\n", name, (unsigned long long)nanoseconds);
-    CHECK(memory_is_guarded() || nanoseconds < PAIRING_TIME_BOUND_NANOSECONDS);
+    TestTimes times = pairing_measure(hunk, scratch);
+    printf("diff_pair_lines, %s: %llu ns\n", name, (unsigned long long)times.clock_nanoseconds);
+    CHECK(memory_is_guarded() || times.thread_nanoseconds < PAIRING_TIME_BOUND_NANOSECONDS);
 }
 
 // Lines of `word_count` random words each; the document lines are the base lines with about one

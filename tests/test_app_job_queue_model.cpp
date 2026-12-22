@@ -32,7 +32,7 @@ struct TestModel {
 
 // A call that the model says cannot block, but that does not return, would hang the test: the
 // watchdog ends the process when no checked call has returned for this long.
-constexpr uint64_t TEST_WATCHDOG_NANOSECONDS = 60ull * 1000 * 1000 * 1000;
+constexpr uint64_t TEST_WATCHDOG_NANOSECONDS = (uint64_t)(TEST_PATIENCE_SECONDS * 1e9);
 static std::atomic<uint64_t> test_progress_time;
 static std::atomic<bool> test_is_finished;
 
@@ -497,7 +497,7 @@ static void test_job_limit_on_one_lane_and_on_as_many_lanes(bool has_one_lane) {
 }
 
 constexpr uint32_t TEST_WORKER_LIMIT = 48;
-constexpr uint64_t TEST_TIMEOUT_NANOSECONDS = 30ull * 1000 * 1000 * 1000;
+constexpr uint64_t TEST_TIMEOUT_NANOSECONDS = (uint64_t)(TEST_PATIENCE_SECONDS * 1e9);
 
 enum struct TestCommand : uint8_t {
     None,

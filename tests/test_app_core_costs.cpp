@@ -170,7 +170,9 @@ static void measure_large_file(uint64_t size) {
     hold("the window with a project and no tab");
 
     uint64_t start = time_now();
+    uint64_t thread_start = test_thread_time_nanoseconds();
     CHECK(app_open_path(&app, path));
+    uint64_t open_thread_nanoseconds = test_thread_time_nanoseconds() - thread_start;
     uint64_t open_nanoseconds = time_now() - start;
     uint32_t document_index = active_document();
     FrameTimes times = run_frames(start, document_index);
@@ -183,7 +185,8 @@ static void measure_large_file(uint64_t size) {
            milliseconds(times.idle_nanoseconds), times.frame_count, milliseconds(times.longest_frame_nanoseconds));
     printf("    footprint with it %.1f MB (%.1f MB more than empty)\n", megabytes(loaded_footprint),
            megabytes(loaded_footprint) - megabytes(empty_footprint));
-    if (!memory_is_guarded()) CHECK(open_nanoseconds < 50000000);
+    // The call itself, by the processor time of this thread: it starts a job and reads nothing.
+    if (!memory_is_guarded()) CHECK(open_thread_nanoseconds < 50000000);
 
     start = time_now();
     CHECK(run("key Command+Down"));
@@ -317,8 +320,8 @@ static void measure_tabs() {
 // and its caret not blinking (a headless run) and with the caret blinking.
 static void measure_idle(String path) {
     app_begin(1600, 1100, 2.0f, &path, 1);
-    // What the watch still has to say about the making of the file is taken first.
-    usleep(600000);
+    // The watches of this test are silent: no report of the making of the file arrives below,
+    // where it would be drawn and nothing may be drawn.
     CHECK(run("wait") && app_wait_timeout_seconds(&app) < 0.0);
     printf("a window of 1600x1100 pixels with a source file: %.1f MB physical footprint\n", megabytes(settled_footprint()));
     hold("the window with a source file");

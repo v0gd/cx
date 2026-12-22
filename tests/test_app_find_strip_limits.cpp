@@ -141,9 +141,9 @@ static ReplaceTimes run_replace_all() {
     uint64_t start = time_now_nanoseconds();
     // As the key or the press does that asks for it.
     status_line_dismiss_problem(&app);
-    uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t thread_start = test_thread_time_nanoseconds();
     find_strip_replace_all(&app);
-    times.start_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start;
+    times.start_nanoseconds = test_thread_time_nanoseconds() - thread_start;
     uint32_t held_frame_count = 0;
     while (strip()->replace_state != FindStripReplaceState::Idle) {
         bool was_searching = strip()->replace_state == FindStripReplaceState::Searching;
@@ -948,10 +948,10 @@ static void test_every_piece_replaced() {
     CHECK(document->piece_count <= 2ull * times.edit_count + 1);
     for (uint32_t unit = 0; unit < UNIT_COUNT; unit += 1) bytes[3 * (uint64_t)unit + 2] = 'c';
     CHECK(document_equals(big_text_string()));
-    uint64_t thread_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t thread_start = test_thread_time_nanoseconds();
     undo_in_editor();
     printf("    one undo %.1f ms of processor time\n",
-           (double)(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start) / 1.0e6);
+           (double)(test_thread_time_nanoseconds() - thread_start) / 1.0e6);
     CHECK(document->state_id == state_id && document->piece_count == 2 * UNIT_COUNT);
     end_with_big_text();
 }

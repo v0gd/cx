@@ -88,13 +88,14 @@ static void test_runs_again() {
 
     // A file written beside the editor: the watch of the project tells.
     write_file(directory, "src/new.c", "new\n");
+    app_report_change(path_in(directory, "src/new.c"));
     CHECK(wait_for_changed_count(project_index, 14) &&
           project_git_changed_files(&app, project_index).generation > generation);
     CHECK(changed_files_equal_status(project_index, directory, "."));
     generation = project_git_changed_files(&app, project_index).generation;
 
-    // git writes its index: a check finds another fingerprint.
-    pump_events(600);
+    // git writes its index: a check finds another fingerprint. The watches are silent, so the
+    // focus alone tells of it.
     git(directory, "git add src/new.c && git rm -q --cached added.txt");
     notice();
     CHECK(project_git_changed_files(&app, project_index).generation > generation);
@@ -102,7 +103,6 @@ static void test_runs_again() {
     generation = project_git_changed_files(&app, project_index).generation;
 
     // A commit: the base is resolved again, and the list is made against it.
-    pump_events(600);
     commit_all(directory, "second");
     notice();
     CHECK(base_commit_is(project_index, directory, "HEAD") &&

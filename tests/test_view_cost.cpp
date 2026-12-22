@@ -23,12 +23,8 @@ constexpr bool IS_OPTIMIZED_BUILD = false;
 constexpr double COMMAND_MILLISECOND_LIMIT = 20.0;
 constexpr double FAILURE_FACTOR = 10.0;
 
-static uint64_t thread_time_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-}
-
 static double milliseconds_since(uint64_t start_nanoseconds) {
-    return (double)(thread_time_nanoseconds() - start_nanoseconds) / 1e6;
+    return (double)(test_thread_time_nanoseconds() - start_nanoseconds) / 1e6;
 }
 
 struct TextKind {
@@ -269,7 +265,7 @@ static double fixture_measure_call(Fixture *fixture, uint32_t call, ViewResult *
         }
         ASSERT(document_apply_edits(document, fixture->edits, edit_count, view_begin_undo_group(view, document)));
     }
-    uint64_t start_nanoseconds = thread_time_nanoseconds();
+    uint64_t start_nanoseconds = test_thread_time_nanoseconds();
     if (call < FIRST_OTHER_CALL) {
         *result = view_execute_command(view, document, layout, options, (ViewCommand)call, false, 50);
     } else {
@@ -314,7 +310,7 @@ static double fixture_measure_call(Fixture *fixture, uint32_t call, ViewResult *
     if (document->change_sequence != change_sequence) {
         ViewResult undo_result = ViewResult::Unfinished;
         while (undo_result == ViewResult::Unfinished) {
-            start_nanoseconds = thread_time_nanoseconds();
+            start_nanoseconds = test_thread_time_nanoseconds();
             undo_result = view_execute_command(view, document, layout, options, ViewCommand::Undo, false, 0);
             fixture->slowest_undo_milliseconds =
                 maximum(fixture->slowest_undo_milliseconds, milliseconds_since(start_nanoseconds));

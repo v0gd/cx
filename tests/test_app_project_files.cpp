@@ -421,6 +421,11 @@ static String tree_add_entry(Tree *tree, uint64_t *seed, Arena *arena) {
 static void tree_create(Tree *tree, String root, uint64_t *seed, uint32_t entry_count, Arena *arena) {
     *tree = {};
     tree->root = root;
+    // A link of the tree may lead to the directory above the root and to a file beside it: both
+    // must lie in a directory of the test.
+    bool is_root_below_test_directory = test_path_is_inside_test_directory(path_directory(root));
+    CHECK(is_root_below_test_directory);
+    if (!is_root_below_test_directory) return;
     mkdir((const char *)root.data, 0755);
     tree->directory_count = 1;
     for (uint32_t index = 0; index < entry_count; index += 1) tree_add_entry(tree, seed, arena);
@@ -1060,7 +1065,7 @@ static void test_deep_chain() {
     for (; made_count < 8; made_count += 1) {
         if (mkdir(long_name, 0755) != 0 || chdir(long_name) != 0) break;
     }
-    CHECK(chdir("/") == 0);
+    CHECK(chdir(test_c_string(files.directory)) == 0);
     CHECK(made_count == 8);
     CHECK(build(&index, root, nullptr, nullptr, 0, nullptr, 0, nullptr) == ProjectFileBuildResult::Built);
     CHECK(index_is_valid(&index) && index.entry_count >= 5 && index.entry_count < 9);
@@ -1193,7 +1198,7 @@ static void test_huge_directory() {
             made_count += 1;
         }
     }
-    CHECK(chdir("/") == 0);
+    CHECK(chdir(test_c_string(files.directory)) == 0);
     CHECK(made_count > FILE_COUNT - 100);
     uint64_t start = time_now_nanoseconds();
     ProjectFileIndex index = {};
@@ -1478,9 +1483,10 @@ static void test_app_many_events() {
            (double)many_nanoseconds / 1e6);
     CHECK(project_files->is_everything_changed && project_files->changed_count == PROJECT_FILE_CHANGED_DIRECTORY_LIMIT);
     CHECK(test_file_write(path_join(root, string_literal("c/new"), arena), {}));
-    start = time_now_nanoseconds();
+    // The frame starts a build and does not do it: judged by the processor time of this thread.
+    uint64_t thread_start = test_thread_time_nanoseconds();
     app_run_frame(&app, nullptr, 0);
-    CHECK(time_now_nanoseconds() - start < 50000000);
+    CHECK(test_thread_time_nanoseconds() - thread_start < 50000000);
     app_run_until_idle(&app);
     CHECK(app_index_equals_model(project_index, root, nullptr, 0));
     CHECK(project_files_index(&app, project_index)->read_directory_count == 4 && project_files->changed_count == 0);

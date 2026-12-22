@@ -698,7 +698,7 @@ static inline void begin_made_project(const char *name, uint32_t width, uint32_t
 // The CPU time of the calling thread: what every timing here that a CHECK judges is measured
 // with, so that a busy machine does not fail it.
 static inline uint64_t thread_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 static inline double thread_seconds_since(uint64_t start_nanoseconds) {

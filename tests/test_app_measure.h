@@ -11,7 +11,7 @@
 // elapsed times are only printed.
 
 static inline uint64_t thread_processor_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 static inline uint64_t process_processor_nanoseconds() {
@@ -295,11 +295,9 @@ static inline void measure_commit_tree(String directory, uint32_t file_count, ui
 
 // `project_count` repositories of `file_count` committed files each, of which every hundredth
 // differs from the commit and one is in no commit: `directories` gets their resolved paths. They
-// are made below the directory that CX_MEASURE_FIXTURE names, where a later run finds them again,
-// or else below the directory of the test.
+// are made below the directory of the test.
 static inline void measure_many_projects(uint32_t project_count, uint32_t file_count, String *directories) {
-    const char *kept_root = getenv("CX_MEASURE_FIXTURE");
-    String root = kept_root != nullptr ? string_from_c_string(kept_root) : files.directory;
+    String root = files.directory;
     uint64_t start = time_now_nanoseconds();
     uint32_t made_count = 0;
     for (uint32_t project = 0; project < project_count; project += 1) {

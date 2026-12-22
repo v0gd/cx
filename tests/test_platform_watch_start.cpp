@@ -11,6 +11,7 @@
 #include "base/string.h"
 #include "platform/platform.h"
 #include "platform/platform_test.h"
+#include "platform_test_helpers.h"
 #include "test.h"
 
 // How a watch starts: within the wait of platform_watch_directory, later, refused, removed before,
@@ -65,7 +66,7 @@ static bool deadline_is_ahead(uint64_t start_nanoseconds) {
 }
 
 static uint64_t thread_processor_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 static uint32_t descriptor_count() {
@@ -165,10 +166,65 @@ static void hooks_reset() {
     platform_test_silence_watches(false);
 }
 
+// A directory that is older than every watch of the run. Only settle_watch_wait changes it.
+static String settle_root;
+static uint32_t settle_change_count;
+static uint32_t settle_wait_count;
+static double settle_seconds;
+static double longest_settle_seconds;
+
+// Lets the system catch up with every change made so far: a watch that begins afterwards is told of
+// none of them, which the system otherwise does for a change made shortly before, when it likes.
+// The system takes the changes in the order in which they were made, so it has taken all of them
+// once the started watch `watch_id` on settle_root reports a change that is made now, in a new
+// directory of settle_root. Only the report of that very directory counts, and should it not come,
+// the next directory follows after 1 s, 2 s, 4 s and so on. Takes the events of every watch.
+static bool settle_watch_wait(uint32_t watch_id) {
+    uint64_t arena_mark = arena.used_size;
+    char name[32] = "";
+    bool is_reported = false;
+    uint64_t start = time_now_nanoseconds();
+    double next_change_seconds = 0.0;
+    double change_interval_seconds = 1.0;
+    while (!is_reported && deadline_is_ahead(start)) {
+        if (seconds_since(start) >= next_change_seconds) {
+            snprintf(name, sizeof(name), "%u", settle_change_count);
+            settle_change_count += 1;
+            directory_make(directory_make(settle_root, name), "entry");
+            next_change_seconds = seconds_since(start) + change_interval_seconds;
+            change_interval_seconds *= 2.0;
+        }
+        uint32_t event_count = platform_wait_events(events, EVENT_CAPACITY, 0.01);
+        for (uint32_t index = 0; index < event_count; index += 1) {
+            const PlatformEvent *event = &events[index];
+            is_reported = is_reported || (event->kind == PlatformEventKind::DirectoryChange && event->watch_id == watch_id &&
+                                          string_equals(event->text, string_from_c_string(name)));
+        }
+    }
+    settle_wait_count += 1;
+    settle_seconds += seconds_since(start);
+    longest_settle_seconds = maximum(longest_settle_seconds, seconds_since(start));
+    arena_rewind(&arena, arena_mark);
+    return is_reported;
+}
+
+// settle_watch_wait with a platform and a watch of its own, for a test that has made its
+// directories and has no platform yet.
+static void system_settle() {
+    platform_begin();
+    platform_test_set_watch_start_wait(UINT64_MAX);
+    uint32_t watch_id = platform_watch_directory(settle_root);
+    CHECK(watch_id == 0 && settle_watch_wait(watch_id));
+    hooks_reset();
+    test_platform_destroy();
+    CHECK(descriptors_wait(descriptor_baseline));
+}
+
 // Answered within the wait: no event of its own, and the changes after the call are reported.
 static void test_start_in_time() {
     uint64_t arena_mark = arena.used_size;
     String root = test_directory_create(&arena);
+    system_settle();
     platform_begin();
     uint32_t late_count = 0;
     uint32_t watch_id = INVALID_INDEX;
@@ -201,7 +257,7 @@ static void test_start_in_time() {
     platform_test_silence_watches(true);
     CHECK(platform_watch_directory(root) == 0);
     hooks_reset();
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
@@ -212,6 +268,7 @@ static void test_start_in_time() {
 static void test_start_awaited() {
     uint64_t arena_mark = arena.used_size;
     String root = test_directory_create(&arena);
+    system_settle();
     platform_begin();
     platform_test_set_watch_start_wait(UINT64_MAX);
     platform_test_set_watch_start_delay(30 * MILLISECOND);
@@ -237,7 +294,7 @@ static void test_start_awaited() {
     CHECK(report_wait(0) && report_wait(1));
     CHECK(reports[0].whole_count == 0 && reports[1].whole_count == 0);
     hooks_reset();
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
@@ -248,22 +305,30 @@ static void test_start_late() {
     uint64_t arena_mark = arena.used_size;
     String root = test_directory_create(&arena);
     platform_begin();
+    // A watch that has begun before the one under test, to let the system catch up with the change
+    // made while that one waits: the first start the system is asked for.
+    platform_test_set_watch_start_wait(UINT64_MAX);
+    uint32_t settle_watch_id = platform_watch_directory(settle_root);
+    CHECK(settle_watch_id == 0);
+    platform_test_set_watch_start_wait(PLATFORM_WATCH_START_WAIT_NANOSECONDS);
     platform_test_set_watch_start_delay(DELAY_HELD);
     uint32_t watch_id = platform_watch_directory(root);
-    CHECK(watch_id == 0);
+    CHECK(watch_id == 1);
     CHECK(platform_test_is_watch_late(watch_id));
     CHECK(platform_test_unfinished_watch_start_count() == 1);
     file_write(root, "meanwhile", "x");
+    CHECK(settle_watch_wait(settle_watch_id));
+    platform_unwatch_directory(settle_watch_id);
     reports_clear();
     reports_collect(0.3);
     CHECK(report_total() == 0);
-    CHECK(platform_test_asked_watch_start_count() == 0);
+    CHECK(platform_test_asked_watch_start_count() == 1);
 
     platform_test_set_watch_start_delay(0);
     CHECK(report_wait(watch_id));
     CHECK(reports[watch_id].whole_count == 1 && reports[watch_id].other_count == 0);
     CHECK(platform_test_unfinished_watch_start_count() == 0);
-    CHECK(platform_test_asked_watch_start_count() == 1);
+    CHECK(platform_test_asked_watch_start_count() == 2);
     // Once, and from then on changes as always.
     reports_clear();
     reports_collect(0.5);
@@ -271,7 +336,7 @@ static void test_start_late() {
     file_write(root, "afterwards", "x");
     CHECK(report_wait(watch_id));
     CHECK(reports[watch_id].whole_count == 0 && reports[watch_id].other_count >= 1);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
@@ -305,18 +370,24 @@ static void test_start_refused() {
 
     // After the call: the watch stays, asks again, and reports its whole directory once the system
     // accepts it.
+    platform_test_set_watch_start_wait(UINT64_MAX);
+    uint32_t settle_watch_id = platform_watch_directory(settle_root);
+    CHECK(settle_watch_id == 0 && platform_test_asked_watch_start_count() == 1);
+    platform_test_set_watch_start_wait(PLATFORM_WATCH_START_WAIT_NANOSECONDS);
     platform_test_set_watch_start_delay(DELAY_HELD);
     platform_test_refuse_watch_starts(3, 2 * MILLISECOND);
     uint32_t watch_id = platform_watch_directory(root);
-    CHECK(watch_id == 0);
+    CHECK(watch_id == 1);
     file_write(root, "meanwhile", "x");
-    // The system may tell a stream of a change made just before the stream existed: wait that out.
-    sleep_nanoseconds(400 * MILLISECOND);
+    // The system may tell a stream of a change made just before the stream existed: it has caught
+    // up with this one when the watch that began earlier reports a later one.
+    CHECK(settle_watch_wait(settle_watch_id));
+    platform_unwatch_directory(settle_watch_id);
     platform_test_set_watch_start_delay(0);
     reports_clear();
     CHECK(report_wait(watch_id));
     CHECK(reports[watch_id].whole_count == 1 && reports[watch_id].other_count == 0);
-    CHECK(platform_test_asked_watch_start_count() == 1);
+    CHECK(platform_test_asked_watch_start_count() == 2);
     CHECK(platform_test_unfinished_watch_start_count() == 0);
     reports_clear();
     reports_collect(0.5);
@@ -339,9 +410,9 @@ static void test_start_refused() {
     CHECK(platform_test_unfinished_watch_start_count() == 1);
     platform_unwatch_directory(watch_id);
     CHECK(starts_wait());
-    CHECK(platform_test_asked_watch_start_count() == 1);
+    CHECK(platform_test_asked_watch_start_count() == 2);
     hooks_reset();
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptors_before));
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
@@ -355,6 +426,7 @@ static void test_removal_before_and_during_start() {
     String first_root = test_directory_create(&arena);
     String second_root = test_directory_create(&arena);
     String third_root = test_directory_create(&arena);
+    system_settle();
     platform_begin();
     uint32_t descriptors_before = descriptor_count();
     platform_test_set_watch_start_delay(DELAY_HELD);
@@ -386,7 +458,7 @@ static void test_removal_before_and_during_start() {
     reports_clear();
     CHECK(report_wait(0));
     CHECK(reports[0].whole_count == 0 && report_total() == reports[0].other_count);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptors_before));
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(first_root);
@@ -402,6 +474,7 @@ static void test_destroy_during_start() {
     String old_root = test_directory_create(&arena);
     String new_root = test_directory_create(&arena);
     uint32_t descriptors_before = 0;
+    system_settle();
     for (uint32_t round = 0; round < 2; round += 1) {
         bool is_new_watch_silent = round == 0;
         platform_begin();
@@ -411,7 +484,7 @@ static void test_destroy_during_start() {
         CHECK(platform_watch_directory(old_root) == 1);
         uint64_t start = time_now_nanoseconds();
         uint64_t processor_start = thread_processor_nanoseconds();
-        platform_destroy();
+        test_platform_destroy();
         printf("measure: platform_destroy with a start in progress took %.3f ms, %.3f ms of processor time\n",
                seconds_since(start) * 1.0e3, (double)(thread_processor_nanoseconds() - processor_start) / 1.0e6);
         CHECK(platform_test_unfinished_watch_start_count() == 2);
@@ -444,14 +517,14 @@ static void test_destroy_during_start() {
             CHECK(report_wait(0) && report_wait(1));
             CHECK(reports[0].whole_count == 0 && reports[1].whole_count == 0);
         }
-        platform_destroy();
+        test_platform_destroy();
     }
 
     // No platform when the answer arrives.
     platform_begin();
     platform_test_set_watch_start_delay(DELAY_HELD);
     CHECK(platform_watch_directory(old_root) == 0);
-    platform_destroy();
+    test_platform_destroy();
     platform_test_set_watch_start_delay(0);
     CHECK(starts_wait());
     CHECK(platform_test_asked_watch_start_count() == 0);
@@ -466,6 +539,7 @@ static void test_destroy_during_start() {
 static void test_limit_during_starts() {
     uint64_t arena_mark = arena.used_size;
     String root = test_directory_create(&arena);
+    system_settle();
     platform_begin();
     uint32_t descriptors_before = descriptor_count();
     platform_test_set_watch_start_delay(DELAY_HELD);
@@ -500,7 +574,7 @@ static void test_limit_during_starts() {
            PLATFORM_WATCH_LIMIT, level_count, descriptors_held, (double)descriptors_held / PLATFORM_WATCH_LIMIT);
     CHECK(descriptors_held <= PLATFORM_WATCH_LIMIT * (level_count + 4));
     for (uint32_t watch_id = 0; watch_id < PLATFORM_WATCH_LIMIT; watch_id += 2) platform_unwatch_directory(watch_id);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptors_before));
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
@@ -548,7 +622,7 @@ static void test_call_bound() {
     }
     uint64_t start = time_now_nanoseconds();
     uint64_t processor_start = thread_processor_nanoseconds();
-    platform_destroy();
+    test_platform_destroy();
     uint64_t destroy_processor_time = thread_processor_nanoseconds() - processor_start;
     printf("measure: with a start delay of 5 s, the longest of %u calls: platform_watch_directory %.3f ms (%.3f ms of "
            "processor time), "
@@ -601,9 +675,15 @@ static void test_silent_watches() {
     platform_test_add_watch_change(8, {}, true);
     reports_collect(0.0);
     CHECK(reports[7].other_count == 1 && reports[8].whole_count == 1 && report_total() == 2);
+    // The system has caught up with the changes above before the watch that asks it begins.
+    platform_test_set_watch_start_wait(UINT64_MAX);
+    uint32_t settle_watch_id = platform_watch_directory(settle_root);
+    CHECK(settle_watch_id == 3 && settle_watch_wait(settle_watch_id));
+    platform_unwatch_directory(settle_watch_id);
+    platform_test_set_watch_start_wait(PLATFORM_WATCH_START_WAIT_NANOSECONDS);
     CHECK(platform_watch_directory(root) == 3);
     CHECK(starts_wait());
-    CHECK(platform_test_asked_watch_start_count() == 1);
+    CHECK(platform_test_asked_watch_start_count() == 2);
     reports_clear();
     reports_collect(0.3);
     CHECK(report_total() == (platform_test_is_watch_late(3) ? 1 : 0));
@@ -611,7 +691,7 @@ static void test_silent_watches() {
     reports_clear();
     CHECK(report_wait(3));
     CHECK(report_total() == reports[3].other_count);
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptors_before));
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
@@ -625,6 +705,7 @@ static void test_reports_after_removal() {
     String busy_root = test_directory_create(&arena);
     String quiet_root = test_directory_create(&arena);
     constexpr uint32_t WATCH_COUNT = 8;
+    system_settle();
     platform_begin();
     for (uint32_t index = 0; index < WATCH_COUNT; index += 1) CHECK(platform_watch_directory(busy_root) == index);
     CHECK(starts_wait());
@@ -662,7 +743,7 @@ static void test_reports_after_removal() {
     start = time_now_nanoseconds();
     while (report_total() == 0 && deadline_is_ahead(start)) reports_collect(0.0);
     CHECK(report_total() == 1);
-    platform_destroy();
+    test_platform_destroy();
     platform_begin();
     platform_test_silence_watches(true);
     for (uint32_t index = 0; index < WATCH_COUNT; index += 1) CHECK(platform_watch_directory(quiet_root) == index);
@@ -670,7 +751,7 @@ static void test_reports_after_removal() {
     reports_collect(0.7);
     CHECK(report_total() == 0);
     hooks_reset();
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(busy_root);
     test_directory_remove(quiet_root);
@@ -739,7 +820,7 @@ static void test_descriptors() {
             if (path == WatchPath::RemovedDuringStart) CHECK(start_in_progress_wait());
             highest_descriptor_count = maximum(highest_descriptor_count, descriptor_count());
             if (path == WatchPath::StartedThenDestroyed) {
-                platform_destroy();
+                test_platform_destroy();
                 platform_begin();
             } else {
                 platform_unwatch_directory(watch_id);
@@ -764,7 +845,7 @@ static void test_descriptors() {
         reports_collect(0.0);
         CHECK(report_total() == 0);
     }
-    platform_destroy();
+    test_platform_destroy();
     CHECK(descriptors_wait(descriptor_baseline));
     test_directory_remove(root);
     arena_rewind(&arena, arena_mark);
@@ -807,13 +888,13 @@ static int32_t descriptor_limit_child_run() {
     CHECK(report_wait(0) && report_wait(PLATFORM_WATCH_LIMIT - 1));
 
     // A second platform never lowers what it finds.
-    platform_destroy();
+    test_platform_destroy();
     limit.rlim_cur = expected_limit - 1;
     CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
     platform_begin();
     CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0);
     CHECK(limit.rlim_cur == expected_limit);
-    platform_destroy();
+    test_platform_destroy();
     test_directory_remove(root);
     return test_finish("platform_watch_start (the child with a limit of 256 open files)");
 }
@@ -826,7 +907,7 @@ static void test_descriptor_limit() {
     struct rlimit limit_after = {};
     CHECK(getrlimit(RLIMIT_NOFILE, &limit_after) == 0);
     CHECK(limit_after.rlim_cur >= limit.rlim_cur && limit_after.rlim_max == limit.rlim_max);
-    platform_destroy();
+    test_platform_destroy();
 
     fflush(stdout);
     pid_t child = fork();
@@ -1031,7 +1112,7 @@ static void model_step() {
         platform_test_refuse_watch_starts(1 + model_random(3), MILLISECOND);
         model.may_refuse = true;
     } else {
-        platform_destroy();
+        test_platform_destroy();
         platform_begin();
         memset(model.watches, 0, sizeof(model.watches));
         model.created_count = 0;
@@ -1052,8 +1133,8 @@ static void test_model() {
     model.directories[2] = directory_make(model.roots[1], "deep");
     model.directories[3] = model.roots[2];
     model.directories[4] = directory_make(model.roots[2], "x");
-    // The directories are older than every watch, so that no watch is told of their creation.
-    sleep_nanoseconds(1000 * MILLISECOND);
+    // No watch is told of the creation of the directories.
+    system_settle();
     constexpr uint64_t SEEDS[] = {1, 20261222, 77, 4096, 31337};
     constexpr uint32_t SEGMENT_COUNT = 4;
     constexpr uint32_t STEP_COUNT = 60;
@@ -1069,7 +1150,7 @@ static void test_model() {
             if (model.failure_count == 0) model_settle();
         }
         hooks_reset();
-        platform_destroy();
+        test_platform_destroy();
         CHECK(starts_wait());
         if (model.failure_count > 0) printf("  model: seed %llu failed\n", (unsigned long long)seed);
     }
@@ -1089,8 +1170,9 @@ int main(int argument_count, char **arguments) {
 
     // What the system frameworks keep open from the first platform on is open before the count.
     // No stream has existed yet, so nothing is on its way out.
+    settle_root = test_directory_create(&arena);
     platform_begin();
-    platform_destroy();
+    test_platform_destroy();
     descriptor_baseline = descriptor_count();
     uint64_t stable_start = time_now_nanoseconds();
     while (seconds_since(stable_start) < 0.2) {
@@ -1115,6 +1197,10 @@ int main(int argument_count, char **arguments) {
     printf("measure: the rounds of every path took %.1f s\n", seconds_since(start));
     test_descriptor_limit();
     test_model();
+    printf("measure: the system caught up with the changes before a watch %u times, in %.2f s altogether and %.2f s at most, "
+           "with %u changes\n",
+           settle_wait_count, settle_seconds, longest_settle_seconds, settle_change_count);
+    test_directory_remove(settle_root);
     arena_destroy(&arena);
     return test_finish("platform_watch_start");
 }

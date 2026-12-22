@@ -1983,17 +1983,22 @@ static void test_random_discards_against_model() {
     }
 }
 
+// The times by the clock are printed; a CHECK judges the processor time of this thread.
 struct Timing {
     uint64_t total_nanoseconds;
     uint64_t largest_nanoseconds;
     uint64_t first_nanoseconds;
+    uint64_t total_thread_nanoseconds;
+    uint64_t largest_thread_nanoseconds;
     uint32_t count;
 };
 
-static void timing_add(Timing *timing, uint64_t nanoseconds) {
-    if (timing->count == 0) timing->first_nanoseconds = nanoseconds;
-    timing->total_nanoseconds += nanoseconds;
-    timing->largest_nanoseconds = maximum(timing->largest_nanoseconds, nanoseconds);
+static void timing_add(Timing *timing, TestTimes times) {
+    if (timing->count == 0) timing->first_nanoseconds = times.clock_nanoseconds;
+    timing->total_nanoseconds += times.clock_nanoseconds;
+    timing->largest_nanoseconds = maximum(timing->largest_nanoseconds, times.clock_nanoseconds);
+    timing->total_thread_nanoseconds += times.thread_nanoseconds;
+    timing->largest_thread_nanoseconds = maximum(timing->largest_thread_nanoseconds, times.thread_nanoseconds);
     timing->count += 1;
 }
 
@@ -2011,10 +2016,10 @@ static Timing atlas_time_new_glyphs(GlyphAtlas *atlas, uint32_t first_code_point
         uint8_t bytes[4];
         String text = text_of_code_point(first_code_point + index, bytes);
         uint32_t glyph_count = atlas->glyph_count;
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start = test_times_now();
         AtlasGlyph glyph = glyph_atlas_get(atlas, text, cell_count, style);
-        uint64_t nanoseconds = time_now_nanoseconds() - start;
-        if (atlas->glyph_count == glyph_count + 1 && glyph.width > 0) timing_add(&timing, nanoseconds);
+        TestTimes times = test_times_since(start);
+        if (atlas->glyph_count == glyph_count + 1 && glyph.width > 0) timing_add(&timing, times);
     }
     return timing;
 }
@@ -2025,10 +2030,11 @@ static void test_measurements() {
 
     // Physical memory: of the process before and after, so the caches of Core Text count as well.
     uint64_t memory_start = process_physical_memory();
-    uint64_t create_start = time_now_nanoseconds();
+    TestTimes create_start = test_times_now();
     GlyphAtlas atlas = {};
     glyph_atlas_create(&atlas, {}, TEST_FONT_SIZE, 2.0f, 1.0f);
-    uint64_t create_nanoseconds = time_now_nanoseconds() - create_start;
+    TestTimes create_times = test_times_since(create_start);
+    uint64_t create_nanoseconds = create_times.clock_nanoseconds;
     uint64_t memory_created = process_physical_memory();
     uint32_t held_glyph_count = 10000 / reduction;
     Timing ideographs = atlas_time_new_glyphs(&atlas, 0x4E00, held_glyph_count, 2, FontStyle::Regular);
@@ -2043,14 +2049,15 @@ static void test_measurements() {
            atlas.coverage.height, (unsigned long long)(texture_size / 1024),
            (unsigned long long)((atlas.clusters.count * sizeof(AtlasCluster) + atlas.cluster_index.slot_count * 12) / 1024));
     CHECK(!is_bounded || memory_filled - minimum(memory_created, memory_filled) < 512ull << 20);
-    create_start = time_now_nanoseconds();
+    create_start = test_times_now();
     GlyphAtlas second = {};
     glyph_atlas_create(&second, {}, TEST_FONT_SIZE, 2.0f, 1.0f);
-    uint64_t second_create_nanoseconds = time_now_nanoseconds() - create_start;
+    TestTimes second_create_times = test_times_since(create_start);
+    uint64_t second_create_nanoseconds = second_create_times.clock_nanoseconds;
     glyph_atlas_destroy(&second);
     printf("measure: glyph_atlas_create: %.2f ms for the first atlas of the process, %.2f ms for another\n",
            (double)create_nanoseconds / 1.0e6, (double)second_create_nanoseconds / 1.0e6);
-    CHECK(!is_bounded || (create_nanoseconds < 1000000000 && second_create_nanoseconds < 50000000));
+    CHECK(!is_bounded || (create_times.thread_nanoseconds < 1000000000 && second_create_times.thread_nanoseconds < 50000000));
 
     // New glyphs, none of which this process has drawn before. The first of each kind pays for a
     // font: the four styles, a CJK font, the emoji font.
@@ -2060,6 +2067,8 @@ static void test_measurements() {
         if (style_index == 0) ascii.first_nanoseconds = style_timing.first_nanoseconds;
         ascii.total_nanoseconds += style_timing.total_nanoseconds;
         ascii.largest_nanoseconds = maximum(ascii.largest_nanoseconds, style_timing.largest_nanoseconds);
+        ascii.total_thread_nanoseconds += style_timing.total_thread_nanoseconds;
+        ascii.largest_thread_nanoseconds = maximum(ascii.largest_thread_nanoseconds, style_timing.largest_thread_nanoseconds);
         ascii.count += style_timing.count;
     }
     Timing hangul = atlas_time_new_glyphs(&atlas, 0xAC00, 2000 / reduction, 2, FontStyle::Regular);
@@ -2071,45 +2080,51 @@ static void test_measurements() {
     CHECK(ascii.count == 376 && emoji.count > 0x100 / reduction && !atlas.is_full);
     // Gross bounds only: 50 times what the header says a glyph costs.
     CHECK(!is_bounded ||
-          (ascii.total_nanoseconds / ascii.count < 5000000 && ideographs.total_nanoseconds / ideographs.count < 5000000 &&
-           hangul.total_nanoseconds / maximum(hangul.count, 1u) < 5000000 &&
-           emoji.total_nanoseconds / emoji.count < 25000000));
-    CHECK(!is_bounded || maximum(maximum(ascii.largest_nanoseconds, ideographs.largest_nanoseconds),
-                                 maximum(hangul.largest_nanoseconds, emoji.largest_nanoseconds)) < 750000000);
+          (ascii.total_thread_nanoseconds / ascii.count < 5000000 &&
+           ideographs.total_thread_nanoseconds / ideographs.count < 5000000 &&
+           hangul.total_thread_nanoseconds / maximum(hangul.count, 1u) < 5000000 &&
+           emoji.total_thread_nanoseconds / emoji.count < 25000000));
+    CHECK(!is_bounded || maximum(maximum(ascii.largest_thread_nanoseconds, ideographs.largest_thread_nanoseconds),
+                                 maximum(hangul.largest_thread_nanoseconds, emoji.largest_thread_nanoseconds)) < 750000000);
 
     // Glyphs the atlas holds.
     uint64_t lookup_count = 2000000 / reduction;
     uint64_t width_sum = 0;
-    uint64_t start = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     for (uint64_t index = 0; index < lookup_count; index += 1) {
         uint8_t byte = (uint8_t)('!' + index % 94);
         width_sum += glyph_atlas_get(&atlas, {&byte, 1}, 1, FontStyle::Regular).width;
     }
-    double ascii_nanoseconds = (double)(time_now_nanoseconds() - start) / (double)lookup_count;
+    TestTimes ascii_times = test_times_since(start_times);
+    double ascii_nanoseconds = (double)ascii_times.clock_nanoseconds / (double)lookup_count;
     uint8_t ideograph_texts[1024][3];
     for (uint32_t index = 0; index < 1024; index += 1) {
         utf8_encode(0x4E00 + index * 7 % held_glyph_count, ideograph_texts[index], sizeof(ideograph_texts[index]));
     }
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint64_t index = 0; index < lookup_count; index += 1) {
         width_sum += glyph_atlas_get(&atlas, {ideograph_texts[index % 1024], 3}, 2, FontStyle::Regular).width;
     }
-    double ideograph_nanoseconds = (double)(time_now_nanoseconds() - start) / (double)lookup_count;
+    TestTimes ideograph_times = test_times_since(start_times);
+    double ideograph_nanoseconds = (double)ideograph_times.clock_nanoseconds / (double)lookup_count;
     // Every glyph anew in each frame: the first request of a frame marks the glyph as used.
     uint32_t frame_count = 20000 / reduction;
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint32_t frame = 0; frame < frame_count; frame += 1) {
         glyph_atlas_begin_frame(&atlas, UINT64_MAX);
         for (uint8_t byte = 0x21; byte < 0x7F; byte += 1) {
             width_sum += glyph_atlas_get(&atlas, {&byte, 1}, 1, FontStyle::Regular).width;
         }
     }
-    double first_use_nanoseconds = (double)(time_now_nanoseconds() - start) / (double)(frame_count * 94);
+    TestTimes first_use_times = test_times_since(start_times);
+    double first_use_nanoseconds = (double)first_use_times.clock_nanoseconds / (double)(frame_count * 94);
     CHECK(width_sum > 0);
     printf("measure: glyph_atlas_get of a held glyph: ASCII %.1f ns, ASCII first in its frame (with "
            "glyph_atlas_begin_frame per 94) %.1f ns, CJK %.1f ns per call\n",
            ascii_nanoseconds, first_use_nanoseconds, ideograph_nanoseconds);
-    CHECK(!is_bounded || (ascii_nanoseconds < 1000.0 && first_use_nanoseconds < 1000.0 && ideograph_nanoseconds < 5000.0));
+    CHECK(!is_bounded || ((double)ascii_times.thread_nanoseconds / (double)lookup_count < 1000.0 &&
+                          (double)first_use_times.thread_nanoseconds / (double)(frame_count * 94) < 1000.0 &&
+                          (double)ideograph_times.thread_nanoseconds / (double)lookup_count < 5000.0));
     glyph_atlas_destroy(&atlas);
 
     // The largest glyphs there are.
@@ -2127,8 +2142,8 @@ static void test_measurements() {
     timing_print("  first request of an ASCII letter", huge_ascii);
     timing_print("  first request of a CJK ideograph", huge_ideographs);
     timing_print("  first request of an emoji", huge_emoji);
-    CHECK(!is_bounded || maximum(maximum(huge_ascii.largest_nanoseconds, huge_ideographs.largest_nanoseconds),
-                                 huge_emoji.largest_nanoseconds) < 2000000000);
+    CHECK(!is_bounded || maximum(maximum(huge_ascii.largest_thread_nanoseconds, huge_ideographs.largest_thread_nanoseconds),
+                                 huge_emoji.largest_thread_nanoseconds) < 2000000000);
 
     // A discard of an atlas whose coverage texture has grown.
     for (uint32_t index = 0; index < 400 / reduction; index += 1) {
@@ -2138,7 +2153,7 @@ static void test_measurements() {
     uint32_t grown_height = huge.coverage.height;
     huge.is_full = true;
     huge.used_glyph_count = 0;
-    start = time_now_nanoseconds();
+    uint64_t start = time_now_nanoseconds();
     glyph_atlas_begin_frame(&huge, UINT64_MAX);
     uint64_t discard_nanoseconds = time_now_nanoseconds() - start;
     CHECK(huge.glyph_count == 0 && huge.coverage.height == GLYPH_ATLAS_HEIGHT_MINIMUM);

@@ -98,6 +98,21 @@ cx_module(platform DEPENDS base render NO_GUARDED_TESTS
               "-framework CoreServices" "-framework ImageIO" "-framework UniformTypeIdentifiers")
 cx_module(app DEPENDS base text file syntax diff git render view platform)
 
+# The tests that ask the system for watches. Every other test has silent watches
+# (platform_test_silence_watches) and reports changes itself. The system's file event daemon serves
+# all processes of the machine one after the other, and tests that wait for its reports side by
+# side make each other wait: ctest runs one of these at a time.
+set(SYSTEM_WATCH_TESTS
+    platform_events platform_lifecycle platform_watch_start platform_watch_start_model
+    app_watch_start app_watch_start_moments app_project_files_watch app_system_watches)
+foreach(test_name ${SYSTEM_WATCH_TESTS})
+    foreach(test_variant ${test_name} ${test_name}_guarded)
+        if(TEST ${test_variant})
+            set_tests_properties(${test_variant} PROPERTIES RESOURCE_LOCK system_watches)
+        endif()
+    endforeach()
+endforeach()
+
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/app/main.cpp)
     add_executable(cx MACOSX_BUNDLE src/app/main.cpp)
     target_link_libraries(cx PRIVATE cx_app)

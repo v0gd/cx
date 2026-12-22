@@ -926,7 +926,9 @@ static void test_measurements() {
     uint64_t create_time = median(create_times, CREATE_COUNT);
     printf("measure: platform_create with shader compilation, headless %ux%u, repeated in one process: %.1f ms (median of %u)\n", WIDTH,
            HEIGHT, (double)create_time / 1.0e6, CREATE_COUNT);
-    CHECK(create_time < 10000000000ull);
+    // The shaders are compiled by a service of the system, so there is nothing but the clock to
+    // judge this by; the limit is where only a creation that hangs gets.
+    CHECK(create_time < 60000000000ull);
 
     atlas = {};
     atlas_texture_create(&atlas.coverage, GLYPH_ATLAS_COVERAGE_WIDTH, GLYPH_ATLAS_HEIGHT_MINIMUM, 1);
@@ -946,17 +948,22 @@ static void test_measurements() {
     arena_rewind(&arena, arena_mark);
     uint64_t render_times[ROUND_COUNT];
     uint64_t encode_times[ROUND_COUNT];
+    // What a CHECK judges: the processor time the calling thread spent in platform_render, which
+    // is the encoding and not the wait for the GPU.
+    uint64_t thread_times[ROUND_COUNT];
     for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
-        uint64_t start = time_now_nanoseconds();
+        TestTimes start = test_times_now();
         platform_render(&list, &atlas, BACKGROUND);
-        render_times[round] = time_now_nanoseconds() - start;
+        TestTimes times = test_times_since(start);
+        render_times[round] = times.clock_nanoseconds;
+        thread_times[round] = times.thread_nanoseconds;
         encode_times[round] = platform_test_render_encode_nanoseconds();
     }
     uint64_t encode_time = median(encode_times, ROUND_COUNT);
     printf("measure: platform_render, 20000 instances in 50 batches, %ux%u: %.3f ms on the calling thread until the frame is committed, "
            "%.3f ms until the GPU has finished it (medians of %u)\n",
            WIDTH, HEIGHT, (double)encode_time / 1.0e6, (double)median(render_times, ROUND_COUNT) / 1.0e6, ROUND_COUNT);
-    CHECK(encode_time < 100000000ull);
+    CHECK(median(thread_times, ROUND_COUNT) < 100000000ull);
 
     list_begin(WIDTH, HEIGHT);
     uint64_t idle_times[ROUND_COUNT];
@@ -968,7 +975,9 @@ static void test_measurements() {
         atlas.coverage.changed_end_x = 1256;
         atlas.coverage.changed_start_y = 0;
         atlas.coverage.changed_end_y = 256;
+        uint64_t thread_start = test_thread_time_nanoseconds();
         platform_render(&list, &atlas, BACKGROUND);
+        thread_times[round] = test_thread_time_nanoseconds() - thread_start;
         update_times[round] = platform_test_render_encode_nanoseconds();
     }
     uint64_t idle_time = median(idle_times, ROUND_COUNT);
@@ -976,7 +985,7 @@ static void test_measurements() {
     printf("measure: atlas update of 256 x 256 coverage texels: %.3f ms (an empty frame with it %.3f ms, without %.3f ms, medians of %u)\n",
            (double)(update_time > idle_time ? update_time - idle_time : 0) / 1.0e6, (double)update_time / 1.0e6, (double)idle_time / 1.0e6,
            ROUND_COUNT);
-    CHECK(update_time < 100000000ull);
+    CHECK(median(thread_times, ROUND_COUNT) < 100000000ull);
 
     uint64_t start = time_now_nanoseconds();
     atlas.coverage.changed_end_x = GLYPH_ATLAS_COVERAGE_WIDTH;

@@ -40,9 +40,11 @@ static void test_destroy_while_loading() {
     }
 }
 
-// Runs frames until `document_index` has a reloaded document waiting or the frames run out.
+// Runs frames until `document_index` has a reloaded document waiting, for as long as a busy
+// machine can take.
 static bool run_until_reloaded(uint32_t document_index) {
-    for (uint32_t frame = 0; frame < 20000 && !app.documents[document_index].has_reloaded_document; frame += 1) {
+    uint64_t start = time_now_nanoseconds();
+    while (!app.documents[document_index].has_reloaded_document && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
         app_run_frame(&app, nullptr, 0);
         usleep(100);
     }
@@ -76,9 +78,9 @@ static void test_destroy_while_reloading() {
         if (is_held) CHECK(app_document_begin_job(&app, document_index));
         app_documents_check_files(&app);
         // A reload of so small a file may be read and taken within the frame that started it.
-        for (uint32_t frame = 0; frame < 20000 && entry->load_job_index == INVALID_INDEX && !entry->has_reloaded_document &&
-                                 entry->generation == 0;
-             frame += 1) {
+        uint64_t start = time_now_nanoseconds();
+        while (entry->load_job_index == INVALID_INDEX && !entry->has_reloaded_document && entry->generation == 0 &&
+               test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
             app_run_frame(&app, nullptr, 0);
             usleep(100);
         }

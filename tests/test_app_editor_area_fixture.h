@@ -180,7 +180,8 @@ struct Fixture {
     uint64_t id;
     float frame_width;
     float frame_height;
-    uint64_t update_nanoseconds;   // what the last editor_area_update took
+    uint64_t update_nanoseconds;   // what the last editor_area_update took by the clock: for printing
+    uint64_t update_thread_nanoseconds;   // and of processor time of this thread: what a CHECK judges
 };
 
 static inline void fixture_lex_all(Fixture *fixture) {
@@ -289,9 +290,11 @@ static inline EditorAreaResult fixture_frame_with_events(Fixture *fixture, const
     fixture->geometry = editor_area_geometry(&fixture->ui.metrics, fixture->rectangle,
                                              document_line_count(&fixture->document), &fixture->settings);
     uint64_t scratch_used_size = fixture->scratch.used_size;
-    uint64_t start_nanoseconds = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     EditorAreaResult result = editor_area_update(&fixture->ui, fixture->id, &fixture->area, &fixture->geometry);
-    fixture->update_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+    TestTimes update_times = test_times_since(start_times);
+    fixture->update_nanoseconds = update_times.clock_nanoseconds;
+    fixture->update_thread_nanoseconds = update_times.thread_nanoseconds;
     ui_end_frame(&fixture->ui);
     CHECK(fixture->scratch.used_size == scratch_used_size);
     CHECK(!fixture->list.is_truncated && fixture->list.clip_depth == 0);
@@ -472,9 +475,3 @@ static inline void fixture_set_picture_size(Fixture *fixture, float width, float
     fixture->rectangle = {16.0f * scale, 12.0f * scale, (width - 32.0f) * scale, (height - 24.0f) * scale};
 }
 
-// Redirects the user directories of the process to a new empty directory, before anything else runs.
-static inline String test_user_directory_create(Arena *arena) {
-    String user_directory = test_directory_create(arena);
-    setenv("CX_USER_DIRECTORY", string_to_c_string(user_directory, arena), 1);
-    return user_directory;
-}

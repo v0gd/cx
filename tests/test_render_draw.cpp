@@ -1728,9 +1728,9 @@ static FontStyle measured_style(uint32_t index) {
 constexpr Color MEASURED_COLOR = {223, 225, 229, 255};
 
 // A screen of MEASURED_CLUSTER_COUNT one-cell clusters, the bytes of each at its index in `texts`.
-// Returns the nanoseconds it took.
-static uint64_t measured_screen_build(DrawList *list, GlyphAtlas *atlas, const uint8_t *texts, uint32_t text_size) {
-    uint64_t start = time_now_nanoseconds();
+// Returns what it took, by the clock and of processor time of this thread.
+static TestTimes measured_screen_build(DrawList *list, GlyphAtlas *atlas, const uint8_t *texts, uint32_t text_size) {
+    TestTimes start = test_times_now();
     glyph_atlas_begin_frame(atlas, UINT64_MAX);
     draw_list_begin(list, (float)MEASURED_COLUMN_COUNT * atlas->cell_width, (float)MEASURED_ROW_COUNT * atlas->cell_height);
     for (uint32_t row = 0; row < MEASURED_ROW_COUNT; row += 1) {
@@ -1742,7 +1742,7 @@ static uint64_t measured_screen_build(DrawList *list, GlyphAtlas *atlas, const u
                                   MEASURED_COLOR);
         }
     }
-    return time_now_nanoseconds() - start;
+    return test_times_since(start);
 }
 
 static void test_measure_cluster_instances() {
@@ -1760,7 +1760,7 @@ static void test_measure_cluster_instances() {
         uint32_t text_size = is_ascii != 0 ? 1 : MEASURED_TEXT_SIZE;
         GlyphAtlas atlas = {};
         glyph_atlas_create(&atlas, {}, 13.0f, 2.0f, 1.0f);
-        uint64_t first_nanoseconds = measured_screen_build(&list, &atlas, texts, text_size);
+        uint64_t first_nanoseconds = measured_screen_build(&list, &atlas, texts, text_size).clock_nanoseconds;
         uint32_t made_glyph_count = atlas.glyph_count;
         uint64_t expected_instance_count = 0;
         for (uint32_t index = 0; index < MEASURED_CLUSTER_COUNT; index += 1) {
@@ -1773,9 +1773,12 @@ static void test_measure_cluster_instances() {
         CHECK(is_ascii == 0 || expected_instance_count == MEASURED_CLUSTER_COUNT);
 
         uint64_t best_nanoseconds = UINT64_MAX;
+        uint64_t best_thread_nanoseconds = UINT64_MAX;
         uint32_t repeat_count = memory_is_guarded() ? 3 : 30;
         for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
-            best_nanoseconds = minimum(best_nanoseconds, measured_screen_build(&list, &atlas, texts, text_size));
+            TestTimes times = measured_screen_build(&list, &atlas, texts, text_size);
+            best_nanoseconds = minimum(best_nanoseconds, times.clock_nanoseconds);
+            best_thread_nanoseconds = minimum(best_thread_nanoseconds, times.thread_nanoseconds);
             CHECK(list.instances.count == expected_instance_count && atlas.glyph_count == made_glyph_count);
         }
         CHECK(!list.is_truncated && list.batches.count == 1 && !glyph_atlas_needs_another_frame(&atlas));
@@ -1785,7 +1788,7 @@ static void test_measure_cluster_instances() {
                (double)best_nanoseconds / MEASURED_CLUSTER_COUNT, (double)best_nanoseconds / 1000.0, made_glyph_count,
                (double)first_nanoseconds / 1.0e6);
         // A gross bound only: some 50 times what an optimized build needs.
-        CHECK(memory_is_guarded() || best_nanoseconds < (uint64_t)MEASURED_CLUSTER_COUNT * 1500);
+        CHECK(memory_is_guarded() || best_thread_nanoseconds < (uint64_t)MEASURED_CLUSTER_COUNT * 1500);
         glyph_atlas_destroy(&atlas);
     }
     draw_list_destroy(&list);

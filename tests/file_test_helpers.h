@@ -25,7 +25,7 @@
 struct TestFiles {
     Arena arena;
     String directory;        // where the test keeps its files
-    String user_directory;   // CX_USER_DIRECTORY for the code under test
+    String user_directory;   // from test_user_directory_create: CX_USER_DIRECTORY and HOME for the code under test
 };
 
 static inline const char *test_c_string(String path) {
@@ -35,8 +35,7 @@ static inline const char *test_c_string(String path) {
 static inline void test_files_begin(TestFiles *files, uint64_t arena_size) {
     *files = {};
     files->arena = arena_create(arena_size);
-    files->user_directory = test_directory_create(&files->arena);
-    setenv("CX_USER_DIRECTORY", test_c_string(files->user_directory), 1);
+    files->user_directory = test_user_directory_create(&files->arena);
     files->directory = test_directory_create(&files->arena);
 }
 
@@ -117,8 +116,17 @@ static inline uint32_t test_directory_find(TestFiles *files, String path, const 
     return count;
 }
 
-// Removes every entry of a directory that holds files and symbolic links only.
+// Removes every entry of a directory that holds files and symbolic links only. The directory may
+// be reached through a symbolic link, but only one that stays inside the test directories:
+// otherwise nothing is removed and the test fails.
 static inline void test_directory_empty(String path) {
+    struct stat status;
+    if (lstat(test_c_string(path), &status) != 0) return;
+    bool is_inside = test_path_resolves_inside_test_directory(path);
+    // A link to nothing has no directory behind it to empty.
+    if (!is_inside && stat(test_c_string(path), &status) != 0) return;
+    CHECK(is_inside);
+    if (!is_inside) return;
     for (;;) {
         DIR *directory = opendir(test_c_string(path));
         if (directory == nullptr) return;
@@ -555,8 +563,13 @@ static inline uint32_t test_open_descriptor_count() {
     return count;
 }
 
-// Runs `command` with `path` in single quotes behind it and checks that it succeeded.
+// Runs `command` with `path` in single quotes behind it and checks that it succeeded. Commands such
+// as chmod and chflags follow a symbolic link, so what `path` names must lie inside a test
+// directory with every link resolved: otherwise the command is not run and the test fails.
 static inline void test_command_run_with_path(TestFiles *files, const char *command, String path) {
+    bool is_inside = test_path_resolves_inside_test_directory(path);
+    CHECK(is_inside);
+    if (!is_inside) return;
     StringBuilder builder = string_builder_create(PATH_MAX + 256, &files->arena);
     string_builder_append(&builder, string_from_c_string(command));
     string_builder_append(&builder, string_literal(" '"));

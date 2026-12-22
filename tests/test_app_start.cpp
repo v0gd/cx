@@ -122,7 +122,7 @@ static void test_session() {
     app_run_frame(&app, nullptr, 0);
     uint64_t gather_nanoseconds = thread_processor_nanoseconds() - processor_start;
     CHECK(app.session.write_job_index != INVALID_INDEX);
-    while (app.session.write_job_index != INVALID_INDEX && test_seconds_since(write_start) < 30.0) {
+    while (app.session.write_job_index != INVALID_INDEX && test_seconds_since(write_start) < TEST_PATIENCE_SECONDS) {
         usleep(100);
         app_run_frame(&app, nullptr, 0);
     }

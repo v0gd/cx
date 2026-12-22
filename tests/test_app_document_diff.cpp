@@ -1550,7 +1550,9 @@ static void test_many_edits_in_one_call() {
         }
         CHECK(document_apply_edits(&fixture.document, edits.items, edits.count, kind));
         uint64_t start_time = time_now_nanoseconds();
+        uint64_t thread_start_time = test_thread_time_nanoseconds();
         document_diff_follow(&fixture.diff, &fixture.document);
+        uint64_t follow_thread_time = test_thread_time_nanoseconds() - thread_start_time;
         double follow_time = milliseconds_since(start_time);
         CHECK(fixture_hunks_are_valid(&fixture) && fixture.diff.hunks.count == EDIT_COUNT);
         CHECK(fixture.diff.touched_range_count == DOCUMENT_DIFF_TOUCHED_RANGE_LIMIT && fixture.diff.needs_compute);
@@ -1573,7 +1575,9 @@ static void test_many_edits_in_one_call() {
         uint64_t undo_group;
         CHECK(document_undo(&fixture.document, UINT64_MAX, &undo_group) == DocumentUndoResult::Finished);
         start_time = time_now_nanoseconds();
+        thread_start_time = test_thread_time_nanoseconds();
         document_diff_follow(&fixture.diff, &fixture.document);
+        uint64_t undo_follow_thread_time = test_thread_time_nanoseconds() - thread_start_time;
         double undo_follow_time = milliseconds_since(start_time);
         CHECK(fixture_hunks_are_valid(&fixture) && fixture.diff.hunks.count == EDIT_COUNT);
         start_time = time_now_nanoseconds();
@@ -1585,8 +1589,8 @@ static void test_many_edits_in_one_call() {
                (unsigned long long)EDIT_COUNT, kind == 0 ? "change lines" : "add lines", follow_time, refine_time,
                (unsigned long long)refine_call_count, undo_follow_time, undo_refine_time,
                (unsigned long long)undo_refine_call_count);
-        // One by one the changes would move 2^31 hunks, which takes seconds.
-        CHECK(follow_time < 1000 && undo_follow_time < 1000);
+        // One by one the changes would move 2^31 hunks, which takes seconds of processor time.
+        CHECK(follow_thread_time < 1000000000 && undo_follow_thread_time < 1000000000);
     }
     fixture_close(&fixture);
     array_destroy(&edits);
@@ -1615,6 +1619,8 @@ static void big_text_fill(Array<uint8_t> *bytes, uint64_t line_count, uint64_t c
 struct KeystrokeTimes {
     uint64_t follow_time;
     uint64_t refine_time;
+    uint64_t follow_thread_time;   // processor time of the calling thread, which a CHECK judges
+    uint64_t refine_thread_time;
     uint64_t follow_back_time;
     uint64_t refine_back_time;
 };
@@ -1626,21 +1632,24 @@ static bool keystroke_measure(Document *document, DocumentDiff *diff, const Diff
     DocumentEdit insertion = {offset, 0, inserted};
     DocumentEdit removal = {offset, inserted.size, String{}};
     bool is_right = document_apply_edits(document, &insertion, 1, document->change_sequence);
-    uint64_t start_time = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     document_diff_follow(diff, document);
-    uint64_t followed_time = time_now_nanoseconds();
+    TestTimes follow_times = test_times_since(start_times);
+    start_times = test_times_now();
     bool is_left = document_diff_refine(diff, document, base, 4096, scratch);
-    uint64_t refined_time = time_now_nanoseconds();
-    times->follow_time += followed_time - start_time;
-    times->refine_time += refined_time - followed_time;
+    TestTimes refine_times = test_times_since(start_times);
+    times->follow_time += follow_times.clock_nanoseconds;
+    times->refine_time += refine_times.clock_nanoseconds;
+    times->follow_thread_time += follow_times.thread_nanoseconds;
+    times->refine_thread_time += refine_times.thread_nanoseconds;
     is_right = is_right && !is_left && diff->has_hunks && diff->hunks.count == hunk_count + 1;
 
     is_right = is_right && document_apply_edits(document, &removal, 1, document->change_sequence);
-    start_time = time_now_nanoseconds();
+    uint64_t start_time = time_now_nanoseconds();
     document_diff_follow(diff, document);
-    followed_time = time_now_nanoseconds();
+    uint64_t followed_time = time_now_nanoseconds();
     is_left = document_diff_refine(diff, document, base, 4096, scratch);
-    refined_time = time_now_nanoseconds();
+    uint64_t refined_time = time_now_nanoseconds();
     times->follow_back_time += followed_time - start_time;
     times->refine_back_time += refined_time - followed_time;
     return is_right && !is_left && diff->has_hunks && diff->hunks.count == hunk_count;
@@ -1719,7 +1728,8 @@ static void test_big_document(uint64_t line_count, uint64_t changed_line_interva
     keystroke_times_print("a character typed into the first line", &first_line_times, round_count);
     keystroke_times_print("Return at the end of the first line", &return_times, round_count);
     // Gross bounds, far above what was measured: nothing here may grow with the document.
-    CHECK(anywhere_times.follow_time / round_count < 500 * 1000 && anywhere_times.refine_time / round_count < 500 * 1000);
+    CHECK(anywhere_times.follow_thread_time / round_count < 500 * 1000 &&
+          anywhere_times.refine_thread_time / round_count < 500 * 1000);
 
     array_destroy(&computed_hunks);
     document_diff_destroy(&diff);
@@ -2282,6 +2292,9 @@ struct Canceller {
     uint64_t wanted_done_size;
     std::atomic<bool> is_job_finished;
     std::atomic<uint64_t> cancel_time;
+    pthread_t job_thread;                          // the thread that started the canceller and runs the job
+    std::atomic<uint64_t> cancel_job_thread_time;  // the processor time of the job's thread at the request
+    double processor_milliseconds;                 // of the job's thread between the request and canceller_finish
 };
 
 static void *canceller_run(void *argument) {
@@ -2289,6 +2302,7 @@ static void *canceller_run(void *argument) {
     while (canceller->control->done_size.load() < canceller->wanted_done_size && !canceller->is_job_finished.load())
         usleep(20);
     canceller->cancel_time.store(time_now_nanoseconds());
+    canceller->cancel_job_thread_time.store(test_thread_time_nanoseconds_of(canceller->job_thread));
     canceller->control->is_cancel_requested.store(true);
     return nullptr;
 }
@@ -2298,15 +2312,23 @@ static void canceller_start(Canceller *canceller, JobControl *control, uint64_t 
     canceller->wanted_done_size = wanted_done_size;
     canceller->is_job_finished.store(false);
     canceller->cancel_time.store(0);
+    canceller->job_thread = pthread_self();
+    canceller->cancel_job_thread_time.store(0);
+    canceller->processor_milliseconds = 0.0;
     ASSERT(pthread_create(thread, nullptr, canceller_run, canceller) == 0);
 }
 
-// Returns the milliseconds between the request and now, when the job has returned.
+// Returns the milliseconds between the request and now, when the job has returned, for printing.
+// What a CHECK judges is canceller->processor_milliseconds: the work the job still did.
 static double canceller_finish(Canceller *canceller, pthread_t thread) {
     uint64_t finish_time = time_now_nanoseconds();
+    uint64_t finish_thread_time = test_thread_time_nanoseconds_of(pthread_self());
     canceller->is_job_finished.store(true);
     pthread_join(thread, nullptr);
     uint64_t cancel_time = canceller->cancel_time.load();
+    uint64_t cancel_thread_time = canceller->cancel_job_thread_time.load();
+    canceller->processor_milliseconds =
+        finish_thread_time > cancel_thread_time ? (double)(finish_thread_time - cancel_thread_time) / 1e6 : 0;
     return finish_time > cancel_time ? (double)(finish_time - cancel_time) / 1e6 : 0;
 }
 
@@ -2327,10 +2349,12 @@ static void test_cancellation() {
     }
 
     // Requested while the newlines are counted, and while the lines are hashed. On a machine that
-    // is busy enough the request can come when the job is done, hence the attempts.
+    // is busy enough the request can come when the job is done: then it is tried again, for as long
+    // as a busy machine can keep the thread that asks from running.
     for (uint32_t kind = 0; kind < 2; kind++) {
         bool is_cancelled = false;
-        for (uint32_t attempt = 0; attempt < 5 && !is_cancelled; attempt++) {
+        uint64_t attempts_start_time = time_now_nanoseconds();
+        while (!is_cancelled && milliseconds_since(attempts_start_time) < TEST_PATIENCE_SECONDS * 1e3) {
             JobControl control = {};
             Canceller canceller;
             pthread_t thread;
@@ -2347,7 +2371,7 @@ static void test_cancellation() {
             printf("diff_base_create returned %.3f ms after the request to cancel, %llu of %llu MB done\n", delay,
                    (unsigned long long)(control.done_size.load() >> 20),
                    (unsigned long long)(control.total_size.load() >> 20));
-            CHECK(delay < 1000);
+            CHECK(canceller.processor_milliseconds < 1000);
         }
         CHECK(is_cancelled);
     }
@@ -2381,7 +2405,7 @@ static void test_cancellation() {
         if (kind == 1) {
             CHECK(control.done_size.load() == snapshot.size && control.total_size.load() == snapshot.size);
             printf("document_diff_compute returned %.3f ms after the request to cancel\n", delay);
-            CHECK(delay < 1000);
+            CHECK(canceller.processor_milliseconds < 1000);
         }
     }
     // The same job with a work limit ends by itself with hunks that are coarse and correct.

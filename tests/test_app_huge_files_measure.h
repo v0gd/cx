@@ -44,7 +44,7 @@ static uint64_t wall_time() {
 }
 
 static uint64_t thread_time() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    return test_thread_time_nanoseconds();
 }
 
 static double milliseconds(uint64_t nanoseconds) {

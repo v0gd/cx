@@ -829,13 +829,16 @@ static void lex_pathological_line(String pattern, Arena *arena) {
         for (uint32_t pass = 0; pass < 2; pass += 1) {
             SyntaxState end_state = lex_checked(language, state, line, 1, &random_state, pattern.data[0], pass);
             uint32_t token_count = 0;
-            uint64_t start_time = time_now_nanoseconds();
+            TestTimes start = test_times_now();
             syntax_lex_line(language, state, line, test_lexer.tokens, TEST_TOKEN_CAPACITY, &token_count);
-            uint64_t tokens_time = time_now_nanoseconds() - start_time;
-            start_time = time_now_nanoseconds();
+            TestTimes tokens_times = test_times_since(start);
+            start = test_times_now();
             syntax_lex_line(language, state, line, nullptr, 0, &token_count);
-            uint64_t state_time = time_now_nanoseconds() - start_time;
-            CHECK(tokens_time < LINE_TIME_LIMIT_NANOSECONDS && state_time < LINE_TIME_LIMIT_NANOSECONDS);
+            TestTimes state_times = test_times_since(start);
+            uint64_t tokens_time = tokens_times.clock_nanoseconds;
+            uint64_t state_time = state_times.clock_nanoseconds;
+            CHECK(tokens_times.thread_nanoseconds < LINE_TIME_LIMIT_NANOSECONDS &&
+                  state_times.thread_nanoseconds < LINE_TIME_LIMIT_NANOSECONDS);
             double speed = megabytes_per_second(line.size, maximum(tokens_time, state_time));
             WorstSpeed *worst = &worst_speeds[(uint32_t)language];
             if (language != Language::PlainText && (worst->pattern.size == 0 || speed < worst->megabytes_per_second)) {

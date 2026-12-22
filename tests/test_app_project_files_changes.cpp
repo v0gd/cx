@@ -136,7 +136,11 @@ static void test_cancelled_build_is_repeated() {
     const ProjectFiles *project_files = &app.projects[project_index].files;
     stop_watch(project_index);
     uint32_t cancelled_count = 0;
-    for (uint32_t round = 0; round < 40; round += 1) {
+    uint64_t rounds_start = time_now_nanoseconds();
+    // On a busy machine every build of the first 40 rounds can be faster than its request to
+    // cancel. Then rounds are added until one request comes in time.
+    for (uint32_t round = 0;
+         round < 40 || (cancelled_count == 0 && test_seconds_since(rounds_start) < TEST_PATIENCE_SECONDS); round += 1) {
         StringBuilder name = string_builder_create(32, arena);
         string_builder_append(&name, string_literal("late"));
         string_builder_append_uint64(&name, round);
@@ -266,7 +270,7 @@ static void test_project_without_watch() {
     CHECK(test_file_write(path_join(root, string_literal("a/found by the timer"), arena), {}));
     uint64_t start = time_now_nanoseconds();
     bool is_found = false;
-    while (!is_found && time_now_nanoseconds() - start < 5000000000ull) {
+    while (!is_found && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
         usleep(2000);
         app_run_frame(&app, nullptr, 0);
         is_found = project_file_index_find(project_files_index(&app, project_index),
@@ -283,7 +287,22 @@ static void test_project_without_watch() {
         usleep(2000);
         app_run_frame(&app, nullptr, 0);
     }
+    // The one build that was due may still run on a busy machine. It is waited for, and then the
+    // same stretch passes again: a timer that did not rest would start a build in it, whether
+    // the machine is busy or not.
+    start = time_now_nanoseconds();
+    while (project_files->build_job_index != INVALID_INDEX && test_seconds_since(start) < TEST_PATIENCE_SECONDS) {
+        usleep(2000);
+        app_run_frame(&app, nullptr, 0);
+    }
     CHECK(project_files->build_count <= build_count + 1 &&
+          app.projects[project_index].files.build_job_index == INVALID_INDEX);
+    uint64_t rested_build_count = project_files->build_count;
+    for (uint32_t frame = 0; frame < 30; frame += 1) {
+        usleep(2000);
+        app_run_frame(&app, nullptr, 0);
+    }
+    CHECK(project_files->build_count == rested_build_count &&
           app.projects[project_index].files.build_job_index == INVALID_INDEX);
     app.is_headless = true;
     app_run_until_idle(&app);
@@ -317,7 +336,8 @@ static void test_incomplete_index_is_continued() {
     PlatformEvent event = change_event(project_index, {}, true);
     app_run_frame(&app, &event, 1);
     uint32_t incomplete_count = 0;
-    for (uint32_t frame = 0; frame < 100000 && project_files_is_building(&app, project_index); frame += 1) {
+    uint64_t building_start = time_now_nanoseconds();
+    while (project_files_is_building(&app, project_index) && test_seconds_since(building_start) < TEST_PATIENCE_SECONDS) {
         app_run_frame(&app, nullptr, 0);
         incomplete_count += project_files_index(&app, project_index)->is_complete ? 0 : 1;
     }

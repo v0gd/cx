@@ -22,6 +22,7 @@ static bool deadline_is_ahead(uint64_t start_nanoseconds) {
 // With `is_system_asked` the starts of the watches are held until answers_release. Without it the
 // watches are silent, and answers_release makes each report what a late answer makes it report.
 static void answers_hold(bool is_system_asked) {
+    app_watches_with_system = is_system_asked;
     platform_test_silence_watches(!is_system_asked);
     platform_test_set_watch_start_delay(is_system_asked ? DELAY_HELD : 0);
 }

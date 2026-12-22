@@ -163,8 +163,12 @@ static void test_project_watch() {
     const Tab *tab = &app.tabs[tab_index];
     CHECK(run("text typed \nkey Command+S\nwait") && tab->diff.hunks.count == 1);
 
-    // A change of a file of the work tree is no reason to read HEAD again.
-    pump_events(600);
+    // A change of a file of the work tree is no reason to read HEAD again: the save above is
+    // reported as the watch of the project reports it.
+    app_report_change(path_in(directory, FILE_NAME));
+    app_run_platform_frame(0.0);
+    CHECK(!project_git->is_check_wanted && project_git->check_job_index == INVALID_INDEX);
+    app_run_until_idle(&app);
     CHECK(!project_git->is_check_wanted && project_git->check_job_index == INVALID_INDEX);
     uint64_t base_generation = project_git->base_generation;
     commit_all(directory, "second");
@@ -193,7 +197,8 @@ static void test_git_directory_outside_project() {
     const Tab *tab = &app.tabs[tab_index];
     CHECK(run("text typed \nkey Command+S\nwait") && tab->diff.hunks.count == 1);
     CHECK(tab_hunks_equal_git_diff(tab_index, top, "HEAD", "deep/below/notes.txt"));
-    commit_all(top, "second");
+    // What the commit changes in the git directory, reported to the watch of the part.
+    commit_all_reported(top, "second");
     for (uint32_t round = 0; round < WATCH_WAIT_ROUND_COUNT && tab->diff.hunks.count != 0; round += 1) pump_events(50);
     CHECK(tab->diff.hunks.count == 0 && base_commit_is(project_index, top, "HEAD"));
     app_end();

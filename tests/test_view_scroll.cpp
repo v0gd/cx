@@ -302,7 +302,7 @@ static void test_scrolling_in_huge_documents(Fixture *fixture) {
             float row_delta = ((float)random_below(&random_state, 4096) - 2048.0f) / 64.0f;
             // The slowest call is judged by the processor time of this thread: on a busy machine a
             // call that waited for a processor is not a slow call.
-            uint64_t thread_start_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+            uint64_t thread_start_nanoseconds = test_thread_time_nanoseconds();
             uint64_t start_nanoseconds = time_now_nanoseconds();
             if (choice == 0) {
                 view_scroll_to_fraction(&view, &layout, (double)random_below(&random_state, 1001) / 1000.0, 50);
@@ -317,7 +317,7 @@ static void test_scrolling_in_huge_documents(Fixture *fixture) {
                 view_scroll_by(&view, &layout, choice == 3 ? row_delta * 200.0f : row_delta, 0.0f, 50, 120);
             }
             uint64_t nanoseconds = time_now_nanoseconds() - start_nanoseconds;
-            uint64_t thread_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - thread_start_nanoseconds;
+            uint64_t thread_nanoseconds = test_thread_time_nanoseconds() - thread_start_nanoseconds;
             if (choice > 2) {
                 total_nanoseconds += nanoseconds;
                 call_count += 1;

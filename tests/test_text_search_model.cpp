@@ -1187,8 +1187,9 @@ static void test_snapshot_position_cost(Arena *arena) {
     DocumentSnapshotSearchPosition position = {};
     uint64_t difference_count = 0;
     uint64_t fastest_elapsed = UINT64_MAX;
+    uint64_t fastest_thread_elapsed = UINT64_MAX;
     for (uint32_t pass = 0; pass < 3; pass += 1) {
-        uint64_t start_time = time_now_nanoseconds();
+        TestTimes start_times = test_times_now();
         for (uint64_t call = 0; call < 2 * CALL_COUNT; call += 1) {
             uint64_t distance_from_end = call < CALL_COUNT ? CALL_COUNT - call : call - CALL_COUNT + 1;
             uint64_t start_offset = TEXT_SIZE - distance_from_end;
@@ -1201,14 +1202,16 @@ static void test_snapshot_position_cost(Arena *arena) {
             if (match_count != (is_match ? 1u : 0u) || (is_match && match_offset != start_offset)) difference_count += 1;
             if (position.piece_index + 2 * CALL_COUNT < TEXT_SIZE) difference_count += 1;
         }
-        fastest_elapsed = minimum(fastest_elapsed, time_now_nanoseconds() - start_time);
-        if (fastest_elapsed < POSITION_COST_TIME_LIMIT) break;
+        TestTimes times = test_times_since(start_times);
+        fastest_elapsed = minimum(fastest_elapsed, times.clock_nanoseconds);
+        fastest_thread_elapsed = minimum(fastest_thread_elapsed, times.thread_nanoseconds);
+        if (fastest_thread_elapsed < POSITION_COST_TIME_LIMIT) break;
     }
     CHECK(difference_count == 0);
-    // Calls that walked from the start of the piece list each time would take a second and more;
-    // the fastest of three passes counts, so that a stall of the machine is not taken for that.
+    // Calls that walked from the start of the piece list each time would take a second and more of
+    // processor time, which is what is judged; the fastest of three passes counts.
     if (IS_OPTIMIZED_BUILD && !memory_is_guarded()) {
-        CHECK(fastest_elapsed < POSITION_COST_TIME_LIMIT);
+        CHECK(fastest_thread_elapsed < POSITION_COST_TIME_LIMIT);
         printf("snapshot, a call for one byte behind %llu pieces with a carried position: %.0f ns\n",
                (unsigned long long)(TEXT_SIZE - 2 * CALL_COUNT), (double)fastest_elapsed / (double)(2 * CALL_COUNT));
     }

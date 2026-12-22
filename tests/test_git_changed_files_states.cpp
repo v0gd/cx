@@ -606,7 +606,11 @@ static void test_random_states() {
         for (uint32_t step = 0; step < 40 && done_count < state_count; step += 1) {
             done_count += 1;
             uint64_t failure_count = test_failure_count;
-            if (states_step(&fixture, &warm, departure_counts) && test_failure_count == failure_count) continue;
+            bool is_step_right = states_step(&fixture, &warm, departure_counts);
+            // What test_git_changed_files_states.h says about the links, looked at after every step.
+            bool are_links_inside = test_directory_links_stay_inside(fixture.root_path);
+            CHECK(are_links_inside);
+            if (is_step_right && are_links_inside && test_failure_count == failure_count) continue;
             printf("  seed %llu step %u\n", (unsigned long long)seed, step);
             break;
         }

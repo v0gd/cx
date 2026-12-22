@@ -254,8 +254,15 @@ static void synthetic_index_create(ProjectFileIndex *index) {
     index->is_complete = true;
 }
 
-static double nanoseconds_each(uint64_t start, uint64_t count) {
-    return (double)(time_now_nanoseconds() - start) / (double)count;
+// What the clock says, for printing, and the processor time of this thread, for a CHECK.
+struct EachTimes {
+    double nanoseconds;
+    double thread_nanoseconds;
+};
+
+static EachTimes times_each(TestTimes start, uint64_t count) {
+    TestTimes times = test_times_since(start);
+    return {(double)times.clock_nanoseconds / (double)count, (double)times.thread_nanoseconds / (double)count};
 }
 
 // The read functions on a million entries, against what project_files.h states for each.
@@ -263,15 +270,16 @@ static void test_read_functions(const ProjectFileIndex *index) {
     uint64_t seed = 0x2EAD;
     constexpr uint32_t SAMPLE_COUNT = 200000;
     uint64_t sum = 0;
-    uint64_t start = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     for (uint32_t sample = 0; sample < SAMPLE_COUNT; sample += 1)
         sum += project_file_index_name(index, (uint32_t)(random_next(&seed) % index->entry_count)).size;
-    double name_nanoseconds = nanoseconds_each(start, SAMPLE_COUNT);
+    EachTimes name_times = times_each(start_times, SAMPLE_COUNT);
+    double name_nanoseconds = name_times.nanoseconds;
     CHECK(sum == 4ull * SAMPLE_COUNT || sum < 4ull * SAMPLE_COUNT);
 
     // The whole tree, directory by directory, through first child and next sibling.
     uint32_t visited_count = 1;
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint32_t directory = 0; directory < index->entry_count; directory += 1) {
         if (index->entries[directory].kind != ProjectFileKind::Directory) continue;
         for (uint32_t child = project_file_index_first_child(index, directory); child != INVALID_INDEX;
@@ -279,18 +287,19 @@ static void test_read_functions(const ProjectFileIndex *index) {
             visited_count += 1;
         }
     }
-    double step_nanoseconds = nanoseconds_each(start, visited_count);
+    EachTimes step_times = times_each(start_times, visited_count);
+    double step_nanoseconds = step_times.nanoseconds;
     CHECK(visited_count == index->entry_count);
 
     // The rows of a tree in which every directory is collapsed but one: as many steps as rows.
     uint32_t row_count = 0;
     uint32_t open_top = 1 + 50 * (1 + SYNTHETIC_MIDDLE_COUNT * (1 + SYNTHETIC_FILE_COUNT));
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint32_t row = 1; row < index->entry_count;) {
         row_count += 1;
         row = row == open_top ? row + 1 : index->entries[row].end_index;
     }
-    double row_nanoseconds = nanoseconds_each(start, row_count);
+    double row_nanoseconds = times_each(start_times, row_count).nanoseconds;
     CHECK(row_count == SYNTHETIC_TOP_COUNT + SYNTHETIC_MIDDLE_COUNT);
 
     uint8_t path[PROJECT_FILE_PATH_SIZE_LIMIT];
@@ -298,16 +307,24 @@ static void test_read_functions(const ProjectFileIndex *index) {
     uint32_t found_count = 0;
     double path_nanoseconds = 0;
     double find_nanoseconds = 0;
+    uint64_t path_thread_nanoseconds = 0;
+    uint64_t find_thread_nanoseconds = 0;
     uint64_t slowest_find_nanoseconds = 0;
     for (uint32_t sample = 0; sample < SAMPLE_COUNT; sample += 1) {
         uint32_t entry_index = (uint32_t)(random_next(&seed) % index->entry_count);
-        start = time_now_nanoseconds();
+        uint64_t thread_start = test_thread_time_nanoseconds();
+        uint64_t start = time_now_nanoseconds();
         bool has_path = project_file_index_path(index, entry_index, path, sizeof(path), &path_size);
+        uint64_t path_end = time_now_nanoseconds();
+        uint64_t thread_middle = test_thread_time_nanoseconds();
         uint64_t middle = time_now_nanoseconds();
         uint32_t found = project_file_index_find(index, {path, path_size});
         uint64_t end = time_now_nanoseconds();
-        path_nanoseconds += (double)(middle - start);
+        uint64_t thread_end = test_thread_time_nanoseconds();
+        path_nanoseconds += (double)(path_end - start);
         find_nanoseconds += (double)(end - middle);
+        path_thread_nanoseconds += thread_middle - thread_start;
+        find_thread_nanoseconds += thread_end - thread_middle;
         slowest_find_nanoseconds = maximum(slowest_find_nanoseconds, end - middle);
         found_count += has_path && found == entry_index ? 1 : 0;
     }
@@ -322,9 +339,10 @@ static void test_read_functions(const ProjectFileIndex *index) {
            "%.1f ns, path %.1f ns, find %.1f ns (slowest %.1f us)\n",
            index->entry_count, name_nanoseconds, step_nanoseconds, row_nanoseconds, path_nanoseconds / SAMPLE_COUNT,
            find_nanoseconds / SAMPLE_COUNT, (double)slowest_find_nanoseconds / 1e3);
-    // Far above what was measured, far below a walk of the index.
-    CHECK(name_nanoseconds < 2000 && step_nanoseconds < 2000 && path_nanoseconds / SAMPLE_COUNT < 20000 &&
-          find_nanoseconds / SAMPLE_COUNT < 50000);
+    // Far above what was measured, far below a walk of the index. The processor time of the two
+    // that are timed call by call includes reading the time itself, which is well below the limits.
+    CHECK(name_times.thread_nanoseconds < 2000 && step_times.thread_nanoseconds < 2000 &&
+          path_thread_nanoseconds / SAMPLE_COUNT < 20000 && find_thread_nanoseconds / SAMPLE_COUNT < 50000);
 }
 
 // The CPU time of the main loop thread in the updates and job handlers of a frame.
@@ -361,19 +379,21 @@ static void test_main_loop_with_a_million_entries() {
     uint64_t idle_nanoseconds = 0;
     for (uint32_t frame = 0; frame < 200; frame += 1) idle_nanoseconds += frame_update_nanoseconds(nullptr, 0);
     idle_nanoseconds /= 200;
-    uint64_t start = time_now_nanoseconds();
+    TestTimes start_times = test_times_now();
     for (uint32_t call = 0; call < 100000; call += 1) project_files_update(&app);
-    double update_nanoseconds = nanoseconds_each(start, 100000);
+    EachTimes update_times = times_each(start_times, 100000);
+    double update_nanoseconds = update_times.nanoseconds;
 
     // Ten thousand events in one frame: the same directory, then as many different ones as a
     // frame can bring, which is more than the changed directories a project keeps.
     PlatformEvent event = change_event(project_index, string_literal("t001/m001"), false);
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint32_t call = 0; call < 10000; call += 1) project_files_handle_directory_change(&app, &event);
-    uint64_t same_nanoseconds = time_now_nanoseconds() - start;
+    TestTimes same_times = test_times_since(start_times);
+    uint64_t same_nanoseconds = same_times.clock_nanoseconds;
     CHECK(project_files->changed_count == 1 && !project_files->is_everything_changed);
     uint8_t text[32];
-    start = time_now_nanoseconds();
+    start_times = test_times_now();
     for (uint32_t call = 0; call < 10000; call += 1) {
         StringBuilder path = {text, 0, sizeof(text), false};
         string_builder_append(&path, string_literal("t002/x"));
@@ -386,23 +406,23 @@ static void test_main_loop_with_a_million_entries() {
                   !project_files->is_everything_changed);
         if (call == PROJECT_FILE_CHANGED_DIRECTORY_LIMIT - 1) CHECK(project_files->is_everything_changed);
     }
-    uint64_t different_nanoseconds = time_now_nanoseconds() - start;
+    TestTimes different_times = test_times_since(start_times);
+    uint64_t different_nanoseconds = different_times.clock_nanoseconds;
     CHECK(project_files->is_everything_changed);
 
     // What unmapping an index of this size costs the thread that does it.
     ProjectFileIndex spare = {};
     synthetic_index_create(&spare);
-    uint64_t destroy_start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t destroy_start = test_thread_time_nanoseconds();
     project_file_index_destroy(&spare);
-    uint64_t destroy_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - destroy_start;
+    uint64_t destroy_nanoseconds = test_thread_time_nanoseconds() - destroy_start;
 
     // The build finds one directory of the million; its index is installed and the million given up.
     uint64_t build_count = project_files->build_count;
     uint64_t slowest_frame_nanoseconds = 0;
-    uint32_t frame_count = 0;
-    while (project_files->build_count == build_count && frame_count < 1000000) {
+    uint64_t wait_start = time_now_nanoseconds();
+    while (project_files->build_count == build_count && test_seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
         slowest_frame_nanoseconds = maximum(slowest_frame_nanoseconds, frame_update_nanoseconds(nullptr, 0));
-        frame_count += 1;
     }
     CHECK(project_files->build_count == build_count + 1 && project_files_index(&app, project_index)->entry_count == 4);
     app_run_until_idle(&app);
@@ -417,10 +437,9 @@ static void test_main_loop_with_a_million_entries() {
     event = change_event(project_index, string_literal("t000/m000"), false);
     build_count = project_files->build_count;
     uint64_t slowest_install_nanoseconds = frame_update_nanoseconds(&event, 1);
-    frame_count = 0;
-    while (project_files->build_count == build_count && frame_count < 1000000) {
+    wait_start = time_now_nanoseconds();
+    while (project_files->build_count == build_count && test_seconds_since(wait_start) < TEST_PATIENCE_SECONDS) {
         slowest_install_nanoseconds = maximum(slowest_install_nanoseconds, frame_update_nanoseconds(nullptr, 0));
-        frame_count += 1;
     }
     const ProjectFileIndex *installed = project_files_index(&app, project_index);
     CHECK(installed != &pool->items[pool_index] && installed->read_directory_count == 1);
@@ -437,7 +456,8 @@ static void test_main_loop_with_a_million_entries() {
            (double)different_nanoseconds / 1e6, (double)slowest_frame_nanoseconds / 1e3,
            (double)slowest_install_nanoseconds / 1e3, (double)destroy_nanoseconds / 1e3);
     // A walk of a million entries takes milliseconds; none of these frames comes near.
-    CHECK(update_nanoseconds < 5000 && same_nanoseconds < 50000000 && different_nanoseconds < 50000000);
+    CHECK(update_times.thread_nanoseconds < 5000 && same_times.thread_nanoseconds < 50000000 &&
+          different_times.thread_nanoseconds < 50000000);
     CHECK(slowest_frame_nanoseconds < idle_nanoseconds + 1000000 &&
           slowest_install_nanoseconds < idle_nanoseconds + 1000000);
     app_run_until_idle(&app);

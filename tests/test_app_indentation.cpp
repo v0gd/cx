@@ -61,12 +61,13 @@ static void test_pathological() {
     indentation_detect({bytes, SIZE});
     // The worst case for the work per byte: every line is " x".
     for (uint64_t index = 0; index < SIZE; index += 1) bytes[index] = (uint8_t)(" x\n"[index % 3]);
-    uint64_t start = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     IndentationStyle style = {};
     for (uint32_t round = 0; round < 100; round += 1) style = indentation_detect({bytes, SIZE});
-    double milliseconds = (double)(time_now_nanoseconds() - start) / 1e6 / 100.0;
+    TestTimes times = test_times_since(start);
+    double milliseconds = (double)times.clock_nanoseconds / 1e6 / 100.0;
     printf("  indentation_detect of 64 KB of two-byte lines: %.3f ms\n", milliseconds);
-    CHECK(!style.is_detected && milliseconds < 50.0);
+    CHECK(!style.is_detected && (double)times.thread_nanoseconds / 1e6 / 100.0 < 50.0);
     // Every prefix of a text is a valid sample.
     const char *text = "a {\n  b {\n    c\n  }\n\td\n}\r\n";
     for (uint64_t size = 0; size <= strlen(text); size += 1) indentation_detect({(const uint8_t *)text, size});

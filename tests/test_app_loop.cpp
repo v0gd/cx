@@ -296,8 +296,8 @@ static void test_idle_window() {
     directories[project_count] = path_in(directories[0], "idle.cpp");
     app_begin(1600, 1000, 2.0f, directories, project_count + 1);
     CHECK(run("wait") && app.project_count == project_count);
-    // What the watches still have to say about the making of the fixtures is taken first.
-    pump_events(600);
+    // The watches of this test are silent: nothing about the making of the fixtures arrives in
+    // the time that is watched below.
     CHECK(run("wait"));
     uint64_t seconds = measure_scale(13, 4, 2);
 

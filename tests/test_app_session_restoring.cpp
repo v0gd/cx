@@ -138,7 +138,8 @@ static void test_steps_of_restoring() {
     // Without a limit of time a frame opens SESSION_RESTORE_TABS_PER_FRAME tabs once jobs are free.
     CHECK(app.session.restore_step_nanoseconds == UINT64_MAX);
     uint32_t largest_step = 0;
-    for (uint32_t frame = 0; frame < 100000 && app.session.is_restore_running; frame += 1) {
+    uint64_t restore_start = time_now_nanoseconds();
+    while (app.session.is_restore_running && test_seconds_since(restore_start) < TEST_PATIENCE_SECONDS) {
         next_tab = app.session.restore_next_tab;
         run_frame();
         uint32_t step = app.session.is_restore_running ? app.session.restore_next_tab - next_tab : 0;
@@ -157,7 +158,8 @@ static void test_steps_of_restoring() {
     largest_step = 0;
     uint32_t step_count = 0;
     uint32_t first_waiting_tab = app.session.restore_next_tab;
-    for (uint32_t frame = 0; frame < 100000 && app.session.is_restore_running; frame += 1) {
+    restore_start = time_now_nanoseconds();
+    while (app.session.is_restore_running && test_seconds_since(restore_start) < TEST_PATIENCE_SECONDS) {
         next_tab = app.session.restore_next_tab;
         run_frame();
         uint32_t step = app.session.is_restore_running ? app.session.restore_next_tab - next_tab : 1;
@@ -315,7 +317,10 @@ static void test_end_does_not_wait_long() {
     uint64_t start = time_now_nanoseconds();
     session_destroy(&app);
     double seconds = test_seconds_since(start);
-    CHECK(seconds >= (double)SESSION_END_WAIT_NANOSECONDS / 1.0e9 && seconds < 10.0);
+    // The wait is a wait by the clock, so only the clock can judge it. A busy machine can only add
+    // to the time: the lower bound holds all the more, and the upper one is where only an end
+    // that waits far longer than it says, or for the job itself, gets.
+    CHECK(seconds >= (double)SESSION_END_WAIT_NANOSECONDS / 1.0e9 && seconds < 60.0);
     CHECK(session_file_is(&model));
     FileIdentity identity = test_identity(session_file());
     // The job holds the session of no project at all.

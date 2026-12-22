@@ -41,11 +41,17 @@ static void tree_create(String root) {
             }
         }
     }
-    CHECK(chdir("/") == 0);
+    CHECK(chdir(test_c_string(files.directory)) == 0);
 }
 
+// What a build took by the clock, for printing, and of processor time of this thread, for a CHECK.
+struct BuildTimes {
+    double milliseconds;
+    double thread_milliseconds;
+};
+
 static ProjectFileBuildResult build(ProjectFileIndex *index, String root, const ProjectFileIndex *previous,
-                                    const ProjectFileChange *changes, uint32_t change_count, double *milliseconds) {
+                                    const ProjectFileChange *changes, uint32_t change_count, BuildTimes *build_times) {
     ProjectFileIndexRequest request = {};
     request.project_path = root;
     request.previous = previous;
@@ -54,27 +60,29 @@ static ProjectFileBuildResult build(ProjectFileIndex *index, String root, const 
     request.limits = project_file_limits_default();
     request.limits.build_nanoseconds_limit = UINT64_MAX;
     request.generation = 1;
-    uint64_t start = time_now_nanoseconds();
+    TestTimes start = test_times_now();
     ProjectFileBuildResult result = project_file_index_create(index, &request, &scratch_arena, nullptr);
-    *milliseconds = (double)(time_now_nanoseconds() - start) / 1e6;
+    TestTimes times = test_times_since(start);
+    *build_times = {(double)times.clock_nanoseconds / 1e6, (double)times.thread_nanoseconds / 1e6};
     return result;
 }
 
-static double build_best_of(ProjectFileIndex *index, String root, const ProjectFileIndex *previous,
+static BuildTimes build_best_of(ProjectFileIndex *index, String root, const ProjectFileIndex *previous,
                             const ProjectFileChange *changes, uint32_t change_count, ProjectFileBuildResult expected) {
-    double best = 1e30;
+    BuildTimes best = {1e30, 1e30};
     for (uint32_t run = 0; run < 5; run += 1) {
-        double milliseconds = 0.0;
+        BuildTimes times = {};
         project_file_index_destroy(index);
-        CHECK(build(index, root, previous, changes, change_count, &milliseconds) == expected);
-        best = minimum(best, milliseconds);
+        CHECK(build(index, root, previous, changes, change_count, &times) == expected);
+        best.milliseconds = minimum(best.milliseconds, times.milliseconds);
+        best.thread_milliseconds = minimum(best.thread_milliseconds, times.thread_milliseconds);
     }
     return best;
 }
 
 static void test_builds(String root) {
     ProjectFileIndex plain = {};
-    double plain_milliseconds = build_best_of(&plain, root, nullptr, nullptr, 0, ProjectFileBuildResult::Built);
+    double plain_milliseconds = build_best_of(&plain, root, nullptr, nullptr, 0, ProjectFileBuildResult::Built).milliseconds;
     CHECK(plain.entry_count == ENTRY_COUNT && !plain.has_ignore_rules && plain.is_complete);
     printf("full build, %u entries in %u directories, no repository: %.1f ms\n", plain.entry_count, plain.directory_count,
            plain_milliseconds);
@@ -82,7 +90,8 @@ static void test_builds(String root) {
 
     test_git_run(&files.arena, root, "git init -q . && printf '*.o\\n/module09/package09/\\n' > .gitignore");
     ProjectFileIndex index = {};
-    double full_milliseconds = build_best_of(&index, root, nullptr, nullptr, 0, ProjectFileBuildResult::Built);
+    BuildTimes full_times = build_best_of(&index, root, nullptr, nullptr, 0, ProjectFileBuildResult::Built);
+    double full_milliseconds = full_times.milliseconds;
     uint32_t ignored_package_entries = 1 + LEAF_COUNT * (1 + FILE_COUNT);
     CHECK(index.entry_count == ENTRY_COUNT + 1 - ignored_package_entries + 1 && index.has_ignore_rules);
     printf("full build, %u entries in %u directories, with ignore rules: %.1f ms\n", index.entry_count,
@@ -91,19 +100,21 @@ static void test_builds(String root) {
     printf(
         "memory: %llu bytes for %u entries, %.1f bytes per entry (16 for the entry, 8 for its file id, the rest its name)\n",
         (unsigned long long)index_size, index.entry_count, (double)index_size / index.entry_count);
-    CHECK(full_milliseconds < 30000.0 && index_size < 64ull * index.entry_count);
+    CHECK(full_times.thread_milliseconds < 30000.0 && index_size < 64ull * index.entry_count);
 
     ProjectFileChange change = {string_literal("module04/package05/component050"), false};
     CHECK(test_file_write(path_join(root, string_literal("module04/package05/component050/new.cpp"), &files.arena), {}));
     ProjectFileIndex next = {};
-    double changed_milliseconds = build_best_of(&next, root, &index, &change, 1, ProjectFileBuildResult::Built);
+    BuildTimes changed_times = build_best_of(&next, root, &index, &change, 1, ProjectFileBuildResult::Built);
+    double changed_milliseconds = changed_times.milliseconds;
     CHECK(next.entry_count == index.entry_count + 1 && next.read_directory_count == 1);
     printf("build after one directory changed: %.2f ms\n", changed_milliseconds);
     ProjectFileChange ignored_change = {string_literal("module09/package09/component001"), false};
     ProjectFileIndex none = {};
-    double unchanged_milliseconds = build_best_of(&none, root, &next, &ignored_change, 1, ProjectFileBuildResult::Unchanged);
+    BuildTimes unchanged_times = build_best_of(&none, root, &next, &ignored_change, 1, ProjectFileBuildResult::Unchanged);
+    double unchanged_milliseconds = unchanged_times.milliseconds;
     printf("build after a directory changed that is not shown: %.2f ms\n", unchanged_milliseconds);
-    CHECK(changed_milliseconds < 3000.0 && unchanged_milliseconds < 3000.0);
+    CHECK(changed_times.thread_milliseconds < 3000.0 && unchanged_times.thread_milliseconds < 3000.0);
     uint64_t destroy_start = time_now_nanoseconds();
     project_file_index_destroy(&index);
     printf("destroying an index of that size: %.1f us\n", (double)(time_now_nanoseconds() - destroy_start) / 1e3);
@@ -162,7 +173,9 @@ static void test_frames(String root) {
     CHECK(project_files_index(&app, project_index)->is_complete);
     // The update of an idle project, and of one whose changed directories wait.
     uint64_t start = time_now_nanoseconds();
+    uint64_t thread_start = test_thread_time_nanoseconds();
     for (uint32_t run = 0; run < 1000; run += 1) project_files_update(&app);
+    double idle_thread_nanoseconds = (double)(test_thread_time_nanoseconds() - thread_start) / 1000.0;
     double idle_nanoseconds = (double)(time_now_nanoseconds() - start) / 1000.0;
     PlatformEvent event = {};
     event.kind = PlatformEventKind::DirectoryChange;
@@ -179,19 +192,24 @@ static void test_frames(String root) {
     double event_nanoseconds = (double)(time_now_nanoseconds() - start) / 200.0;
     app.headless_time_nanoseconds += PROJECT_FILE_QUIET_NANOSECONDS;
     start = time_now_nanoseconds();
+    thread_start = test_thread_time_nanoseconds();
     project_files_update(&app);
+    double start_thread_nanoseconds = (double)(test_thread_time_nanoseconds() - thread_start);
     double start_nanoseconds = (double)(time_now_nanoseconds() - start);
     CHECK(app.projects[project_index].files.build_job_index != INVALID_INDEX);
     app_run_until_idle(&app);
     printf("main loop thread: update of an idle project %.0f ns, one change event %.0f ns, the update that starts a build "
            "with 200 changed directories %.1f us\n",
            idle_nanoseconds, event_nanoseconds, start_nanoseconds / 1e3);
-    CHECK(idle_nanoseconds < 100000.0 && start_nanoseconds < 20000000.0);
+    CHECK(idle_thread_nanoseconds < 100000.0 && start_thread_nanoseconds < 20000000.0);
     // An index of this size is not unmapped by the main loop thread: a job holds it until it is gone.
     // That job can be finished and taken in the frame that started it, so more than one index is given up.
     uint32_t holder_count = 0;
     bool is_release_job_seen = false;
-    for (uint32_t attempt = 0; attempt < 6 && !is_release_job_seen; attempt += 1) {
+    // On a busy machine it can take more than a few tries until the job is seen while it runs.
+    uint64_t attempts_start = time_now_nanoseconds();
+    for (uint32_t attempt = 0;
+         !is_release_job_seen && (attempt < 6 || test_seconds_since(attempts_start) < TEST_PATIENCE_SECONDS); attempt += 1) {
         app_run_until_idle(&app);
         const ProjectFileIndex *index = project_files_index(&app, project_index);
         uint64_t generation = index->generation;

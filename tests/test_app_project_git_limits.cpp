@@ -510,9 +510,9 @@ static void test_measurements() {
 
     // Nothing changes: what the part does in a frame.
     constexpr uint32_t IDLE_COUNT = 20000;
-    start_nanoseconds = time_now_nanoseconds();
+    start_nanoseconds = test_thread_time_nanoseconds();
     for (uint32_t index = 0; index < IDLE_COUNT; index += 1) project_git_update(&app);
-    uint64_t idle_nanoseconds = time_now_nanoseconds() - start_nanoseconds;
+    uint64_t idle_nanoseconds = test_thread_time_nanoseconds() - start_nanoseconds;
     printf("  project_git_update when nothing changes: %.0f ns per frame\n", (double)idle_nanoseconds / IDLE_COUNT);
     CHECK(app.jobs.started_count == 0 && !tab->diff.needs_compute);
     CHECK(idle_nanoseconds / IDLE_COUNT < 100000);

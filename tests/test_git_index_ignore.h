@@ -109,6 +109,9 @@ inline int32_t git_fixture_run(GitFixture *fixture, String directory_path, Strin
     string_builder_append(&command, string_literal(" XDG_CONFIG_HOME="));
     shell_append_quoted(&command, fixture->home_path);
     string_builder_append(&command, string_literal(" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1"
+                                                   " GIT_CEILING_DIRECTORIES=\"$GIT_CEILING_DIRECTORIES\""
+                                                   " GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0"
+                                                   " GIT_CONFIG_KEY_1=maintenance.auto GIT_CONFIG_VALUE_1=false"
                                                    " GIT_TERMINAL_PROMPT=0 LC_ALL=C TZ=UTC"
                                                    " GIT_AUTHOR_NAME=cx GIT_AUTHOR_EMAIL=cx@example.com"
                                                    " GIT_AUTHOR_DATE=2020-01-01T00:00:00Z"

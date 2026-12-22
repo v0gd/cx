@@ -1538,12 +1538,6 @@ static void test_segments_as_allocations(Bench *bench) {
     }
 }
 
-// The processor time this thread has used: on a busy machine a walk that waited for a processor is
-// not a slow walk.
-static uint64_t thread_time_nanoseconds() {
-    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-}
-
 static void test_walk_cost() {
     static RowIterator iterator;
     uint64_t line_count = memory_is_guarded() ? 20000 : (IS_OPTIMIZED_BUILD ? 1000000 : 100000);
@@ -1562,13 +1556,13 @@ static void test_walk_cost() {
     for (uint32_t round = 0; round < 3; round++) {
         row_iterator_set(&iterator, &layout, {0, 0, 0, false});
         uint64_t row_count = 1;
-        uint64_t start_time = thread_time_nanoseconds();
+        uint64_t start_time = test_thread_time_nanoseconds();
         while (row_iterator_next(&iterator)) row_count += 1;
-        forward_time = minimum(forward_time, thread_time_nanoseconds() - start_time);
+        forward_time = minimum(forward_time, test_thread_time_nanoseconds() - start_time);
         CHECK(row_count == line_count && iterator.row.end_offset == document.size);
-        start_time = thread_time_nanoseconds();
+        start_time = test_thread_time_nanoseconds();
         while (row_iterator_previous(&iterator)) row_count -= 1;
-        backward_time = minimum(backward_time, thread_time_nanoseconds() - start_time);
+        backward_time = minimum(backward_time, test_thread_time_nanoseconds() - start_time);
         CHECK(row_count == 1 && iterator.row.start_offset == 0);
     }
     printf("walk over %llu lines of 40 bytes: %.1f ns per row forwards, %.1f ns per row backwards\n",
