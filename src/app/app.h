@@ -25,6 +25,15 @@
 
 constexpr uint32_t APP_ARGUMENT_PATH_LIMIT = 256;
 constexpr uint64_t APP_FRAME_ARENA_SIZE = 64ull << 20;
+// A frame of a window makes new glyphs while it is younger than this and leaves the rest to the
+// next frame, which follows at once (glyph_atlas_begin_frame). It is the one part of drawing that
+// takes a frame above 2 ms of the main loop thread's processor time: a frame that shows text the
+// atlas does not hold yet (the first text after the start or after a change of the font size,
+// clusters not drawn before) takes this long and the glyph in the making on top, which the first
+// use of a fallback font makes up to 15 ms. Measured with source text that holds emoji and CJK:
+// 5 to 10 ms for the first such frame, 2 to 5 ms for the second; the clusters a frame leaves out
+// have no ink until the next.
+constexpr uint64_t APP_RASTERIZATION_BUDGET_NANOSECONDS = 4000000;
 // Events the application holds back for a later frame, and the bytes of their text.
 constexpr uint32_t APP_WAITING_EVENT_LIMIT = 4096;
 constexpr uint64_t APP_WAITING_TEXT_SIZE_LIMIT = 2 * PLATFORM_EVENT_TEXT_SIZE_LIMIT;
@@ -126,7 +135,7 @@ struct App {
     AppFrameTimes frame_times;        // of the last frame
     uint64_t progress_drawn_nanoseconds;   // when the progress of running jobs was drawn last
     uint64_t syntax_drawn_nanoseconds;     // when the editor area was drawn last for new syntax states
-    bool is_syntax_unfinished;             // the syntax pass of the active tab's document was unfinished last frame
+    bool is_syntax_unfinished;             // the syntax pass has not ended, or it ended in a frame that left the drawing
     // The caret blinks from the last key, text, composition or press, whichever part took it, and
     // from when the window got the focus: visible for APP_CARET_BLINK_NANOSECONDS, hidden for as
     // long, and so on, in the editor area and in every text field alike. Always visible in a
@@ -226,6 +235,8 @@ struct App {
 //                states come last because their pass fills the frame up: it gets what the events,
 //                the jobs and the updates before it have left of 1.5 ms of this thread's
 //                processor time, and 0.25 ms in a frame that has used more or is going to draw.
+//                The frame whose pass ends the work draws the colors, or the next one when that
+//                frame was not going to draw and has used more than those 0.25 ms.
 //   4. draw      Only when something changed (is_draw_needed) or a Ui frame was begun by an event:
 //                layout, glyph_atlas_begin_frame, then the title strip, the side panel, the tab
 //                strip, the editor area of the active tab (editing_draw), the find strip, the
@@ -242,7 +253,7 @@ struct App {
 //                  Closing (app/closing.h); Settings and Theme, which everybody reads
 //   project_files  Project.files
 //   project_git    Project.git, Tab.git, App.git_tables, and the base and hunks of Tab.diff
-//                  (document_diff_set_base, document_diff_set_hunks); the core only lets Tab.diff
+//                  (document_diff_set_base, document_diff_take_hunks); the core only lets Tab.diff
 //                  follow the document and refines it before drawing
 //   side_panel     Project.side_panel; what is drawn inside AppLayout.side_panel. The core owns
 //                  the panel's width, visibility and divider.

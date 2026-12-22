@@ -29,8 +29,7 @@ static void test_run_limit() {
     AppDocument *entry = active_entry();
     app_run_until_idle(&app);
     CHECK(entry->syntax_states.is_truncated && entry->syntax_states.stale_ranges[0].first_line == SYNTAX_RUN_LIMIT);
-    CHECK(message_is(
-        "many.cpp has too many comments and strings that span lines: the colors are right up to line 262145 only"));
+    CHECK(message_is("many.cpp: the colors are right up to line 262145 only, too many comments and strings span lines"));
 
     // A change in front of that line is lexed all the same: the comment it opens reaches the line behind it.
     CHECK(run("text /* new\nkey Return\nwait"));

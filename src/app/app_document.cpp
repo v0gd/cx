@@ -298,7 +298,10 @@ void app_document_handle_load_job(App *app, uint32_t job_index) {
     if (result->result != FileResult::Ok) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);
         string_builder_append(&message, string_literal("cannot load "));
-        status_line_append_path(&message, app_document_path(app, document_index));
+        // As in app_document_report_path: a file that is too large is refused by a limit, not for its path.
+        bool is_limit = result->result == FileResult::TooLarge;
+        String path = app_document_path(app, document_index);
+        status_line_append_path(&message, is_limit ? app_document_name(app, document_index) : path);
         string_builder_append(&message, string_literal(": "));
         file_result_append_message(&message, result->result);
         status_line_end_message(app, &message);
@@ -483,10 +486,10 @@ static void app_document_report_syntax_limit(App *app, uint32_t document_index) 
     entry->is_syntax_limit_reported = true;
     StringBuilder message = status_line_begin_message(app, MessageKind::Warning);
     string_builder_append(&message, app_document_name(app, document_index));
-    string_builder_append(
-        &message, string_literal(" has too many comments and strings that span lines: the colors are right up to line "));
+    // What the user needs comes first: a narrow status line cuts the end of a message off.
+    string_builder_append(&message, string_literal(": the colors are right up to line "));
     string_builder_append_uint64(&message, states->stale_ranges[0].first_line + 1);
-    string_builder_append(&message, string_literal(" only"));
+    string_builder_append(&message, string_literal(" only, too many comments and strings span lines"));
     status_line_end_message(app, &message);
 }
 

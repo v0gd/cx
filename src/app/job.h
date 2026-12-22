@@ -60,7 +60,11 @@ constexpr uint32_t JOB_FOREGROUND_WORKER_COUNT = 2;
 // GitRepository (app/project_git.h).
 constexpr uint32_t JOB_LANE_PROJECT_FIRST = 0;
 
-// Larger files are refused (FileResult::TooLarge).
+// Larger files are refused (FileResult::TooLarge): no tab opens, and the status line says "cannot
+// load <file name>: it is too large". A file of this size, 256 GB, loads in four minutes where the
+// volume reads 1 GB per second, with "loading <percent>%" in the status line; its document then
+// takes 640 MB of memory, 512 MB for the newline table (text/document.h) and 128 MB for the page
+// tables of the mapping (file/file.h), measured by tests/test_app_huge_files.cpp.
 constexpr uint64_t DOCUMENT_FILE_SIZE_LIMIT = 1ull << 38;
 
 struct DocumentLoadParameters {

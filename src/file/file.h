@@ -126,6 +126,11 @@ struct FileContent {
 // written, so nothing is left behind even when cx dies while copying. No file is ever mapped from
 // where the user keeps it: a volume that goes away must not take the process with it.
 //
+// The pages of a mapping are not in the footprint of the process, but its page tables are: 1/2048
+// of the file size once every page has been read, 128 MB for a file of 256 GB. A page that the
+// system has taken back, as it does when the file is larger than the memory of the machine, is
+// read again by the thread that touches it: the main loop thread, when a frame shows that place.
+//
 // `identity` is fstat() of the descriptor the content comes from, taken before the first byte is
 // read or the private copy is made; it is never the identity of the private copy. After the last
 // byte fstat() is called again. When the two differ, the content may be a mixture of two versions

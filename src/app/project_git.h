@@ -28,7 +28,7 @@ struct Job;
 // ProjectGitTables, one per application (App.git_tables), which holds what jobs read and what
 // therefore outlives a project or a tab that is closed while its jobs run. Only this part writes
 // them. Of the core's state it writes Tab.diff (through document_diff_set_base,
-// document_diff_follow and document_diff_set_hunks, and needs_compute, which it clears when it
+// document_diff_follow and document_diff_take_hunks, and needs_compute, which it clears when it
 // starts a compute job), AppDocument.job_count (through app_document_begin_job and
 // app_document_end_job, for the snapshots its compute jobs read), the selection and the scroll
 // position of Tab.view (the hunk commands, and the ghost rows of a removed file), App.focus
@@ -81,13 +81,18 @@ constexpr uint32_t PROJECT_GIT_STATUS_NAME_SIZE_LIMIT = 40;
 // the counts it had.
 constexpr uint64_t PROJECT_GIT_COUNTED_HUNK_LIMIT = 1ull << 16;
 // A tab has at most two diff bases, the one its hunks are against and a newer one that waits for
-// its first hunks; the rest is for those that jobs fill or still read: 2 * APP_TAB_LIMIT + JOB_LIMIT.
+// its first hunks; the rest is for those that jobs fill, still read or destroy: 2 * APP_TAB_LIMIT + JOB_LIMIT.
 // When all are taken, a tab waits for its base until a job is taken.
 constexpr uint32_t PROJECT_GIT_DIFF_BASE_LIMIT = 2304;
 // A file whose version at the base is larger is not compared: the version is held in memory whole.
 // What the base of a tab takes: its decoded text, 8 bytes per line for the line hashes, and the
 // Document over the text, about 55 KB and 1/512 of the text.
 constexpr uint64_t PROJECT_GIT_BASE_SIZE_LIMIT = 256ull << 20;
+// A diff base that nobody uses any more and whose text and line hashes together are larger is
+// destroyed by a DiffBaseRelease job: returning PROJECT_GIT_BASE_SIZE_LIMIT to the system took
+// 2.1 to 2.3 ms of the frame that closed the tab. Below this size it takes at most 0.2 ms, and
+// that is what a larger one costs the frame too while no job is free or the application closes.
+constexpr uint64_t PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT = 16ull << 20;
 // What diff_lines may spend on a compute job beyond its linear passes (diff/diff.h); a result that
 // needed more is coarser than it could be and is shown all the same.
 constexpr uint64_t PROJECT_GIT_COMPUTE_WORK_LIMIT = 1ull << 28;
@@ -130,6 +135,7 @@ enum struct ProjectGitJobKind : uint8_t {
     DiffCompute,
     ChangedFilesList,
     RefsList,
+    DiffBaseRelease,
 };
 
 // Which GitRepository of an entry a job uses.
@@ -164,7 +170,9 @@ struct ProjectGitBase {
 };
 
 // One file as it is at a base. Written by the load job the entry was taken for, immutable from
-// then on, and destroyed when its tab has let go of it (is_released) and job_count is 0.
+// then on, and destroyed when its tab has let go of it (is_released) and job_count is 0; one
+// beyond PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT by a DiffBaseRelease job, which holds the entry
+// until it is taken.
 struct ProjectGitDiffBase {
     bool is_used;
     bool is_released;
@@ -344,7 +352,7 @@ struct ProjectGitJobParameters {
     uint32_t tab_id;
     uint64_t base_generation;
     uint32_t diff_base_index;
-    ProjectGitDiffBase *diff_base;      // the entry `diff_base_index`, which the job fills
+    ProjectGitDiffBase *diff_base;      // the entry `diff_base_index`, which the job fills (DiffBaseRelease: destroys)
     bool has_known_blob;                // the tab has the diff base of `known_blob_id`: it is not read again
     GitObjectId known_blob_id;
     // DiffCompute: `diff_base` is read, not written, and so is the document through `snapshot`,
@@ -581,8 +589,9 @@ const DiffBase *project_git_tab_diff_base(const App *app, uint32_t tab_index);
 // for its document, its base or the time of its next compute job (ProjectGit.has_waiting_tabs),
 // at most APP_TAB_LIMIT tabs; and for the active tab document_diff_follow, which is bounded there.
 // Starting a compute job takes a snapshot of the document, O(pieces), 4 ms at DOCUMENT_PIECE_LIMIT.
-// The handler of a compute job installs its hunks with document_diff_set_hunks, which copies
-// them: 32 MB at DOCUMENT_DIFF_HUNK_LIMIT, a few milliseconds. Everything proportional to a file
+// The handler of a compute job installs its hunks with document_diff_take_hunks, which does not
+// copy them; returning the memory of the hunks they replace takes up to half a millisecond at
+// DOCUMENT_DIFF_HUNK_LIMIT. Everything proportional to a file
 // or to the repository is in the jobs: opening (a constant number of files), resolving (the
 // commits up to the merge base, the trees of the base), checking (HEAD and one ref), loading a
 // base (one object, decoded and hashed line by line) and computing (document_diff_compute).

@@ -188,6 +188,13 @@ void editing_insert_text(App *app, String text) {
     if (result == ViewResult::Refused) editing_report_refused(app, &target, string_literal("the text"));
 }
 
+static void editing_empty_clipboard_arena(App *app) {
+    Arena *arena = &app->editing.clipboard_arena;
+    bool is_large = arena->used_size > EDITING_CLIPBOARD_KEPT_SIZE;
+    arena_rewind(arena, 0);
+    if (is_large) arena_release_unused(arena);
+}
+
 // Puts the selected text on the clipboard. False with a message when it did not get there.
 static bool editing_copy_selection(App *app, EditingTarget *target) {
     Arena *arena = &app->editing.clipboard_arena;
@@ -197,12 +204,13 @@ static bool editing_copy_selection(App *app, EditingTarget *target) {
     bool is_copied = view_copy_text(&target->tab->view, &target->entry->document, &target->options, arena, &text) &&
                      text.size <= EDITING_CLIPBOARD_SIZE_LIMIT;
     if (!is_copied) {
+        editing_empty_clipboard_arena(app);
         editing_report(app, MessageKind::Warning, string_literal("more than 8 MB are selected: nothing was copied"), nullptr,
                        {});
         return false;
     }
     ClipboardResult result = platform_write_clipboard_text(text);
-    arena_rewind(arena, 0);
+    editing_empty_clipboard_arena(app);
     if (result == ClipboardResult::Ok) return true;
     editing_report(app, MessageKind::Error, string_literal("the clipboard did not take the text"), nullptr, {});
     return false;
@@ -255,10 +263,11 @@ void editing_paste(App *app) {
         view_follow_document(&target.tab->view, &target.entry->document);
         ViewResult result =
             view_paste_text(&target.tab->view, &target.entry->document, &target.options, text, &app->frame_arena);
+        if (text.size > EDITING_CLIPBOARD_KEPT_SIZE) arena_release_unused(&app->frame_arena);
         if (result == ViewResult::Ok) editing_show_caret(app, &target);
         if (result == ViewResult::Refused) editing_report_refused(app, &target, string_literal("paste"));
     }
-    arena_rewind(arena, 0);
+    editing_empty_clipboard_arena(app);
 }
 
 void editing_update(App *app) {

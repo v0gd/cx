@@ -47,6 +47,7 @@ void project_git_diff_base_release(App *app, uint32_t diff_base_index);
 // its base, starts the jobs that are due. Returns true while the tab waits for something that no
 // job of this part ends: its document, a free job or table entry, a time.
 bool project_git_tab_update(App *app, uint32_t tab_index);
+void project_git_handle_diff_base_release(App *app, uint32_t job_index);
 void project_git_handle_tab_base_load(App *app, uint32_t job_index);
 void project_git_handle_diff_compute(App *app, uint32_t job_index);
 

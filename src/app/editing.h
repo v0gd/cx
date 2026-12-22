@@ -19,8 +19,15 @@ struct App;
 // More text than this is not copied, cut or pasted in one step: the clipboard is read and written
 // on the main loop thread and the text goes into the document in one edit. At the limit a cut
 // takes 0.7 ms and a paste 5 ms with the clipboard of a headless run (tests/test_app_editing.cpp
-// prints both); the clipboard of the system adds its own copy of the text on the first thread.
+// prints both), and a paste of source text, whose line terminators are converted, 10 to 12 ms
+// (tests/test_app_huge_files.cpp): the one frame of the application that a key of the user can
+// make this long besides a key at VIEW_SELECTION_LIMIT carets (9 to 35 ms, view/view.h). The
+// clipboard of the system adds its own copy of the text on the first thread.
 constexpr uint64_t EDITING_CLIPBOARD_SIZE_LIMIT = 8ull << 20;
+// The clipboard arena holds the text of a copy, cut or paste during the call. A text larger than
+// this gives its memory back to the OS when the call ends, and so does what its paste used of the
+// frame's arena.
+constexpr uint64_t EDITING_CLIPBOARD_KEPT_SIZE = 1ull << 20;
 constexpr uint32_t EDITING_COMPOSITION_SIZE_LIMIT = 4096;
 constexpr uint64_t EDITING_TYPING_PAUSE_NANOSECONDS = 1000000000;
 

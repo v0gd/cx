@@ -283,5 +283,6 @@ void project_git_handle_job(App *app, uint32_t job_index) {
     case ProjectGitJobKind::DiffCompute: project_git_handle_diff_compute(app, job_index); break;
     case ProjectGitJobKind::ChangedFilesList: project_git_handle_changed_files_list(app, job_index); break;
     case ProjectGitJobKind::RefsList: project_git_handle_refs_list(app, job_index); break;
+    case ProjectGitJobKind::DiffBaseRelease: project_git_handle_diff_base_release(app, job_index); break;
     }
 }

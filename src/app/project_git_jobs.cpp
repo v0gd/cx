@@ -307,6 +307,12 @@ static void project_git_execute_refs_list(Job *job) {
     result->result = git_refs_list(repository, parameters->refs_arena, &result->refs, &result->ref_count, &job->control);
 }
 
+static void project_git_execute_diff_base_release(Job *job) {
+    ProjectGitDiffBase *diff_base = job->project_git_parameters.diff_base;
+    diff_base_destroy(&diff_base->base);
+    arena_destroy(&diff_base->arena);
+}
+
 void project_git_execute_job(Job *job) {
     switch ((ProjectGitJobKind)job->kind) {
     case ProjectGitJobKind::RepositoryOpen: project_git_execute_repository_open(job); break;
@@ -316,5 +322,6 @@ void project_git_execute_job(Job *job) {
     case ProjectGitJobKind::DiffCompute: project_git_execute_diff_compute(job); break;
     case ProjectGitJobKind::ChangedFilesList: project_git_execute_changed_files_list(job); break;
     case ProjectGitJobKind::RefsList: project_git_execute_refs_list(job); break;
+    case ProjectGitJobKind::DiffBaseRelease: project_git_execute_diff_base_release(job); break;
     }
 }

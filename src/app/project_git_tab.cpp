@@ -22,9 +22,25 @@ uint32_t project_git_diff_base_allocate(App *app) {
 static void project_git_diff_base_finish_releasing(App *app, uint32_t diff_base_index) {
     ProjectGitDiffBase *diff_base = &app->git_tables.diff_bases[diff_base_index];
     if (!diff_base->is_released || diff_base->job_count > 0) return;
-    diff_base_destroy(&diff_base->base);
-    arena_destroy(&diff_base->arena);
-    *diff_base = {};
+    // Returning a large base to the system takes as long as it is large, so a job does it and holds
+    // the entry until it is taken.
+    uint64_t size = diff_base->arena.used_size + diff_base->base.hashes.count * sizeof(uint64_t);
+    uint32_t job_index = INVALID_INDEX;
+    if (size > PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT && !app->is_closing) {
+        job_index = job_allocate(app, (uint8_t)ProjectGitJobKind::DiffBaseRelease);
+    }
+    if (job_index == INVALID_INDEX) {
+        diff_base_destroy(&diff_base->base);
+        arena_destroy(&diff_base->arena);
+        *diff_base = {};
+        return;
+    }
+    ProjectGitJobParameters *parameters = &app->jobs.items[job_index].project_git_parameters;
+    parameters->diff_base_index = diff_base_index;
+    parameters->diff_base = diff_base;
+    diff_base->job_count = 1;
+    job_set_background(app, job_index);
+    job_start(app, job_index, JOB_LANE_NONE);
 }
 
 void project_git_diff_base_add_job(App *app, uint32_t diff_base_index) {
@@ -140,6 +156,11 @@ static void project_git_tab_report_problem(App *app, uint32_t tab_index) {
     status_line_end_message(app, &message);
 }
 
+void project_git_handle_diff_base_release(App *app, uint32_t job_index) {
+    project_git_diff_base_remove_job(app, app->jobs.items[job_index].project_git_parameters.diff_base_index);
+    job_set_unchanged(app, job_index);
+}
+
 void project_git_handle_tab_base_load(App *app, uint32_t job_index) {
     const Job *job = &app->jobs.items[job_index];
     const ProjectGitJobParameters *parameters = &job->project_git_parameters;
@@ -240,9 +261,8 @@ void project_git_handle_diff_compute(App *app, uint32_t job_index) {
             bool is_too_long = result->compute_result == DocumentDiffResult::TooManyLines;
             // What is not compared has no hunks: those that followed the document so far go.
             if (is_too_long && !is_next) document_diff_set_base(&tab->diff, &entry->document, DiffBaseKind::Present);
-            bool is_installed =
-                !is_too_long && document_diff_set_hunks(&tab->diff, &entry->document, result->hunks.items,
-                                                        result->hunks.count, parameters->snapshot.change_sequence);
+            bool is_installed = !is_too_long && document_diff_take_hunks(&tab->diff, &entry->document, &result->hunks,
+                                                                         parameters->snapshot.change_sequence);
             // The document of a removed file is empty: its ghost rows stand above its one line,
             // where a view that begins at that line does not show them.
             if (is_installed && entry->is_removed_file) {

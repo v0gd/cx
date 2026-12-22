@@ -270,6 +270,52 @@ static void test_tab_closed_while_jobs_run() {
 }
 
 // The base changes again and again while the jobs of the bases before it run.
+// A diff base beyond PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT is destroyed by a job that holds its
+// entry until it is taken; a smaller one, and every one while no job is free or the application
+// closes, by the frame that lets go of it.
+static void test_large_base_released_by_job() {
+    String directory = repository_create("released", "");
+    git(directory, "head -c %llu /dev/zero | tr '\\0' 'a' > large.txt",
+        (unsigned long long)PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT + 1);
+    write_file(directory, "small.txt", "small\n");
+    commit_all(directory, "first");
+
+    app_begin(800, 480, 2.0f, &directory, 1);
+    uint32_t small_tab_index = open_file(directory, "small.txt");
+    CHECK(app.tabs[small_tab_index].diff.base_kind == DiffBaseKind::Present && used_diff_base_count() == 1);
+    CHECK(tab_close(&app, small_tab_index) && used_diff_base_count() == 0);
+
+    uint32_t tab_index = open_file(directory, "large.txt");
+    CHECK(app.tabs[tab_index].diff.base_kind == DiffBaseKind::Present && used_diff_base_count() == 1);
+    const ProjectGitDiffBase *diff_base = &app.git_tables.diff_bases[app.tabs[tab_index].git.diff_base_index];
+    CHECK(diff_base->arena.used_size > PROJECT_GIT_INLINE_RELEASE_SIZE_LIMIT);
+    CHECK(tab_close(&app, tab_index));
+    CHECK(diff_base->is_used && diff_base->is_released && diff_base->job_count == 1 && app.jobs.started_count > 0);
+    app_run_until_idle(&app);
+    CHECK(used_diff_base_count() == 0 && app.jobs.started_count == 0);
+
+    tab_index = open_file(directory, "large.txt");
+    CHECK(app.tabs[tab_index].diff.base_kind == DiffBaseKind::Present && used_diff_base_count() == 1);
+    uint32_t held_jobs[JOB_LIMIT];
+    uint32_t held_count = 0;
+    while (held_count < JOB_LIMIT) {
+        uint32_t job_index = job_allocate(&app, JOB_KIND_NONE);
+        if (job_index == INVALID_INDEX) break;
+        held_jobs[held_count] = job_index;
+        held_count += 1;
+    }
+    CHECK(held_count > 0 && tab_close(&app, tab_index) && used_diff_base_count() == 0);
+    for (uint32_t index = 0; index < held_count; index += 1) job_discard(&app, held_jobs[index]);
+    app_run_until_idle(&app);
+
+    // The application closes while the job holds the entry.
+    tab_index = open_file(directory, "large.txt");
+    CHECK(app.tabs[tab_index].diff.base_kind == DiffBaseKind::Present && used_diff_base_count() == 1);
+    CHECK(tab_close(&app, tab_index) && used_diff_base_count() == 1);
+    app_end();
+    CHECK(tables_are_empty());
+}
+
 static void test_base_changes_while_jobs_run() {
     String directory = repository_create("restless", "");
     uint64_t line_count = test_git_scale(200000, 5000);
@@ -493,6 +539,8 @@ int main() {
     end_test("million_lines");
     test_tab_closed_while_jobs_run();
     end_test("tab_closed_while_jobs_run");
+    test_large_base_released_by_job();
+    end_test("large_base_released_by_job");
     test_base_changes_while_jobs_run();
     end_test("base_changes_while_jobs_run");
     test_hundred_tabs();

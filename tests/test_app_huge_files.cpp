@@ -6,6 +6,9 @@ static void run_open_case(const char *name, const char *file_name, HugeFileKind 
     file_label = name;
     String case_path = case_directory(name);
     String path = case_file(case_path, file_name, kind, size, pattern);
+    struct stat status = {};
+    CHECK(stat(test_c_string(path), &status) == 0);
+    size = (uint64_t)status.st_size;
     begin_application(case_path);
     uint64_t empty_footprint = settled_footprint();
 
@@ -20,13 +23,17 @@ static void run_open_case(const char *name, const char *file_name, HugeFileKind 
         return;
     }
     CHECK(main_selection().caret_offset == 0 && !app_document_is_unsaved(&app, active_document()));
+    CHECK(syntax_is_complete() || status_line_message(&app).size > 0);
     uint64_t loaded_footprint = settled_footprint();
+    String message = status_message_copy();
     row("open",
-        "first frame with text after %.1f ms; while loading the status line shows \"%.*s\"; %llu lines; footprint "
-        "%.0f MB above the empty window",
-        milliseconds(times.first_text_nanoseconds), (int)times.items_while_loading.size,
-        (const char *)times.items_while_loading.data, (unsigned long long)document_line_count(&entry->document),
-        megabytes(loaded_footprint) - megabytes(empty_footprint));
+        "first frame with text after %.1f ms, nothing left to do after %.1f ms; while loading the status line shows "
+        "\"%.*s\"; %llu lines; the colors are %s; the status line says \"%.*s\"; footprint %.0f MB above the empty "
+        "window",
+        milliseconds(times.first_text_nanoseconds), milliseconds(times.idle_nanoseconds),
+        (int)times.items_while_loading.size, (const char *)times.items_while_loading.data,
+        (unsigned long long)document_line_count(&entry->document), syntax_is_complete() ? "complete" : "NOT complete",
+        (int)message.size, (const char *)message.data, megabytes(loaded_footprint) - megabytes(empty_footprint));
 
     measure_movement(false);
     if (is_long_line) measure_long_line("no wrap");
@@ -131,6 +138,11 @@ static void run_edit_case(const char *name, const char *file_name, HugeFileKind 
         return;
     }
 
+    cost_begin();
+    row("open to edit", "%llu bytes, %s; footprint %.0f MB above the empty window", (unsigned long long)size,
+        entry->content.is_mapped ? "mapped from a private copy" : "read into memory",
+        megabytes(settled_footprint()) - megabytes(empty_footprint));
+
     static const char *const PLACE_KEYS[] = {"Command+Up", nullptr, "Command+Down"};
     static const char *const PLACE_NAMES[] = {"a character typed at the start", "a character typed in the middle",
                                               "a character typed at the end"};
@@ -189,6 +201,20 @@ static void run_edit_case(const char *name, const char *file_name, HugeFileKind 
     press_key("Command+A");
     settle();
     row("select all", "%llu bytes", (unsigned long long)entry->document.size);
+    if (entry->document.size > EDITING_CLIPBOARD_SIZE_LIMIT) {
+        // More than the clipboard takes: a copy and a cut are refused with a message, whatever is selected.
+        static const char *const KEYS[] = {"Command+C", "Command+X"};
+        static const char *const NAMES[] = {"copy of everything", "cut of everything"};
+        for (uint32_t index = 0; index < 2; index += 1) {
+            state_id = entry->document.state_id;
+            cost_begin();
+            press_key(KEYS[index]);
+            settle();
+            refusal = status_message_copy();
+            CHECK(entry->document.state_id == state_id && refusal.size > 0);
+            row(NAMES[index], "refused; the status line says \"%.*s\"", (int)refusal.size, (const char *)refusal.data);
+        }
+    }
     cost_begin();
     type_into_both(string_literal("Z"));
     settle();
@@ -242,8 +268,18 @@ static void run_edit_case(const char *name, const char *file_name, HugeFileKind 
     cost_end();
     CHECK(used_document_count() == 0);
     uint64_t closed_footprint = settled_footprint();
-    row("close the tab", "footprint with the edited document %+.0f MB, after closing %+.0f MB against the empty window",
-        megabytes(edited_footprint) - megabytes(empty_footprint), megabytes(closed_footprint) - megabytes(empty_footprint));
+    // What this test touched of its own buffers since the empty window was measured (pasted_text,
+    // with_line_terminator, the model's typed bytes), and the text the headless pasteboard holds.
+    uint64_t own_size = 2 * (EDITING_CLIPBOARD_SIZE_LIMIT + 1) + model.typed_size;
+    uint64_t pasteboard_size = EDITING_CLIPBOARD_SIZE_LIMIT + 1;
+    double kept_megabytes =
+        megabytes(closed_footprint) - megabytes(empty_footprint) - megabytes(own_size) - megabytes(pasteboard_size);
+    CHECK(!is_on_request || kept_megabytes < 16.0);
+    row("close the tab",
+        "footprint with the edited document %+.0f MB, after closing %+.0f MB against the empty window, of which %.0f MB "
+        "are this test's own buffers and %.0f MB the headless pasteboard: the application keeps %+.0f MB",
+        megabytes(edited_footprint) - megabytes(empty_footprint), megabytes(closed_footprint) - megabytes(empty_footprint),
+        megabytes(own_size), megabytes(pasteboard_size), kept_megabytes);
     end_application();
     huge_model_close(&model);
     remove_case(case_path);
@@ -540,11 +576,19 @@ static void run_find_case(const char *name, const char *file_name, HugeFileKind 
     settle();
     cost_end();
     message = status_message_copy();
-    CHECK(was_replacing && app.find_strip.replace_state == FindStripReplaceState::Idle &&
-          entry->document.state_id == state_id);
+    // A small file is searched before the key arrives: its matches are replaced, and Escape closes the strip.
+    CHECK(was_replacing || size < (64ull << 20));
+    CHECK(app.find_strip.replace_state == FindStripReplaceState::Idle);
+    CHECK(!was_replacing || entry->document.state_id == state_id);
     row("replace all, Escape while its job searches", "the job was %s; the document is %s; the status line says \"%.*s\"",
         was_replacing ? "running" : "over already", entry->document.state_id == state_id ? "unchanged" : "CHANGED",
         (int)message.size, (const char *)message.data);
+    if (entry->document.state_id != state_id) {
+        press_key("Command+Z");
+        settle();
+        CHECK(entry->document.size == size + needle.size);
+        state_id = entry->document.state_id;
+    }
 
     // Replace all, left to finish.
     press_key("Option+Command+F");
@@ -708,9 +752,17 @@ static void run_diff_case(const char *name, const char *file_name, HugeFileKind 
     diff_row("change every second line", text);
     diff = active_diff();
     CHECK(entry->document.size == size + (is_long_line ? 3 : 2));
-    // Lines that occur more than once let a compare pair them in more than one way: fewer hunks than changed lines.
-    if (diff->has_hunks && !is_long_line)
-        CHECK(diff->hunks.count > line_count / 4 && diff->hunks.count <= (line_count + 1) / 2);
+    // Lines that occur more than once let a compare pair them in more than one way: fewer hunks than
+    // changed lines. Beyond DOCUMENT_DIFF_HUNK_LIMIT the last hunk takes every line below the others.
+    if (diff->has_hunks && !is_long_line) {
+        CHECK(diff->hunks.count > minimum(line_count / 4, DOCUMENT_DIFF_HUNK_LIMIT - 1) &&
+              diff->hunks.count <= minimum((line_count + 1) / 2, DOCUMENT_DIFF_HUNK_LIMIT));
+        const DiffHunk *last_hunk = &diff->hunks.items[diff->hunks.count - 1];
+        if (line_count / 4 >= DOCUMENT_DIFF_HUNK_LIMIT) {
+            CHECK(last_hunk->document_first_line + last_hunk->document_line_count == document_line_count(&entry->document));
+            CHECK(last_hunk->document_line_count > DOCUMENT_DIFF_HUNK_LIMIT / 8);
+        }
+    }
 
     if (diff->has_hunks && diff->hunks.count > 2) {
         cost_begin();
@@ -1136,6 +1188,205 @@ static const OpenCase LINE_CASES[] = {
     {"lines-edge-terminators", "lines.txt", HugeFileKind::SegmentEdgeTerminators, "", 0, false},
 };
 
+// Files of many lines that are all alike, and source files that are all structure.
+static const OpenCase STRUCTURE_CASES[] = {
+    {"lines-empty", "lines.txt", HugeFileKind::EmptyLines, "", 0, false},
+    {"lines-identical", "lines.txt", HugeFileKind::IdenticalLines, "", 0, false},
+    {"lines-last-byte", "lines.txt", HugeFileKind::LastByteLines, "", 0, false},
+    {"nested-cpp", "nested.cpp", HugeFileKind::NestedBrackets, "", 0, false},
+    {"nested-python", "nested.py", HugeFileKind::NestedBrackets, "", 0, false},
+    {"nested-bash", "nested.sh", HugeFileKind::NestedBrackets, "", 0, false},
+    {"nested-go", "nested.go", HugeFileKind::NestedBrackets, "", 0, false},
+    {"nested-javascript", "nested.js", HugeFileKind::NestedBrackets, "", 0, false},
+    {"nested-typescript", "nested.ts", HugeFileKind::NestedBrackets, "", 0, false},
+    {"constructs-cpp", "constructs.cpp", HugeFileKind::ShortConstructs, "x = \"s\" /* c */ + R\"(r)\";", 0, false},
+    {"constructs-python", "constructs.py", HugeFileKind::ShortConstructs, "x = \"s\" + f\"{y}\" + '''t'''  # c", 0, false},
+    {"constructs-bash", "constructs.sh", HugeFileKind::ShortConstructs, "x=\"s $(echo \"${y}\")\" # c", 0, false},
+    {"constructs-go", "constructs.go", HugeFileKind::ShortConstructs, "x := \"s\" + `r` /* c */", 0, false},
+    {"constructs-javascript", "constructs.js", HugeFileKind::ShortConstructs, "x = \"s\" + `t ${y} t` /* c */;", 0, false},
+    {"constructs-typescript", "constructs.ts", HugeFileKind::ShortConstructs, "x = \"s\" + `t ${y} t` /* c */;", 0, false},
+};
+
+// The line counts of the structure cases on request: fifty million empty lines, ten million of the
+// others that are alike, a million lines of constructs.
+static uint64_t structure_case_size(const OpenCase *open_case, bool is_cheap) {
+    switch (open_case->kind) {
+    case HugeFileKind::EmptyLines: return is_cheap ? 200000 : 50000000;
+    case HugeFileKind::IdenticalLines: return 39 * (is_cheap ? 20000ull : 10000000ull);
+    case HugeFileKind::LastByteLines: return 61 * (is_cheap ? 20000ull : 10000000ull);
+    case HugeFileKind::ShortConstructs: return (strlen(open_case->pattern) + 1) * (is_cheap ? 20000ull : 1000000ull);
+    // The nested brackets have a size of their own, below this.
+    default: return 16ull << 20;
+    }
+}
+
+// The file sizes around the limits the headers state: FILE_MEMORY_LOAD_SIZE_LIMIT, above which a
+// document maps a private copy, and 4 GB, where an offset no longer fits 32 bits.
+struct LimitCase {
+    const char *name;
+    uint64_t size;
+};
+
+static const LimitCase LIMIT_CASES[] = {
+    {"limit-memory-load-below", FILE_MEMORY_LOAD_SIZE_LIMIT - 1},
+    {"limit-memory-load", FILE_MEMORY_LOAD_SIZE_LIMIT},
+    {"limit-memory-load-above", FILE_MEMORY_LOAD_SIZE_LIMIT + 1},
+    {"limit-4gb-below", (4ull << 30) - 1},
+    {"limit-4gb", 4ull << 30},
+    {"limit-4gb-above", (4ull << 30) + 1},
+};
+
+// A file of `size` zero bytes that takes no room on the volume, opened and closed again.
+static void run_largest_case(const char *name, uint64_t size) {
+    file_label = name;
+    String case_path = case_directory(name);
+    String path = path_join(case_path, string_literal("zeros.txt"), &files.arena);
+    int32_t descriptor = open(test_c_string(path), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(descriptor >= 0 && ftruncate(descriptor, (off_t)size) == 0 && close(descriptor) == 0);
+    begin_application(case_path);
+    uint64_t empty_footprint = settled_footprint();
+    cost_begin();
+    OpenTimes times = open_file(path);
+    cost_end();
+    const AppDocument *entry = active_entry();
+    String message = status_message_copy();
+    bool is_loaded = entry != nullptr && entry->is_loaded;
+    CHECK(is_loaded ? entry->document.size == size : message.size > 0);
+    row("open",
+        "%llu zero bytes: %s after %.1f ms; while loading the status line shows \"%.*s\"; then it says \"%.*s\"; footprint "
+        "%.0f MB above the empty window",
+        (unsigned long long)size, is_loaded ? "loaded" : "not loaded", milliseconds(times.idle_nanoseconds),
+        (int)times.items_while_loading.size, (const char *)times.items_while_loading.data, (int)message.size,
+        (const char *)message.data, megabytes(settled_footprint()) - megabytes(empty_footprint));
+    if (is_loaded) {
+        measure_movement(false);
+        measure_long_line("no wrap");
+        // Once more to where the caret was before: what the first time cost beyond this is the
+        // price of pages of the mapped file that were no longer in memory.
+        press_key("Command+Up");
+        settle();
+        char column[64];
+        snprintf(column, sizeof(column), "1:%llu", (unsigned long long)(size / 2));
+        cost_begin();
+        press_key("Control+G");
+        type_text(string_from_c_string(column));
+        press_key("Return");
+        settle();
+        row("go to the middle of the line again", "the caret is at byte %llu",
+            (unsigned long long)main_selection().caret_offset);
+        cost_begin();
+        press_key("Command+W");
+        settle();
+        cost_end();
+        row("close the tab", "footprint then %+.0f MB against the empty window",
+            megabytes(settled_footprint()) - megabytes(empty_footprint));
+    }
+    end_application();
+    remove_case(case_path);
+}
+
+// The frame whose syntax pass ends the work leaves the drawing to the next frame when the pass
+// has filled it up (app.h): no frame both spends what a frame that does not draw may spend and draws.
+static void run_syntax_end_case(const char *name, uint64_t size) {
+    file_label = name;
+    String case_path = case_directory(name);
+    String path = case_file(case_path, "source.cpp", HugeFileKind::Source, size, {});
+    begin_application(case_path);
+    open_file(path);
+    CHECK(syntax_is_complete());
+    const uint32_t ROUND_COUNT = 16;
+    const uint64_t FULL_UPDATE_NANOSECONDS = 1000000;
+    uint64_t full_frame_count = 0;
+    uint64_t end_frame_count = 0;
+    uint64_t worst_drawn_update_nanoseconds = 0;
+    cost_begin();
+    for (uint32_t round = 0; round < ROUND_COUNT; round += 1) {
+        // A comment opened in front of everything, then taken back: every line gets another start state.
+        press_key("Command+Up");
+        if (round % 2 == 0) {
+            type_text(string_literal("/*"));
+        } else {
+            press_key("Command+Z");
+        }
+        uint64_t frame_count = 0;
+        while ((app.is_syntax_unfinished || !syntax_is_complete()) && frame_count < 1000000) {
+            frame(nullptr, 0);
+            frame_count += 1;
+            bool is_drawn = app.frame_times.draw_nanoseconds > 0;
+            uint64_t update_nanoseconds = app.frame_times.update_nanoseconds;
+            if (is_drawn) worst_drawn_update_nanoseconds = maximum(worst_drawn_update_nanoseconds, update_nanoseconds);
+            if (!is_drawn && update_nanoseconds > FULL_UPDATE_NANOSECONDS) full_frame_count += 1;
+            if (!is_drawn && syntax_is_complete() && app.is_syntax_unfinished) end_frame_count += 1;
+        }
+        CHECK(syntax_is_complete() && !app.is_syntax_unfinished && app.frame_times.draw_nanoseconds > 0);
+    }
+    settle();
+    // The passes did fill frames, and ended in frames that were full.
+    CHECK(full_frame_count >= ROUND_COUNT / 2 && end_frame_count > 0);
+    CHECK(worst_drawn_update_nanoseconds < FULL_UPDATE_NANOSECONDS);
+    row("a comment opened in front of everything and taken back, 16 times",
+        "%llu frames used more than 1 ms for the start states and drew nothing; %llu passes ended in a frame that left "
+        "the drawing to the next; a frame that drew used %.2f ms for its update at most",
+        (unsigned long long)full_frame_count, (unsigned long long)end_frame_count,
+        milliseconds(worst_drawn_update_nanoseconds));
+    end_application();
+    remove_case(case_path);
+}
+
+// A tab closed while its file still loads, and the application ended with a document open: how
+// long the load goes on behind the closed tab, and how long the end takes.
+static void run_close_case(const char *name, uint64_t size) {
+    file_label = name;
+    String case_path = case_directory(name);
+    String path = case_file(case_path, "source.cpp", HugeFileKind::Source, size, {});
+    begin_application(case_path);
+    uint64_t empty_footprint = settled_footprint();
+
+    cost_begin();
+    CHECK(app_open_path(&app, path));
+    uint32_t document_index = active_document();
+    CHECK(document_index != INVALID_INDEX);
+    for (uint32_t frame_count = 0; frame_count < 3 && !app.documents[document_index].is_loaded; frame_count += 1) {
+        frame_of_main_loop(0.3);
+    }
+    bool was_loading = !app.documents[document_index].is_loaded;
+    uint64_t close_start = wall_time();
+    uint64_t close_thread_start = thread_time();
+    press_key("Command+W");
+    uint64_t close_frame_nanoseconds = thread_time() - close_thread_start;
+    CHECK(app_active_tab(&app) == INVALID_INDEX);
+    settle();
+    cost_end();
+    CHECK(used_document_count() == 0 && app.jobs.started_count == 0);
+    row("close the tab while the file loads",
+        "the tab was closed %s; the frame of Command+W took %.2f ms and the load ended %.1f ms after it; footprint then "
+        "%+.0f MB against the empty window",
+        was_loading ? "while the file was loading" : "when the file was loaded already",
+        milliseconds(close_frame_nanoseconds), milliseconds(wall_time() - close_start),
+        megabytes(settled_footprint()) - megabytes(empty_footprint));
+
+    open_file(path);
+    CHECK(active_entry() != nullptr && active_entry()->is_loaded);
+    press_key("Command+Down");
+    type_text(string_literal("x"));
+    press_key("Command+Z");
+    settle();
+    CHECK(!app_document_is_unsaved(&app, active_document()));
+    cost_begin();
+    // Command+Q is a menu item: the platform sends its request, not the key.
+    PlatformEvent quit = {};
+    quit.kind = PlatformEventKind::QuitRequest;
+    send_event(&quit);
+    while (!app.should_quit && frame_of_main_loop(0.3)) {}
+    cost_end();
+    CHECK(app.should_quit);
+    uint64_t end_start = wall_time();
+    end_application();
+    row("quit with the document open", "the request to quit ended the main loop; freeing everything then took %.1f ms",
+        milliseconds(wall_time() - end_start));
+    remove_case(case_path);
+}
+
 static void run_cases(const char *cases) {
     bool is_cheap = strcmp(cases, "cheap") == 0;
     uint64_t megabyte = 1ull << 20;
@@ -1143,6 +1394,10 @@ static void run_cases(const char *cases) {
     if (case_is_wanted(cases, "source")) run_open_case("source", "source.cpp", HugeFileKind::Source, size, {}, false);
     if (case_is_wanted(cases, "source-crlf")) {
         run_open_case("source-crlf", "source.cpp", HugeFileKind::SourceCarriageReturns, size, {}, false);
+    }
+    if (case_is_wanted(cases, "close-source")) run_close_case("close-source", size);
+    if (case_is_wanted(cases, "syntax-end")) {
+        run_syntax_end_case("syntax-end", megabytes_argument > 0 ? size : 4 * megabyte);
     }
     if (case_is_wanted(cases, "edit-source")) {
         run_edit_case("edit-source", "source.cpp", HugeFileKind::Source, size, {}, "\n", false);
@@ -1199,6 +1454,22 @@ static void run_cases(const char *cases) {
         run_open_case(open_case.name, open_case.file_name, open_case.kind, line_size,
                       {(const uint8_t *)open_case.pattern, open_case.pattern_size}, open_case.is_long_line);
     }
+    for (const OpenCase &open_case : STRUCTURE_CASES) {
+        // The cheap run opens one file of each kind.
+        bool is_cheap_case = strstr(open_case.name, "lines-") != nullptr || strstr(open_case.name, "-cpp") != nullptr ||
+                             strstr(open_case.name, "-bash") != nullptr;
+        if (!case_is_wanted(cases, open_case.name) || (is_cheap && !is_cheap_case)) continue;
+        run_open_case(open_case.name, open_case.file_name, open_case.kind, structure_case_size(&open_case, is_cheap),
+                      string_from_c_string(open_case.pattern), false);
+    }
+    for (const LimitCase &limit : LIMIT_CASES) {
+        if (is_cheap || !case_is_wanted(cases, limit.name)) continue;
+        run_edit_case(limit.name, "source.cpp", HugeFileKind::Source, limit.size, {}, "\n", false);
+    }
+    if (!is_cheap && case_is_wanted(cases, "limit-largest-above")) {
+        run_largest_case("limit-largest-above", DOCUMENT_FILE_SIZE_LIMIT + 1);
+    }
+    if (!is_cheap && case_is_wanted(cases, "limit-largest")) run_largest_case("limit-largest", DOCUMENT_FILE_SIZE_LIMIT);
     for (const OpenCase &open_case : LINE_CASES) {
         char name[64];
         snprintf(name, sizeof(name), "edit-%s", open_case.name);

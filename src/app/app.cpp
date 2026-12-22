@@ -14,8 +14,6 @@
 #include "text/unicode.h"
 
 constexpr uint64_t APP_SETTINGS_ARENA_SIZE = 1ull << 20;
-// Glyphs made in one frame of a window before the rest is left to the next frame.
-constexpr uint64_t APP_RASTERIZATION_BUDGET_NANOSECONDS = 4000000;
 constexpr uint64_t APP_MAIN_LOOP_STACK_SIZE = 16ull << 20;
 constexpr uint32_t APP_FETCHED_EVENT_LIMIT = 256;
 constexpr uint64_t APP_SYNTAX_BUDGET_NANOSECONDS = 1500000;
@@ -589,7 +587,12 @@ static void app_update(App *app, uint64_t frame_start_nanoseconds) {
     uint64_t used_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - frame_start_nanoseconds;
     uint64_t syntax_budget = APP_SYNTAX_BUDGET_NANOSECONDS - minimum(used_nanoseconds, APP_SYNTAX_BUDGET_NANOSECONDS);
     if (app->is_draw_needed) syntax_budget = 0;
-    if (app_documents_update_syntax(app, maximum(syntax_budget, APP_SYNTAX_DRAWN_BUDGET_NANOSECONDS))) {
+    bool is_syntax_pass_unfinished =
+        app_documents_update_syntax(app, maximum(syntax_budget, APP_SYNTAX_DRAWN_BUDGET_NANOSECONDS));
+    used_nanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - frame_start_nanoseconds;
+    // The pass that ends the work may have filled the frame up: the next frame draws the colors then.
+    bool is_frame_full = !app->is_draw_needed && used_nanoseconds > APP_SYNTAX_DRAWN_BUDGET_NANOSECONDS;
+    if (is_syntax_pass_unfinished || (app->is_syntax_unfinished && is_frame_full)) {
         app_request_frame(app);
         app->is_syntax_unfinished = true;
     } else if (app->is_syntax_unfinished) {

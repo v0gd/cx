@@ -272,7 +272,9 @@ struct DocumentSnapshot {
     uint64_t state_id;
 };
 
-// Copies the piece list into `arena`: O(pieces), at DOCUMENT_PIECE_LIMIT 24 MB and about 4 ms.
+// Copies the piece list into `arena`: O(pieces), at DOCUMENT_PIECE_LIMIT 24 MB and about 4 ms, 7 ms
+// where the arena's memory is touched for the first time (measured for the frame of Command+S at
+// 1,048,575 pieces, tests/test_app_huge_files.cpp).
 // Returns false when the arena is too small.
 bool document_snapshot_create(DocumentSnapshot *snapshot, const Document *document, Arena *arena);
 

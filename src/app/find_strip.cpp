@@ -1039,7 +1039,10 @@ void find_strip_handle_job(App *app, uint32_t job_index) {
     bool is_started = false;
     if (app->is_closing) {
         find_strip_release_arena(app, &result->arena);
-    } else if (result->result == FindReplaceResult::Cancelled) {
+    } else if (result->result == FindReplaceResult::Cancelled || job_control_is_cancel_requested(&job->control)) {
+        // A job that had found its matches before it saw the request is cancelled all the same:
+        // Escape was pressed while the status line said that it cancels.
+        find_strip_release_arena(app, &result->arena);
         find_strip_report(app, MessageKind::Information, string_literal("replace all was cancelled: nothing was replaced"));
     } else if (result->result == FindReplaceResult::NoMatches) {
         find_strip_report(app, MessageKind::Warning, string_literal("the document has no match: nothing was replaced"));

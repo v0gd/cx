@@ -430,22 +430,16 @@ DocumentDiffResult document_diff_compute(const DocumentSnapshot *snapshot, const
     return result;
 }
 
-bool document_diff_set_hunks(DocumentDiff *diff, const Document *document, const DiffHunk *hunks, uint64_t hunk_count,
-                             uint64_t change_sequence) {
-    if (diff->base_kind != DiffBaseKind::Present) return false;
+// Applies to the staged hunks, a compute result made at `change_sequence`, what the document has
+// changed since and makes them the hunks of `diff`, or drops them.
+static bool document_diff_install_staged_hunks(DocumentDiff *diff, const Document *document, uint64_t change_sequence) {
     const DocumentChange *changes;
     uint64_t change_count;
     DocumentLineRange touched_ranges[DOCUMENT_DIFF_TOUCHED_RANGE_LIMIT];
     uint32_t touched_range_count = 0;
     Array<DiffHunk> *staged_hunks = &diff->staged_hunks;
-    array_clear(staged_hunks);
-    bool is_staged =
-        document_changes_since(document, change_sequence, &changes, &change_count) && hunk_count <= staged_hunks->capacity;
-    if (is_staged && hunk_count > 0) {
-        memcpy(staged_hunks->items, hunks, hunk_count * sizeof(DiffHunk));
-        staged_hunks->count = hunk_count;
-    }
-    is_staged = is_staged && hunks_follow_changes(staged_hunks, changes, change_count, touched_ranges, &touched_range_count);
+    bool is_staged = document_changes_since(document, change_sequence, &changes, &change_count) &&
+                     hunks_follow_changes(staged_hunks, changes, change_count, touched_ranges, &touched_range_count);
     if (is_staged && staged_hunks->count > 0) {
         // Hunks made from another document would send the layout beyond the lines of this one.
         const DiffHunk *last_hunk = &staged_hunks->items[staged_hunks->count - 1];
@@ -470,4 +464,38 @@ bool document_diff_set_hunks(DocumentDiff *diff, const Document *document, const
     if (change_count > 0) diff->needs_compute = true;
     diff->hunks_generation += 1;
     return true;
+}
+
+bool document_diff_set_hunks(DocumentDiff *diff, const Document *document, const DiffHunk *hunks, uint64_t hunk_count,
+                             uint64_t change_sequence) {
+    if (diff->base_kind != DiffBaseKind::Present) return false;
+    const DocumentChange *changes;
+    uint64_t change_count;
+    Array<DiffHunk> *staged_hunks = &diff->staged_hunks;
+    array_clear(staged_hunks);
+    if (!document_changes_since(document, change_sequence, &changes, &change_count) || hunk_count > staged_hunks->capacity) {
+        hunks_clear(staged_hunks);
+        diff->needs_compute = true;
+        return false;
+    }
+    if (hunk_count > 0) {
+        memcpy(staged_hunks->items, hunks, hunk_count * sizeof(DiffHunk));
+        staged_hunks->count = hunk_count;
+    }
+    return document_diff_install_staged_hunks(diff, document, change_sequence);
+}
+
+bool document_diff_take_hunks(DocumentDiff *diff, const Document *document, Array<DiffHunk> *hunks,
+                              uint64_t change_sequence) {
+    if (diff->base_kind != DiffBaseKind::Present) return false;
+    if (hunks->capacity != diff->staged_hunks.capacity) {
+        bool is_installed = document_diff_set_hunks(diff, document, hunks->items, hunks->count, change_sequence);
+        array_clear(hunks);
+        return is_installed;
+    }
+    Array<DiffHunk> taken_hunks = *hunks;
+    *hunks = diff->staged_hunks;
+    array_clear(hunks);
+    diff->staged_hunks = taken_hunks;
+    return document_diff_install_staged_hunks(diff, document, change_sequence);
 }

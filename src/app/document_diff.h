@@ -29,6 +29,10 @@
 // Files with more lines on either side are not compared: the hashes and the scratch memory of
 // diff_lines would not be bounded otherwise. The application says so in the status line.
 constexpr uint64_t DOCUMENT_DIFF_LINE_LIMIT = 1ull << 24;
+// A difference of more hunks is shown with this many: the last one replaces every base line below
+// the others with every document line below them (diff_lines), and the status line counts those
+// lines as modified. Nothing says that the hunks are coarser. Measured with every second of 4.5
+// million lines changed: 1,048,576 hunks, the last of 200,889 lines.
 constexpr uint64_t DOCUMENT_DIFF_HUNK_LIMIT = 1ull << 20;
 // A hunk is refined when it has at most this many lines and bytes on each side.
 constexpr uint64_t DOCUMENT_DIFF_REFINE_LINE_LIMIT = 4096;
@@ -189,3 +193,9 @@ DocumentDiffResult document_diff_compute(const DocumentSnapshot *snapshot, const
 // document. Returns false and changes nothing unless the base kind is Present.
 bool document_diff_set_hunks(DocumentDiff *diff, const Document *document, const DiffHunk *hunks, uint64_t hunk_count,
                              uint64_t change_sequence);
+// The same without the copy, for a compute result in an array of the capacity of the diff's own
+// (document_diff_create: DOCUMENT_DIFF_HUNK_LIMIT): the array changes places with one of the diff's,
+// O(1), where the copy into memory that was returned to the OS takes 3 to 5 ms at 800,000 hunks.
+// An array of another capacity is copied. `hunks` is empty afterwards, whatever is returned.
+bool document_diff_take_hunks(DocumentDiff *diff, const Document *document, Array<DiffHunk> *hunks,
+                              uint64_t change_sequence);

@@ -1470,6 +1470,51 @@ static void test_old_compute_result() {
     fixture_close(&fixture);
 }
 
+// A compute result in an array of the capacity of the diff's own is taken without a copy, and the
+// caller gets the diff's empty array for it; an array of another capacity is copied. Both follow
+// the changes since the snapshot and refuse what set_hunks refuses.
+static void test_take_hunks() {
+    Fixture fixture;
+    fixture_open(&fixture, string_literal("a\nb\nc\nd\n"), string_literal("a\nB\nc\nd\n"));
+    uint64_t capacity = fixture.diff.hunks.capacity;
+    CHECK(fixture.diff.staged_hunks.capacity == capacity);
+    uint64_t snapshot_change_sequence = fixture.document.change_sequence;
+    fixture_edit(&fixture, 6, 0, string_literal("x"));
+    fixture_edit(&fixture, 0, 0, string_literal("\n"));
+    DiffHunk followed[2] = {{0, 2, 0, 3}, {3, 1, 4, 1}};
+
+    for (uint32_t round = 0; round < 2; round += 1) {
+        bool is_same_capacity = round == 0;
+        Array<DiffHunk> computed = array_create<DiffHunk>(is_same_capacity ? capacity : capacity + 1);
+        *array_append(&computed) = {1, 1, 1, 1};
+        const DiffHunk *computed_items = computed.items;
+        const DiffHunk *staged_items = fixture.diff.staged_hunks.items;
+        uint64_t generation = fixture.diff.hunks_generation;
+        CHECK(document_diff_take_hunks(&fixture.diff, &fixture.document, &computed, snapshot_change_sequence));
+        CHECK(fixture_hunks_are_valid(&fixture) && fixture_has_hunks(&fixture, followed, 2));
+        CHECK(fixture.diff.hunks_generation > generation && fixture.diff.needs_compute);
+        CHECK(fixture.diff.hunks.capacity == capacity && fixture.diff.staged_hunks.capacity == capacity);
+        CHECK(fixture.diff.staged_hunks.count == 0 && computed.count == 0);
+        CHECK((fixture.diff.hunks.items == computed_items) == is_same_capacity);
+        CHECK((computed.items == staged_items) == is_same_capacity);
+        array_destroy(&computed);
+    }
+
+    // What cannot be brought up to date is refused, and the diff keeps its hunks.
+    Array<DiffHunk> computed = array_create<DiffHunk>(capacity);
+    *array_append(&computed) = {1, 1, 1, 1};
+    fixture.diff.needs_compute = false;
+    CHECK(!document_diff_take_hunks(&fixture.diff, &fixture.document, &computed, fixture.document.change_sequence + 1));
+    CHECK(computed.count == 0 && fixture.diff.needs_compute && fixture.diff.staged_hunks.count == 0);
+    CHECK(fixture_hunks_are_valid(&fixture) && fixture_has_hunks(&fixture, followed, 2));
+    *array_append(&computed) = {7, 1, 7, 0};
+    CHECK(!document_diff_take_hunks(&fixture.diff, &fixture.document, &computed, fixture.document.change_sequence));
+    CHECK(computed.count == 0 && fixture_has_hunks(&fixture, followed, 2));
+    CHECK(fixture.diff.hunks.capacity == capacity && fixture.diff.staged_hunks.capacity == capacity);
+    array_destroy(&computed);
+    fixture_close(&fixture);
+}
+
 // Calls refine until nothing is left and returns the number of calls, or 0 when that takes more
 // than `call_limit` calls.
 static uint64_t fixture_refine_all(Fixture *fixture, uint64_t line_limit, uint64_t call_limit) {
@@ -2363,6 +2408,7 @@ int32_t main() {
     test_refine_line_limit();
     test_absent_and_no_base();
     test_old_compute_result();
+    test_take_hunks();
     test_refine_line_count_limit();
     test_refine_size_limit();
     test_refine_scratch_too_small();

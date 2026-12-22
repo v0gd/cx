@@ -461,10 +461,52 @@ static void test_without_a_free_job() {
     arena_rewind(&files.arena, used_size);
 }
 
+// Escape pressed while the status line still says that replace all is searching, in the frame that
+// takes the job which has just found its matches: nothing is replaced, as the message promised.
+// Returns false when the job ended too early for that frame to be the one.
+static bool escape_pressed_in_the_frame_of_the_job(uint64_t padding_line_count) {
+    constexpr uint32_t MATCH_COUNT = 1000;
+    uint64_t used_size = files.arena.used_size;
+    String path = test_path(&files, "escape.txt");
+    write_padded_file(path, numbered_lines(MATCH_COUNT, "ab"), padding_line_count);
+    app_begin(900, 400, 1.0f, &path, 1);
+    CHECK(run("wait\nkey Option+Command+F\ntext ab\nkey Tab\ntext wxyz\nwait"));
+    uint64_t state_id = active_entry()->document.state_id;
+    press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+    bool is_reached = strip()->replace_state == FindStripReplaceState::Searching;
+    if (is_reached) {
+        CHECK(message_is("replace all is searching; Escape in the find strip cancels it"));
+        for (uint32_t wait_count = 0; !is_replace_job_finished() && wait_count < 120000; wait_count += 1) usleep(1000);
+        CHECK(is_replace_job_finished());
+        press_key(Key::Escape, 0);
+        wait_until_idle();
+        CHECK(strip()->is_open && strip()->replace_state == FindStripReplaceState::Idle);
+        CHECK(active_entry()->document.state_id == state_id && !app_document_is_unsaved(&app, active_document()));
+        CHECK(message_is("replace all was cancelled: nothing was replaced"));
+        CHECK(active_entry()->job_count == 0 && app.jobs.started_count == 0);
+        // The next replace all is not held back by the cancelled one.
+        press_key(Key::Return, MODIFIER_OPTION | MODIFIER_COMMAND);
+        wait_until_idle();
+        CHECK(active_entry()->document.state_id != state_id && message_is("replaced 1000 matches"));
+    }
+    app_end();
+    arena_rewind(&files.arena, used_size);
+    return is_reached;
+}
+
+static void test_escape_pressed_in_the_frame_of_the_job() {
+    bool is_reached = false;
+    for (uint64_t padding_line_count = 1 << 16; !is_reached && padding_line_count <= 1 << 24; padding_line_count *= 4) {
+        is_reached = escape_pressed_in_the_frame_of_the_job(padding_line_count);
+    }
+    CHECK(is_reached);
+}
+
 int main() {
     app_tests_begin();
     if (!find_tests_begin()) return 1;
     test_save_pressed_in_the_frame_of_the_job();
+    test_escape_pressed_in_the_frame_of_the_job();
     // The change of a file is reported by the test itself.
     platform_test_silence_watches(true);
     test_interrupted_in_every_frame();

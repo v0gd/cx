@@ -208,7 +208,8 @@ static void test_failing_jobs() {
     bool is_sparse_file_made = descriptor >= 0 && ftruncate(descriptor, (off_t)DOCUMENT_FILE_SIZE_LIMIT + 1) == 0;
     if (descriptor >= 0) close(descriptor);
     if (is_sparse_file_made) {
-        CHECK(app_open_path(&app, large) && run("wait") && message_ends_with("large.bin: it is too large"));
+        // The name and not the path, which would push the reason out of a narrow status line.
+        CHECK(app_open_path(&app, large) && run("wait") && message_is("cannot load large.bin: it is too large"));
         CHECK(used_document_count() == 1);
         check_tables(true);
     } else {

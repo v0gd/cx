@@ -6,6 +6,7 @@
 #include <mach/mach.h>
 #include <sys/clonefile.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #include "app/app.h"
@@ -54,15 +55,18 @@ static double megabytes(uint64_t size) {
     return (double)size / (1024.0 * 1024.0);
 }
 
+// The footprint of the process without what the graphics driver holds for it: some 230 MB while
+// frames are rendered (the footprint program lists them as "Owned physical footprint (unmapped)
+// (graphics)"), which it gives back about a second after the last frame, or keeps.
 static uint64_t physical_footprint() {
     task_vm_info_data_t info = {};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
-    return info.phys_footprint;
+    uint64_t graphics_size = info.ledger_tag_graphics_footprint > 0 ? (uint64_t)info.ledger_tag_graphics_footprint : 0;
+    return info.phys_footprint > graphics_size ? info.phys_footprint - graphics_size : 0;
 }
 
-// The footprint once it has stopped moving: the graphics driver takes some 230 MB for a render
-// pass and gives them back about a second after the last frame. Waits at most 4 s.
+// The footprint once it has stopped moving: memory that jobs release arrives late. Waits at most 4 s.
 static uint64_t settled_footprint() {
     if (!is_on_request) return physical_footprint();
     uint64_t footprint = physical_footprint();
@@ -108,7 +112,16 @@ static void cost_end() {
 
 static bool should_print_slow_frames;   // CX_HUGE_FILES_SLOW_FRAMES is set: every frame above the bar is printed
 
+// The page faults of the process so far: a frame that reads pages of a mapped file which are not
+// in memory pays for them in its thread's time.
+static uint64_t page_fault_count() {
+    struct rusage usage = {};
+    getrusage(RUSAGE_SELF, &usage);
+    return (uint64_t)usage.ru_minflt + (uint64_t)usage.ru_majflt;
+}
+
 static void frame(const PlatformEvent *events, uint32_t event_count) {
+    uint64_t faults_before = should_print_slow_frames ? page_fault_count() : 0;
     uint64_t start = thread_time();
     app_run_frame(&app, events, event_count);
     uint64_t used = thread_time() - start;
@@ -117,11 +130,14 @@ static void frame(const PlatformEvent *events, uint32_t event_count) {
     if (used > FRAME_BAR_NANOSECONDS) {
         cost.slow_frame_count += 1;
         if (should_print_slow_frames) {
-            printf("    frame %llu: %.2f ms (events %.2f, update %.2f, draw %.2f, render %.2f), %u events\n",
+            // The atlas counts the glyphs of the last frame that drew.
+            uint32_t made_glyph_count = app.frame_times.draw_nanoseconds > 0 ? app.atlas.made_glyph_count : 0;
+            printf("    frame %llu: %.2f ms (events %.2f, update %.2f, draw %.2f, render %.2f), %u events, %u glyphs made, "
+                   "%llu page faults of the process\n",
                    (unsigned long long)cost.frame_count, milliseconds(used),
                    milliseconds(app.frame_times.events_nanoseconds), milliseconds(app.frame_times.update_nanoseconds),
                    milliseconds(app.frame_times.draw_nanoseconds), milliseconds(app.frame_times.render_nanoseconds),
-                   event_count);
+                   event_count, made_glyph_count, (unsigned long long)(page_fault_count() - faults_before));
         }
     }
     if (used > cost.worst_nanoseconds) {
