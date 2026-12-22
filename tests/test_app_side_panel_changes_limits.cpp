@@ -554,9 +554,9 @@ static void test_long_names() {
 static ThemeColor path_state_color(ProjectGitPathState state) {
     switch (state) {
     case ProjectGitPathState::Added:
-    case ProjectGitPathState::Untracked: return ThemeColor::DiffAddedMarker;
-    case ProjectGitPathState::Modified: return ThemeColor::DiffModifiedMarker;
-    case ProjectGitPathState::Removed: return ThemeColor::DiffRemovedMarker;
+    case ProjectGitPathState::Untracked: return ThemeColor::DiffAddedText;
+    case ProjectGitPathState::Modified: return ThemeColor::DiffModifiedText;
+    case ProjectGitPathState::Removed: return ThemeColor::DiffRemovedText;
     case ProjectGitPathState::Conflicted: return ThemeColor::ErrorText;
     default: return ThemeColor::Text;
     }
@@ -714,7 +714,7 @@ static void test_every_file_changed() {
         float x = view.rows.x + floorf(app.ui.metrics.cell_width / 2.0f) +
                   (float)(row_indent(&view, rows[row_index].depth) + 2) * app.ui.metrics.cell_width;
         untracked_count += has_text(x, row_y(&view, row_index) + app.ui.metrics.padding_y, name, FontStyle::Regular,
-                                    theme_color(ThemeColor::DiffAddedMarker))
+                                    theme_color(ThemeColor::DiffAddedText))
                                ? 1
                                : 0;
     }

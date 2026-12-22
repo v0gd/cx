@@ -783,15 +783,15 @@ SidePanelChange side_panel_file_change(const App *app, uint32_t project_index, S
     case ProjectGitPathState::Added:
     case ProjectGitPathState::Untracked:
         change.is_changed = true;
-        change.color = ThemeColor::DiffAddedMarker;
+        change.color = ThemeColor::DiffAddedText;
         break;
     case ProjectGitPathState::Modified:
         change.is_changed = true;
-        change.color = ThemeColor::DiffModifiedMarker;
+        change.color = ThemeColor::DiffModifiedText;
         break;
     case ProjectGitPathState::Removed:
         change.is_changed = true;
-        change.color = ThemeColor::DiffRemovedMarker;
+        change.color = ThemeColor::DiffRemovedText;
         break;
     case ProjectGitPathState::Conflicted:
         change.is_changed = true;

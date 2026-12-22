@@ -149,9 +149,9 @@ static void project_git_add_tab_item(App *app, const ProjectGit *git, uint32_t t
             status_line_add_item(app, string_literal("not in the base"), ThemeColor::TextDim);
         }
         const ProjectGitLineCounts *counts = &tab_git->line_counts;
-        project_git_add_count_part(app, '+', counts->added_count, ThemeColor::DiffAddedMarker, true);
-        project_git_add_count_part(app, '~', counts->modified_count, ThemeColor::DiffModifiedMarker, false);
-        project_git_add_count_part(app, '-', counts->removed_count, ThemeColor::DiffRemovedMarker, false);
+        project_git_add_count_part(app, '+', counts->added_count, ThemeColor::DiffAddedText, true);
+        project_git_add_count_part(app, '~', counts->modified_count, ThemeColor::DiffModifiedText, false);
+        project_git_add_count_part(app, '-', counts->removed_count, ThemeColor::DiffRemovedText, false);
         if (tab_git->is_hunk_limit_reached)
             status_line_add_item(app, string_literal("coarse diff: too many hunks"), ThemeColor::WarningText);
         return;

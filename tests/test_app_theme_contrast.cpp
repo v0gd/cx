@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <cstdlib>
 
 #include "app/theme.h"
 #include "test.h"
@@ -79,8 +80,9 @@ static void test_text_on_editor_backgrounds() {
     }
 }
 
-// What the user reads outside the editor area: the labels of controls in each of their states,
-// the messages of the status line, the text of panels, lists and text fields.
+// What the user reads outside the editor area, as app/theme.h states it: every color of text on
+// every background that a panel, a text field, a list row and a control at rest can put under it,
+// and the text of a control on each background of a control. Disabled text is the exception.
 static void test_text_of_controls_and_panels() {
     const ThemeColor control_backgrounds[] = {
         ThemeColor::ControlBackground,
@@ -90,10 +92,24 @@ static void test_text_of_controls_and_panels() {
         ThemeColor::ControlBackgroundActiveHovered,
         ThemeColor::ControlBackgroundActivePressed,
     };
-    const ThemeColor panel_texts[] = {ThemeColor::Text, ThemeColor::TextDim, ThemeColor::WarningText, ThemeColor::ErrorText};
-    const char *panel_text_names[] = {"text", "text_dim", "warning_text", "error_text"};
-    const ThemeColor text_backgrounds[] = {ThemeColor::InputBackground, ThemeColor::ListRowBackgroundHovered,
-                                           ThemeColor::ListRowBackgroundSelected};
+    const ThemeColor texts[] = {
+        ThemeColor::Text,          ThemeColor::TextDim,          ThemeColor::ControlText,     ThemeColor::AccentText,
+        ThemeColor::DiffAddedText, ThemeColor::DiffModifiedText, ThemeColor::DiffRemovedText, ThemeColor::ErrorText,
+        ThemeColor::WarningText,
+    };
+    const char *text_names[] = {"text",
+                                "text_dim",
+                                "control_text",
+                                "accent_text",
+                                "diff_added_text",
+                                "diff_modified_text",
+                                "diff_removed_text",
+                                "error_text",
+                                "warning_text"};
+    const ThemeColor text_backgrounds[] = {
+        ThemeColor::PanelBackground,          ThemeColor::EditorBackground,          ThemeColor::InputBackground,
+        ThemeColor::ListRowBackgroundHovered, ThemeColor::ListRowBackgroundSelected, ThemeColor::ControlBackground,
+    };
     for (uint32_t theme_index = 0; theme_index < THEME_BUILT_IN_COUNT; theme_index += 1) {
         Theme theme = {};
         CHECK(theme_set_built_in(&theme, theme_built_in_name(theme_index)));
@@ -101,19 +117,30 @@ static void test_text_of_controls_and_panels() {
             CHECK(pair_is_readable(&theme, "control_text", theme.colors[(uint32_t)ThemeColor::ControlText],
                                    control_backgrounds[index], THEME_TEXT_CONTRAST_MINIMUM));
         }
-        for (uint32_t index = 0; index < sizeof(panel_texts) / sizeof(panel_texts[0]); index += 1) {
-            CHECK(pair_is_readable(&theme, panel_text_names[index], theme.colors[(uint32_t)panel_texts[index]],
-                                   ThemeColor::PanelBackground, THEME_TEXT_CONTRAST_MINIMUM));
+        for (uint32_t text = 0; text < sizeof(texts) / sizeof(texts[0]); text += 1) {
+            for (uint32_t index = 0; index < sizeof(text_backgrounds) / sizeof(text_backgrounds[0]); index += 1) {
+                CHECK(pair_is_readable(&theme, text_names[text], theme.colors[(uint32_t)texts[text]],
+                                       text_backgrounds[index], THEME_TEXT_CONTRAST_MINIMUM));
+            }
         }
-        for (uint32_t index = 0; index < sizeof(text_backgrounds) / sizeof(text_backgrounds[0]); index += 1) {
-            CHECK(pair_is_readable(&theme, "text", theme.colors[(uint32_t)ThemeColor::Text], text_backgrounds[index],
-                                   THEME_TEXT_CONTRAST_MINIMUM));
+        // Dim text is dimmer than text, and each kind of change has a color of its own.
+        Color panel = theme.colors[(uint32_t)ThemeColor::PanelBackground];
+        CHECK(color_contrast(theme.colors[(uint32_t)ThemeColor::TextDim], panel) <
+              0.75 * color_contrast(theme.colors[(uint32_t)ThemeColor::Text], panel));
+        const ThemeColor change_texts[] = {ThemeColor::DiffAddedText, ThemeColor::DiffModifiedText,
+                                           ThemeColor::DiffRemovedText};
+        for (uint32_t a = 0; a < 3; a += 1) {
+            Color first = theme.colors[(uint32_t)change_texts[a]];
+            Color second = theme.colors[(uint32_t)change_texts[(a + 1) % 3]];
+            int32_t distance = abs((int32_t)first.red - (int32_t)second.red) +
+                               abs((int32_t)first.green - (int32_t)second.green) +
+                               abs((int32_t)first.blue - (int32_t)second.blue);
+            CHECK(distance >= 120);
         }
-        // The label of a tab that is not shown.
-        CHECK(pair_is_readable(&theme, "text_dim", theme.colors[(uint32_t)ThemeColor::TextDim],
-                               ThemeColor::ControlBackground, THEME_TEXT_CONTRAST_MINIMUM));
-        CHECK(pair_is_readable(&theme, "text_dim", theme.colors[(uint32_t)ThemeColor::TextDim], ThemeColor::EditorBackground,
-                               THEME_TEXT_CONTRAST_MINIMUM));
+        // Disabled text is the one color of text that is not readable, and is not meant to be.
+        Color disabled = theme.colors[(uint32_t)ThemeColor::TextDisabled];
+        CHECK(color_contrast(disabled, panel) < THEME_TEXT_CONTRAST_MINIMUM);
+        CHECK(color_contrast(disabled, theme.colors[(uint32_t)ThemeColor::ControlBackground]) < THEME_TEXT_CONTRAST_MINIMUM);
     }
 }
 

@@ -98,9 +98,9 @@ static void test_file_colors() {
     expand("tests");
     refresh();
     CHECK(model_change_count == 4 && panel_equals_model());
-    CHECK(files_name_has_color("src/main.cpp", ThemeColor::DiffModifiedMarker));
-    CHECK(files_name_has_color("src/app/untracked.cpp", ThemeColor::DiffAddedMarker));
-    CHECK(files_name_has_color("src/base/added.h", ThemeColor::DiffAddedMarker));
+    CHECK(files_name_has_color("src/main.cpp", ThemeColor::DiffModifiedText));
+    CHECK(files_name_has_color("src/app/untracked.cpp", ThemeColor::DiffAddedText));
+    CHECK(files_name_has_color("src/base/added.h", ThemeColor::DiffAddedText));
     CHECK(files_name_has_color("src/app/app.cpp", ThemeColor::Text) && files_name_has_color("src", ThemeColor::Text));
     CHECK(files_name_has_color("notes.log", ThemeColor::TextDim) && files_name_has_color("docs", ThemeColor::Text));
     CHECK(model_directory_has_changes(string_literal("src")) && model_directory_has_changes(string_literal("src/app")));
@@ -113,7 +113,7 @@ static void test_file_colors() {
     make_file("src/main.cpp", "int main() {}\n");
     refresh();
     CHECK(model_change_count == 4 && panel_equals_model());
-    CHECK(files_name_has_color("docs/guide.md", ThemeColor::DiffModifiedMarker));
+    CHECK(files_name_has_color("docs/guide.md", ThemeColor::DiffModifiedText));
     CHECK(files_name_has_color("src/main.cpp", ThemeColor::Text));
     run_in_project("git add -A && git commit -q -m two");
     refresh();
@@ -128,7 +128,7 @@ static void test_file_colors() {
     CHECK(model_change_count == 0 && panel_equals_model() && files_name_has_color("kept.log", ThemeColor::TextDim));
     make_file("kept.log", "tracked and changed\n");
     refresh();
-    CHECK(model_change_count == 1 && files_name_has_color("kept.log", ThemeColor::DiffModifiedMarker));
+    CHECK(model_change_count == 1 && files_name_has_color("kept.log", ThemeColor::DiffModifiedText));
     app_end();
 }
 

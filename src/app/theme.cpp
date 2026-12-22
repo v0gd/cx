@@ -17,9 +17,10 @@ editor_background = #1E1F22
 panel_background = #2B2D30
 border = #4E5157
 text = #DFE1E5
-text_dim = #A6A9B1
+text_dim = #B0B3BB
 text_disabled = #6F737A
 accent = #4A9EFF
+accent_text = #7DB9FF
 
 # Controls: everything that reacts to a press.
 control_background = #393B40
@@ -62,8 +63,11 @@ diff_removed_emphasis = #662834
 diff_added_marker = #57A64A
 diff_modified_marker = #4A88C7
 diff_removed_marker = #D0554E
+diff_added_text = #7FCB73
+diff_modified_text = #86BAF3
+diff_removed_text = #F99A92
 
-error_text = #F26D6D
+error_text = #FF9494
 warning_text = #E0B341
 
 # Syntax tokens: a color, optionally followed by `bold` and `italic`.
@@ -93,9 +97,10 @@ editor_background = #FFFFFF
 panel_background = #F2F3F5
 border = #B9BDC6
 text = #1F2328
-text_dim = #5F6672
+text_dim = #575E6A
 text_disabled = #9AA0AB
 accent = #1A6FE0
+accent_text = #1257C2
 
 # Controls: everything that reacts to a press.
 control_background = #E6E8EC
@@ -138,9 +143,12 @@ diff_removed_emphasis = #F8C2C2
 diff_added_marker = #2E9E44
 diff_modified_marker = #2F6FD0
 diff_removed_marker = #D0342C
+diff_added_text = #196A2C
+diff_modified_text = #2054B5
+diff_removed_text = #AE251D
 
-error_text = #C62828
-warning_text = #8F5F00
+error_text = #B3211F
+warning_text = #7D5300
 
 # Syntax tokens: a color, optionally followed by `bold` and `italic`.
 token_comment = #53585F italic
@@ -175,6 +183,7 @@ String theme_color_key(ThemeColor color) {
     case ThemeColor::TextDim: return string_literal("text_dim");
     case ThemeColor::TextDisabled: return string_literal("text_disabled");
     case ThemeColor::Accent: return string_literal("accent");
+    case ThemeColor::AccentText: return string_literal("accent_text");
     case ThemeColor::ControlBackground: return string_literal("control_background");
     case ThemeColor::ControlBackgroundHovered: return string_literal("control_background_hovered");
     case ThemeColor::ControlBackgroundPressed: return string_literal("control_background_pressed");
@@ -209,6 +218,9 @@ String theme_color_key(ThemeColor color) {
     case ThemeColor::DiffAddedMarker: return string_literal("diff_added_marker");
     case ThemeColor::DiffModifiedMarker: return string_literal("diff_modified_marker");
     case ThemeColor::DiffRemovedMarker: return string_literal("diff_removed_marker");
+    case ThemeColor::DiffAddedText: return string_literal("diff_added_text");
+    case ThemeColor::DiffModifiedText: return string_literal("diff_modified_text");
+    case ThemeColor::DiffRemovedText: return string_literal("diff_removed_text");
     case ThemeColor::ErrorText: return string_literal("error_text");
     case ThemeColor::WarningText: return string_literal("warning_text");
     case ThemeColor::Count: break;

@@ -65,7 +65,7 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
         bool is_drawn = strip_row_button_rectangle(app, &row, start_x, width, options.is_active, &button);
         start_x += width - metrics->border;
         if (!is_drawn) continue;
-        options.is_dim = !app->documents[tab->document_index].is_loaded;
+        options.is_italic = !app->documents[tab->document_index].is_loaded;
         options.has_mark = app_document_is_unsaved(app, tab->document_index);
         StripButtonResult result = strip_button_draw(app, ui_id(string_literal("tab"), tab_index), button, label, options);
         if (result.was_pressed && result.press_event_index >= pressed_event_index) {

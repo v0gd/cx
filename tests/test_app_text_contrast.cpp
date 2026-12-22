@@ -5,11 +5,14 @@
 #include "app/app.h"
 #include "test_app_project_git_fixture.h"
 
-// What the user reads in the editor area, judged from the frames themselves: every glyph that the
-// area draws, in a page of each language with hunks, ghost rows, emphasis, selections of both
-// kinds, matches and the current match, has the WCAG contrast THEME_TEXT_CONTRAST_MINIMUM on the
-// rectangle that lies under it, in both built-in themes. The background is whatever the draw list
-// holds there, not a list of theme colors, so a background that nobody thought of counts too.
+// What the user reads, judged from the frames themselves: every glyph that a frame draws has the
+// WCAG contrast THEME_TEXT_CONTRAST_MINIMUM on what lies under it, in both built-in themes. The
+// background is whatever the draw list holds there, not a list of theme colors, so a background
+// that nobody thought of counts too. The editor area shows a page of each language with hunks,
+// ghost rows, emphasis, selections of both kinds, matches and the current match; the rest of the
+// window shows its strips, the side panel with both trees, the status line and every popup, each
+// with the pointer over every control and the left button held on it. The one exception is the
+// one theme.h states: disabled text.
 
 // The WCAG 2 definition, written once more: relative luminance of sRGB with the threshold the
 // recommendation prints, 0.03928.
@@ -57,32 +60,6 @@ static void test_formula() {
     }
 }
 
-// What theme.h says of dim text, pair by pair: where it has the contrast of text and where it
-// does not.
-static void test_dim_text() {
-    const ThemeColor readable[] = {ThemeColor::PanelBackground,   ThemeColor::EditorBackground,
-                                   ThemeColor::InputBackground,   ThemeColor::ListRowBackgroundHovered,
-                                   ThemeColor::ControlBackground, ThemeColor::CurrentLineBackground};
-    const ThemeColor weak[] = {ThemeColor::ControlBackgroundHovered,       ThemeColor::ControlBackgroundPressed,
-                               ThemeColor::ControlBackgroundActive,        ThemeColor::ControlBackgroundActiveHovered,
-                               ThemeColor::ControlBackgroundActivePressed, ThemeColor::ListRowBackgroundSelected};
-    for (uint32_t built_in = 0; built_in < THEME_BUILT_IN_COUNT; built_in += 1) {
-        Theme theme = {};
-        CHECK(theme_set_built_in(&theme, theme_built_in_name(built_in)));
-        Color dim = theme.colors[(uint32_t)ThemeColor::TextDim];
-        for (uint32_t index = 0; index < sizeof(readable) / sizeof(readable[0]); index += 1) {
-            CHECK(wcag_contrast(dim, theme.colors[(uint32_t)readable[index]]) >= 4.5);
-        }
-        for (uint32_t index = 0; index < sizeof(weak) / sizeof(weak[0]); index += 1) {
-            double contrast = wcag_contrast(dim, theme.colors[(uint32_t)weak[index]]);
-            CHECK(contrast >= 2.6 && contrast < 4.5);
-        }
-        Color disabled = theme.colors[(uint32_t)ThemeColor::TextDisabled];
-        CHECK(wcag_contrast(disabled, theme.colors[(uint32_t)ThemeColor::PanelBackground]) < 4.5);
-        CHECK(wcag_contrast(disabled, theme.colors[(uint32_t)ThemeColor::ControlBackground]) < 4.5);
-    }
-}
-
 static void draw() {
     app.is_draw_needed = true;
     app_run_until_idle(&app);
@@ -122,8 +99,10 @@ static void print_color_name(uint32_t index) {
     }
 }
 
-// Pairs of a text color and the background under it that frames showed.
+// Pairs of a text color and the background under it that frames showed: in the editor area, and
+// in the rest of the window.
 static bool seen_pairs[COLOR_NAME_COUNT + 1][COLOR_NAME_COUNT + 1];
+static bool seen_window_pairs[COLOR_NAME_COUNT + 1][COLOR_NAME_COUNT + 1];
 static uint64_t glyph_count;
 static uint64_t low_pair_count;
 
@@ -131,53 +110,97 @@ constexpr uint32_t FRAME_RECTANGLE_LIMIT = 1 << 16;
 static uint32_t rectangle_indices[FRAME_RECTANGLE_LIMIT];
 static Rectangle rectangle_clips[FRAME_RECTANGLE_LIMIT];
 
-// Every glyph of the last frame whose middle lies in the editor area against the rectangle drawn
-// last before it at that place.
+static Color color_over(Color top, Color bottom) {
+    uint32_t alpha = top.alpha;
+    return {(uint8_t)((top.red * alpha + bottom.red * (255 - alpha) + 127) / 255),
+            (uint8_t)((top.green * alpha + bottom.green * (255 - alpha) + 127) / 255),
+            (uint8_t)((top.blue * alpha + bottom.blue * (255 - alpha) + 127) / 255), 255};
+}
+
+static uint64_t window_glyph_count;
+static uint64_t disabled_glyph_count;
+
+// Every glyph of the last frame against what was drawn before it at its middle: the last opaque
+// rectangle there with the translucent ones that follow it laid over it, on the encoded values as
+// the renderer does (render/draw.h). What a popup's veil is drawn over afterwards is judged as it
+// was drawn: the page behind a popup is dimmed on purpose and reacts to nothing.
 static void check_frame(const char *what) {
     const DrawList *list = &app.draw_list;
     Rectangle area = app.layout.editor_area;
+    Rectangle window = app.layout.window;
+    Color disabled = app.theme.colors[(uint32_t)ThemeColor::TextDisabled];
+    Color veil = app.theme.colors[(uint32_t)ThemeColor::PopupVeil];
     CHECK(!list->is_truncated);
+    // What follows the veil of a popup belongs to the popup, wherever it stands.
+    bool is_popup_begun = false;
     uint32_t rectangle_count = 0;
     for (uint64_t batch_index = 0; batch_index < list->batches.count; batch_index += 1) {
         const DrawBatch *batch = &list->batches.items[batch_index];
         for (uint32_t index = batch->first_instance; index < batch->first_instance + batch->instance_count; index += 1) {
             const DrawInstance *instance = &list->instances.items[index];
             if (instance->kind == DrawKind::Rectangle) {
+                CHECK(rectangle_count < FRAME_RECTANGLE_LIMIT);
                 if (rectangle_count == FRAME_RECTANGLE_LIMIT) continue;
                 rectangle_indices[rectangle_count] = index;
                 rectangle_clips[rectangle_count] = batch->clip;
                 rectangle_count += 1;
+                if (colors_equal(instance->color, veil) && instance->color.alpha == veil.alpha &&
+                    instance->width >= window.width && instance->height >= window.height) {
+                    is_popup_begun = true;
+                }
                 continue;
             }
             if (instance->kind != DrawKind::Glyph) continue;
             float x = instance->x + instance->width / 2.0f;
             float y = instance->y + instance->height / 2.0f;
-            if (!rectangle_contains(area, x, y) || !rectangle_contains(batch->clip, x, y)) continue;
-            Color background = {};
-            bool has_background = false;
-            for (uint32_t earlier = rectangle_count; earlier > 0 && !has_background; earlier -= 1) {
+            if (!rectangle_contains(batch->clip, x, y) || !rectangle_contains(window, x, y)) continue;
+            bool is_in_editor_area = !is_popup_begun && rectangle_contains(area, x, y);
+            // Where no rectangle is, the color the frame was cleared to shows (app_run_frame).
+            Color background = app.theme.colors[(uint32_t)ThemeColor::EditorBackground];
+            uint32_t first_later = 0;
+            for (uint32_t earlier = rectangle_count; earlier > 0 && first_later == 0; earlier -= 1) {
                 const DrawInstance *rectangle = &list->instances.items[rectangle_indices[earlier - 1]];
                 Rectangle bounds = {rectangle->x, rectangle->y, rectangle->width, rectangle->height};
+                if (rectangle->color.alpha != 255) continue;
                 if (!rectangle_contains(bounds, x, y) || !rectangle_contains(rectangle_clips[earlier - 1], x, y)) continue;
                 background = rectangle->color;
-                has_background = true;
+                first_later = earlier;
             }
-            CHECK(has_background);
-            if (!has_background) continue;
+            bool is_background_plain = true;
+            for (uint32_t later = first_later; later < rectangle_count; later += 1) {
+                const DrawInstance *rectangle = &list->instances.items[rectangle_indices[later]];
+                Rectangle bounds = {rectangle->x, rectangle->y, rectangle->width, rectangle->height};
+                if (rectangle->color.alpha == 0 || rectangle->color.alpha == 255) continue;
+                if (!rectangle_contains(bounds, x, y) || !rectangle_contains(rectangle_clips[later], x, y)) continue;
+                background = color_over(rectangle->color, background);
+                is_background_plain = false;
+            }
             // Every color of text and of what lies under text in the editor area is opaque.
-            CHECK(instance->color.alpha == 255 && background.alpha == 255);
-            glyph_count += 1;
-            uint32_t text_index = color_name_index(instance->color, true);
-            uint32_t background_index = color_name_index(background, false);
-            double contrast = wcag_contrast(instance->color, background);
-            bool is_new_pair = !seen_pairs[text_index][background_index];
-            seen_pairs[text_index][background_index] = true;
+            if (is_in_editor_area) CHECK(instance->color.alpha == 255 && is_background_plain);
+            Color text = instance->color.alpha == 255 ? instance->color : color_over(instance->color, background);
+            if (is_in_editor_area) {
+                glyph_count += 1;
+            } else {
+                window_glyph_count += 1;
+            }
+            if (!is_in_editor_area && colors_equal(instance->color, disabled)) {
+                disabled_glyph_count += 1;
+                continue;
+            }
+            uint32_t text_index = color_name_index(instance->color, is_in_editor_area);
+            uint32_t background_index = is_background_plain ? color_name_index(background, false) : COLOR_NAME_COUNT;
+            double contrast = wcag_contrast(text, background);
+            bool *is_pair_seen = is_in_editor_area ? &seen_pairs[text_index][background_index]
+                                                   : &seen_window_pairs[text_index][background_index];
+            bool is_new_pair = !*is_pair_seen;
+            *is_pair_seen = true;
             if (contrast >= THEME_TEXT_CONTRAST_MINIMUM || !is_new_pair) continue;
             low_pair_count += 1;
             CHECK(contrast >= THEME_TEXT_CONTRAST_MINIMUM);
-            printf("%.*s, %s: ", (int)app.theme.name.size, (const char *)app.theme.name.data, what);
+            printf("%.*s, %s, at %.0f %.0f: ", (int)app.theme.name.size, (const char *)app.theme.name.data, what, (double)x,
+                   (double)y);
             print_color_name(text_index);
-            printf(" #%02X%02X%02X on ", instance->color.red, instance->color.green, instance->color.blue);
+            printf(" #%02X%02X%02X on ", text.red, text.green, text.blue);
             print_color_name(background_index);
             printf(" #%02X%02X%02X has %.2f\n", background.red, background.green, background.blue, contrast);
         }
@@ -369,10 +392,229 @@ static void test_pages(const char *theme_name, String repository) {
     app_end();
 }
 
+static void send_focus(bool is_focused) {
+    PlatformEvent event = {};
+    event.kind = PlatformEventKind::WindowFocus;
+    event.is_focused = is_focused;
+    CHECK(app_event_capacity(&app) > 0);
+    app_run_frame(&app, &event, 1);
+}
+
+// The item of the last frame that a pointer at that place is over: the last one registered there.
+static uint64_t topmost_item_at(float x, float y) {
+    for (uint64_t index = app.ui.items.count; index > 0; index -= 1) {
+        const UiItem *item = &app.ui.items.items[index - 1];
+        if (rectangle_contains(item->rectangle, x, y)) return item->id;
+    }
+    return 0;
+}
+
+static uint64_t visited_control_count;
+
+// Shows every control of the frame as it is under the pointer and as it is while the left button
+// is held on it, and judges both frames. The button comes up as it does when the window loses its
+// focus, over nothing, so that no control is activated. What a control does on the press itself (a
+// tab is shown, a row takes the selection) changes the frame, and the walk goes on with the items
+// of the new one. The item of an open popup lies over the whole window, and a press on it outside
+// the popup would close the popup: it is not pressed.
+static void visit_controls(const char *what) {
+    Rectangle window = app.layout.window;
+    for (uint64_t index = 0;; index += 1) {
+        draw();
+        if (index >= app.ui.items.count) break;
+        UiItem item = app.ui.items.items[index];
+        float x = floorf(item.rectangle.x + item.rectangle.width / 2.0f);
+        float y = floorf(item.rectangle.y + item.rectangle.height / 2.0f);
+        if (item.id == 0 || topmost_item_at(x, y) != item.id) continue;
+        send(PlatformEventKind::PointerMove, x, y, PointerButton::Left);
+        draw();
+        check_frame(what);
+        if (item.rectangle.width >= window.width && item.rectangle.height >= window.height) continue;
+        send(PlatformEventKind::PointerPress, x, y, PointerButton::Left);
+        draw();
+        check_frame(what);
+        send_focus(false);
+        send_focus(true);
+        visited_control_count += 1;
+    }
+    send(PlatformEventKind::PointerMove, 0.0f, 0.0f, PointerButton::Left);
+    draw();
+    check_frame(what);
+}
+
+static void keys(const char *what, const char *script, uint32_t repeat_count) {
+    for (uint32_t repeat = 0; repeat < repeat_count; repeat += 1) {
+        CHECK(run(script));
+        draw();
+        check_frame(what);
+    }
+}
+
+// Colors that are equal go by the name of the first of them.
+static bool window_text_was_seen(ThemeColor text) {
+    uint32_t text_index = color_name_index(app.theme.colors[(uint32_t)text], false);
+    for (uint32_t background_index = 0; background_index <= COLOR_NAME_COUNT; background_index += 1) {
+        if (seen_window_pairs[text_index][background_index]) return true;
+    }
+    return false;
+}
+
+static bool window_background_was_under_text(ThemeColor background) {
+    uint32_t background_index = color_name_index(app.theme.colors[(uint32_t)background], false);
+    for (uint32_t text_index = 0; text_index <= COLOR_NAME_COUNT; text_index += 1) {
+        if (seen_window_pairs[text_index][background_index]) return true;
+    }
+    return false;
+}
+
+// Everything outside the editor area: both trees of the side panel with rows of every kind
+// selected, the strips with tabs and projects that are shown and that are not, the find strip with
+// toggles on and with nothing found, the status line with a message of each kind, every popup, and
+// a window too narrow for its strips.
+static void test_window(const char *theme_name, String repository, String other_project) {
+    String settings_path = test_user_path(&files, "settings/settings");
+    StringBuilder settings = string_builder_create(256, &files.arena);
+    string_builder_append(&settings, string_literal("theme = "));
+    string_builder_append(&settings, string_from_c_string(theme_name));
+    string_builder_append(&settings, string_literal("\n"));
+    CHECK(file_write_all(settings_path, string_builder_string(&settings)) == FileResult::Ok);
+    memset(seen_window_pairs, 0, sizeof(seen_window_pairs));
+    uint64_t glyph_count_before = window_glyph_count;
+    uint64_t disabled_glyph_count_before = disabled_glyph_count;
+    uint64_t low_pair_count_before = low_pair_count;
+    uint64_t visited_control_count_before = visited_control_count;
+
+    String paths[] = {other_project,
+                      repository,
+                      path_in(repository, "kept.txt"),
+                      path_in(repository, "modified.cpp"),
+                      path_in(repository, "nested/deeper/inner.py"),
+                      path_in(repository, "added.txt")};
+    app_begin(1500, 1000, 1.0f, paths, sizeof(paths) / sizeof(paths[0]));
+    CHECK(string_equals(app.theme.name, string_from_c_string(theme_name)));
+    CHECK(run("wait\n") && wait_for_changed_count(app.active_project_index, 4));
+    draw();
+    check_frame("page");
+    visit_controls("page");
+
+    // Rows of every kind with the selection, in both trees, and a document that is unsaved.
+    CHECK(run("key Shift+Command+E\nwait\n") && app.focus == Focus::SidePanel);
+    keys("files tree", "key Home\nwait\n", 1);
+    keys("files tree", "key Right\nwait\n", 4);
+    keys("files tree", "key Down\nwait\n", 12);
+    visit_controls("files tree");
+    CHECK(run("key Shift+Command+K\nwait\n") && app.focus == Focus::SidePanel);
+    keys("changes tree", "key Home\nwait\n", 1);
+    keys("changes tree", "key Down\nwait\n", 8);
+    visit_controls("changes tree");
+    // The presses have shown other tabs: the file that is edited is one that can be.
+    open_path(path_in(repository, "kept.txt"));
+    CHECK(run("key Escape\nwait\n") && app.focus == Focus::EditorArea && active_file_is("kept.txt"));
+    CHECK(run("text unsaved \nwait\n") && app_document_is_unsaved(&app, active_document()));
+
+    for (uint32_t kind = 0; kind < 3; kind += 1) {
+        const MessageKind kinds[] = {MessageKind::Information, MessageKind::Warning, MessageKind::Error};
+        status_line_set_message(&app, MessageKind::Information, {});
+        status_line_set_message(&app, kinds[kind], string_literal("a message of its kind"));
+        draw();
+        check_frame("status line");
+    }
+    status_line_set_message(&app, MessageKind::Information, {});
+
+    // The find strip: with matches, with both toggles on, and with nothing found.
+    CHECK(run("key Option+Command+F\ntext e\nkey Tab\ntext other\nwait\n") && app.find_strip.is_open);
+    visit_controls("find strip");
+    keys("find strip", "key Option+Command+C\nwait\n", 1);
+    keys("find strip", "key Option+Command+W\nwait\n", 1);
+    visit_controls("find strip with toggles on");
+    CHECK(run("key Command+F\nkey Command+A\ntext nothing has this\nwait\n"));
+    visit_controls("find strip without matches");
+    CHECK(run("key Command+A\nkey Backspace\nwait\n"));
+    visit_controls("find strip without text");
+    keys("find strip", "key Option+Command+C\nkey Option+Command+W\nwait\n", 1);
+    CHECK(run("key Escape\nwait\n") && !app.find_strip.is_open);
+
+    CHECK(run("key Control+G\nwait\n") && app.find_strip.is_line_popup_open);
+    visit_controls("go to line");
+    keys("go to line", "text 3:x\nwait\n", 1);
+    CHECK(app.find_strip.is_line_popup_open && run("key Escape\nwait\n") && !app.find_strip.is_line_popup_open);
+
+    CHECK(run("key Command+P\nwait\n") && app.quick_open.is_open);
+    visit_controls("quick open");
+    keys("quick open", "text e\nwait\n", 1);
+    keys("quick open", "key Down\nwait\n", 3);
+    visit_controls("quick open with rows");
+    keys("quick open", "text  nothing has this\nwait\n", 1);
+    CHECK(app.quick_open.is_open && run("key Escape\nwait\n") && !app.quick_open.is_open);
+
+    CHECK(run("key Shift+Command+B\nwait\n") && app.git_tables.base_picker.is_open);
+    visit_controls("base picker");
+    keys("base picker", "key Down\nwait\n", 3);
+    keys("base picker", "key Tab\nwait\n", 1);
+    visit_controls("base picker with the merge base");
+    keys("base picker", "text nothing has this\nwait\n", 1);
+    CHECK(app.git_tables.base_picker.is_open && run("key Escape\nwait\n") && !app.git_tables.base_picker.is_open);
+
+    open_path(path_in(repository, "kept.txt"));
+    CHECK(run("key Escape\nwait\n") && app.focus == Focus::EditorArea && active_file_is("kept.txt"));
+    CHECK(app_document_is_unsaved(&app, active_document()) && run("key Command+W\nwait\n") && app.question.is_open);
+    visit_controls("question");
+    CHECK(app.question.is_open && run("answer Cancel\nwait\n") && !app.question.is_open);
+
+    // Strips that do not hold their buttons, and a side panel at its narrowest.
+    CHECK(run("resize 640 480\nwait\n"));
+    visit_controls("narrow window");
+    CHECK(run("resize 1500 1000\nwait\n"));
+
+    printf("%s: %llu glyphs outside the editor area, %llu of them disabled, %llu controls visited, %llu pairs below %.1f\n",
+           theme_name, (unsigned long long)(window_glyph_count - glyph_count_before),
+           (unsigned long long)(disabled_glyph_count - disabled_glyph_count_before),
+           (unsigned long long)(visited_control_count - visited_control_count_before),
+           (unsigned long long)(low_pair_count - low_pair_count_before), THEME_TEXT_CONTRAST_MINIMUM);
+    CHECK(window_glyph_count - glyph_count_before > 100000);
+    CHECK(disabled_glyph_count > disabled_glyph_count_before);
+    CHECK(visited_control_count - visited_control_count_before > 200);
+    // The frames put text on every background that a control or a row can have.
+    const ThemeColor backgrounds[] = {
+        ThemeColor::PanelBackground,
+        ThemeColor::ControlBackground,
+        ThemeColor::ControlBackgroundHovered,
+        ThemeColor::ControlBackgroundPressed,
+        ThemeColor::ControlBackgroundActive,
+        ThemeColor::ControlBackgroundActiveHovered,
+        ThemeColor::ControlBackgroundActivePressed,
+        ThemeColor::InputBackground,
+        ThemeColor::ListRowBackgroundHovered,
+        ThemeColor::ListRowBackgroundSelected,
+    };
+    for (uint32_t index = 0; index < sizeof(backgrounds) / sizeof(backgrounds[0]); index += 1) {
+        bool was_under_text = window_background_was_under_text(backgrounds[index]);
+        CHECK(was_under_text);
+        if (!was_under_text) {
+            String key = theme_color_key(backgrounds[index]);
+            printf("  no text was seen on %.*s\n", (int)key.size, (const char *)key.data);
+        }
+    }
+    const ThemeColor texts[] = {
+        ThemeColor::Text,          ThemeColor::TextDim,          ThemeColor::AccentText,
+        ThemeColor::DiffAddedText, ThemeColor::DiffModifiedText, ThemeColor::DiffRemovedText,
+        ThemeColor::WarningText,   ThemeColor::ErrorText,
+    };
+    for (uint32_t index = 0; index < sizeof(texts) / sizeof(texts[0]); index += 1) {
+        bool was_seen = window_text_was_seen(texts[index]);
+        CHECK(was_seen);
+        if (!was_seen) {
+            String key = theme_color_key(texts[index]);
+            printf("  no text was seen in %.*s\n", (int)key.size, (const char *)key.data);
+        }
+    }
+    save_frame(theme_name[0] == 'd' ? "window_contrast_dark" : "window_contrast_light");
+    app_end();
+}
+
 int main() {
     project_git_tests_begin();
     test_formula();
-    test_dim_text();
     // Each file is its page and, below it, the base version once more: lines of every kind that
     // lie in no hunk.
     String repository = repository_create("pages", "");
@@ -388,6 +630,29 @@ int main() {
     }
     test_pages("dark", repository);
     test_pages("light", repository);
+
+    // A repository with a file of each kind of change, directories, an ignored file, a branch and
+    // a tag; and a second project, so that one project button is of a project that is not shown.
+    String window_repository = repository_create("window", "");
+    write_file(window_repository, ".gitignore", "*.log\n");
+    write_file(window_repository, "kept.txt", "kept\n");
+    write_file(window_repository, "modified.cpp", "int value = 1;\nint other = 2;\n");
+    write_file(window_repository, "removed.txt", "removed\n");
+    git(window_repository, "mkdir -p nested/deeper empty");
+    write_file(window_repository, "nested/deeper/inner.py", "value = 1\n");
+    write_file(window_repository, "nested/other.txt", "other\n");
+    commit_all(window_repository, "base");
+    git(window_repository, "git branch other && git tag v1");
+    write_file(window_repository, "modified.cpp", "int value = 3;\nint other = 2;\nint added = 4;\n");
+    write_file(window_repository, "nested/deeper/inner.py", "value = 2\n");
+    write_file(window_repository, "added.txt", "added\n");
+    write_file(window_repository, "ignored.log", "ignored\n");
+    CHECK(unlink(test_c_string(path_in(window_repository, "removed.txt"))) == 0);
+    String other_project = test_path(&files, "other project");
+    CHECK(mkdir(test_c_string(other_project), 0755) == 0);
+    CHECK(test_file_write(join(other_project, "note.txt"), string_literal("note\n")));
+    test_window("dark", window_repository, other_project);
+    test_window("light", window_repository, other_project);
     CHECK(low_pair_count == 0);
     CHECK(unlink(test_c_string(test_user_path(&files, "settings/settings"))) == 0);
     project_git_tests_end();

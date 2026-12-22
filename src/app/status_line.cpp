@@ -363,10 +363,11 @@ void status_line_draw(App *app, Rectangle rectangle) {
         float width = widths[first_index];
         item_x -= width;
         const StatusItem *first_item = &line->items[first_index];
+        UiItemState state = {};
         if (first_item->command != Command::None) {
             Rectangle button = {item_x + metrics->border, rectangle.y + metrics->border, width - metrics->border,
                                 rectangle.height - metrics->border};
-            UiItemState state = ui_item(ui, ui_id(string_literal("status item"), first_index), button, false);
+            state = ui_item(ui, ui_id(string_literal("status item"), first_index), button, false);
             ThemeColor background = ui_control_background(false, state.is_hovered, state.is_pressed);
             draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
             if (state.was_activated) app_defer_command(app, first_item->command);
@@ -376,8 +377,9 @@ void status_line_draw(App *app, Rectangle rectangle) {
         float part_x = item_x + metrics->border + metrics->padding_x;
         for (uint32_t index = first_index; index < end_index; index += 1) {
             const StatusItem *item = &line->items[index];
+            ThemeColor color = ui_control_text_color(item->color, false, state.is_hovered, state.is_pressed);
             uint32_t drawn_cell_count =
-                ui_text(ui, part_x, text_y, {item->text, item->text_size}, item->color, FontStyle::Regular, UINT32_MAX);
+                ui_text(ui, part_x, text_y, {item->text, item->text_size}, color, FontStyle::Regular, UINT32_MAX);
             part_x += (float)drawn_cell_count * metrics->cell_width;
         }
         end_index = first_index;

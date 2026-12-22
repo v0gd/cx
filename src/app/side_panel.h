@@ -514,7 +514,7 @@ uint32_t side_panel_index_hold_count(const App *app, const ProjectFileIndex *ind
 // project_git asks for one when it shows a list, and side_panel_update when the generation it
 // saw last differs. `scratch` holds the path in git's spelling during the call.
 struct SidePanelChange {
-    bool is_changed;            // the name is drawn in `color`
+    bool is_changed;            // the name is drawn in `color`: the text color of its kind of change
     ThemeColor color;
     bool has_changed_files;     // a directory with changed files below it
 };

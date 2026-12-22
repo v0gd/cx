@@ -230,9 +230,9 @@ static String change_component(uint32_t index, uint64_t prefix_size, bool *is_di
 }
 
 static ThemeColor expected_kind_color(GitChangeKind kind) {
-    if (kind == GitChangeKind::Added || kind == GitChangeKind::Untracked) return ThemeColor::DiffAddedMarker;
-    if (kind == GitChangeKind::Modified) return ThemeColor::DiffModifiedMarker;
-    return kind == GitChangeKind::Removed ? ThemeColor::DiffRemovedMarker : ThemeColor::ErrorText;
+    if (kind == GitChangeKind::Added || kind == GitChangeKind::Untracked) return ThemeColor::DiffAddedText;
+    if (kind == GitChangeKind::Modified) return ThemeColor::DiffModifiedText;
+    return kind == GitChangeKind::Removed ? ThemeColor::DiffRemovedText : ThemeColor::ErrorText;
 }
 
 static String expected_kind_marker(GitChangeKind kind) {

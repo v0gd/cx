@@ -214,7 +214,7 @@ static bool path_part_is_drawn(uint32_t row_index, uint64_t start_offset, uint64
         }
         if (!has_text(x + (float)*cell * app.ui.metrics.cell_width, y, {path.data + offset, cluster.size},
                       is_emphasized ? FontStyle::Bold : FontStyle::Regular,
-                      theme_color(is_emphasized ? ThemeColor::Accent : color), ink_count)) {
+                      theme_color(is_emphasized ? ThemeColor::AccentText : color), ink_count)) {
             return false;
         }
         *cell += drawn_cell_count(cluster);

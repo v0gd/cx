@@ -125,7 +125,8 @@ String status_line_message(const App *app);
 void status_line_add_item(App *app, String text, ThemeColor color);
 // Adds an item that is a button: a press on it executes `command` when the frame is complete
 // (app_defer_command). It has the background of a control, which no other item has, and the
-// one of a control under the pointer while the pointer is over it.
+// one of a control under the pointer while the pointer is over it; its text is `color` at rest
+// and the text of a control while it is under the pointer or pressed (ui_control_text_color).
 void status_line_add_button_item(App *app, String text, ThemeColor color, Command command);
 // Continues the item added last with text in another color: the two are one item with one border,
 // kept or left out together. Does nothing when no item was added in this frame.

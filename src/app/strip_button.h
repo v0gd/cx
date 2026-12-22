@@ -11,12 +11,14 @@ struct App;
 //     | label ● × |
 //
 // The active one has the active control background and a bar in the accent color along its top.
+// At rest the label and the close button are dim text and the mark is accent text; on a button that
+// is active, under the pointer or pressed all three are the text of a control (ui_control_text_color).
 
 constexpr uint32_t STRIP_BUTTON_LABEL_CELL_LIMIT = 32;
 
 struct StripButtonOptions {
     bool is_active;
-    bool is_dim;      // the label in the dim text color: a document that is still loading
+    bool is_italic;   // the label in italics: a document that is still loading
     bool has_mark;    // the unsaved mark
 };
 

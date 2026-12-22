@@ -363,6 +363,10 @@ ThemeColor ui_control_background(bool is_active, bool is_hovered, bool is_presse
                         : ThemeColor::ControlBackground;
 }
 
+ThemeColor ui_control_text_color(ThemeColor color_at_rest, bool is_active, bool is_hovered, bool is_pressed) {
+    return is_active || is_hovered || is_pressed ? ThemeColor::ControlText : color_at_rest;
+}
+
 bool ui_button(Ui *ui, uint64_t id, Rectangle rectangle, String label, UiButtonOptions options) {
     UiItemState state = ui_item(ui, id, rectangle, false);
     if (options.is_disabled) state = {};

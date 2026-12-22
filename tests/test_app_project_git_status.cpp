@@ -13,7 +13,7 @@ static bool status_has_counts(uint64_t added_count, uint64_t modified_count, uin
     snprintf(texts[0], sizeof(texts[0]), "+%llu", (unsigned long long)added_count);
     snprintf(texts[1], sizeof(texts[1]), " ~%llu", (unsigned long long)modified_count);
     snprintf(texts[2], sizeof(texts[2]), " -%llu", (unsigned long long)removed_count);
-    ThemeColor colors[3] = {ThemeColor::DiffAddedMarker, ThemeColor::DiffModifiedMarker, ThemeColor::DiffRemovedMarker};
+    ThemeColor colors[3] = {ThemeColor::DiffAddedText, ThemeColor::DiffModifiedText, ThemeColor::DiffRemovedText};
     for (uint32_t index = 0; index + 3 <= app.status_line.item_count; index += 1) {
         bool is_found = true;
         for (uint32_t part = 0; part < 3; part += 1) {

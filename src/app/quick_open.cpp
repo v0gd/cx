@@ -629,7 +629,7 @@ static uint32_t row_draw_text(App *app, float x, float y, String text, uint64_t 
             offset += cluster.size;
         }
         ui_text(ui, x + (float)cell * ui->metrics.cell_width, y, string_slice(text, run_start, offset),
-                is_run_emphasized ? ThemeColor::Accent : color, is_run_emphasized ? FontStyle::Bold : FontStyle::Regular,
+                is_run_emphasized ? ThemeColor::AccentText : color, is_run_emphasized ? FontStyle::Bold : FontStyle::Regular,
                 run_cell_count);
         cell += run_cell_count;
     }

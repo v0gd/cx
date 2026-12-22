@@ -295,9 +295,9 @@ static inline bool model_directory_has_changes(String path) {
 static inline ThemeColor change_kind_color(GitChangeKind kind) {
     switch (kind) {
     case GitChangeKind::Added:
-    case GitChangeKind::Untracked: return ThemeColor::DiffAddedMarker;
-    case GitChangeKind::Modified: return ThemeColor::DiffModifiedMarker;
-    case GitChangeKind::Removed: return ThemeColor::DiffRemovedMarker;
+    case GitChangeKind::Untracked: return ThemeColor::DiffAddedText;
+    case GitChangeKind::Modified: return ThemeColor::DiffModifiedText;
+    case GitChangeKind::Removed: return ThemeColor::DiffRemovedText;
     case GitChangeKind::Conflicted: return ThemeColor::ErrorText;
     }
     return ThemeColor::Text;

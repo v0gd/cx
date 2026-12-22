@@ -209,6 +209,10 @@ struct UiButtonOptions {
 
 // The background of a control in each of its states; pressed counts before hovered.
 ThemeColor ui_control_background(bool is_active, bool is_hovered, bool is_pressed);
+// The color of text on that background: `color_at_rest` (dim text, a mark in a color of its own)
+// on a control at rest, and ThemeColor::ControlText on one that is under the pointer, pressed or
+// active, where no other color of text has the contrast that app/theme.h promises.
+ThemeColor ui_control_text_color(ThemeColor color_at_rest, bool is_active, bool is_hovered, bool is_pressed);
 
 // A bordered button with its label centered. A label that does not fit inside the border is cut
 // to the cells that leave the padding free and ends in "…". An active button also has its border

@@ -158,16 +158,18 @@ StripButtonResult strip_button_draw(App *app, uint64_t id, Rectangle rectangle, 
     draw_list_push_clip(ui->draw_list, rectangle);
     if (label_width >= metrics->cell_width) {
         uint32_t cell_limit = (uint32_t)minimum(label_width / metrics->cell_width, (float)STRIP_BUTTON_LABEL_CELL_LIMIT);
-        ThemeColor color = options.is_active ? ThemeColor::ControlText : ThemeColor::TextDim;
-        if (options.is_dim) color = ThemeColor::TextDisabled;
-        app_draw_text(app, label_x, text_y, label, color, FontStyle::Regular, cell_limit);
+        ThemeColor color = ui_control_text_color(ThemeColor::TextDim, options.is_active, state.is_hovered, state.is_pressed);
+        app_draw_text(app, label_x, text_y, label, color, options.is_italic ? FontStyle::Italic : FontStyle::Regular,
+                      cell_limit);
     }
     // A button narrower than its fixed parts leaves out those that would be cut.
     float close_x = rectangle.x + rectangle.width - metrics->border - close_width;
     float inside_x = rectangle.x + metrics->border;
     if (options.has_mark && close_x - metrics->cell_width >= inside_x) {
-        ui_text(ui, close_x - metrics->cell_width, text_y, string_literal("\xE2\x97\x8F"), ThemeColor::Accent,
-                FontStyle::Regular, 1);
+        ThemeColor mark_color =
+            ui_control_text_color(ThemeColor::AccentText, options.is_active, state.is_hovered, state.is_pressed);
+        ui_text(ui, close_x - metrics->cell_width, text_y, string_literal("\xE2\x97\x8F"), mark_color, FontStyle::Regular,
+                1);
     }
     UiItemState close_state = {};
     if (close_x >= inside_x) {
@@ -179,7 +181,8 @@ StripButtonResult strip_button_draw(App *app, uint64_t id, Rectangle rectangle, 
                 close_state.is_pressed ? ThemeColor::ControlBackgroundPressed : ThemeColor::ControlBackgroundHovered;
             ui_box(ui, close_rectangle, close_background, ThemeColor::ControlBorder);
         }
-        ThemeColor close_color = close_state.is_hovered ? ThemeColor::ControlText : ThemeColor::TextDim;
+        ThemeColor close_color = ui_control_text_color(ThemeColor::TextDim, options.is_active,
+                                                       state.is_hovered || close_state.is_hovered, state.is_pressed);
         ui_text(ui, close_x + floorf(metrics->cell_width / 2.0f), text_y, string_literal("\xC3\x97"), close_color,
                 FontStyle::Regular, 1);
     }

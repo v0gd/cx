@@ -14,15 +14,15 @@
 // contrast of at least THEME_TEXT_CONTRAST_MINIMUM (the WCAG contrast ratio) on every background
 // the editor area puts under it: the editor background, the current line, both selections, both
 // search matches, the diff backgrounds and their emphasis; the escape text also on the escape
-// background, and the line numbers on the editor background. So have the text of a control on
-// each of the control backgrounds, the text colors of messages on the panel background, and text
-// on list rows and in text fields. Dim text has it on the panel and editor backgrounds, in a text
-// field, on a list row under the pointer and on a control at rest; it does not on a control that
-// is under the pointer, pressed or active, nor on a selected list row (2.6 to 4.2 there), and
-// disabled text has it nowhere. The edge of a popup has a contrast of 3, as WCAG asks of a line,
-// against the box of the popup and against every background of the page as the veil shows it:
-// those above, the backgrounds of controls that are not pressed, of list rows and of scrollbar
-// tracks. A theme file may choose otherwise.
+// background, and the line numbers on the editor background. Outside the editor area every color
+// of text (text, dim text, the text of a control, accent text, the text of each kind of change,
+// of an error and of a warning) has it on the panel and editor backgrounds, in a text field, on
+// both list row backgrounds and on a control at rest, and the text of a control has it on each of
+// the control backgrounds: a control that is under the pointer, pressed or active draws all its
+// text in that color (ui_control_text_color). Disabled text has it nowhere. The edge of a popup
+// has a contrast of 3, as WCAG asks of a line, against the box of the popup and against every
+// background of the page as the veil shows it: those above, the backgrounds of controls that are
+// not pressed, of list rows and of scrollbar tracks. A theme file may choose otherwise.
 //
 // A theme file uses the key = value format of app/key_value.h. The keys are the names below in
 // lower case with underscores: `editor_background = #1E1F22`. A color is "#RRGGBB" or "#RRGGBBAA",
@@ -39,17 +39,18 @@ enum struct ThemeColor : uint8_t {
     TextDim,                      // secondary text: inactive tab titles, hints, counts
     TextDisabled,
     Accent,                       // outline of the focused field, marker of the active tab
+    AccentText, // text that stands out: the matched parts of a quick open row, the mark of an unsaved tab
 
     // Everything that reacts to a press has a border and one of these backgrounds.
     ControlBackground,
     ControlBackgroundHovered,
     ControlBackgroundPressed,
-    ControlBackgroundActive,      // a toggle that is on, the tab that is shown, the default button
+    ControlBackgroundActive, // a toggle that is on, the tab that is shown, the default button
     ControlBackgroundActiveHovered,
     ControlBackgroundActivePressed,
     ControlBorder,
     ControlText,
-    InputBackground,              // text fields
+    InputBackground, // text fields
 
     ListRowBackgroundHovered,
     ListRowBackgroundSelected,
@@ -64,20 +65,23 @@ enum struct ThemeColor : uint8_t {
     EscapeBackground,
     SearchMatchBackground,
     SearchMatchCurrentBackground,
-    SearchMatchCurrentBorder,     // the outline that tells the current match from the others at a glance
+    SearchMatchCurrentBorder, // the outline that tells the current match from the others at a glance
     ScrollbarTrack,
     ScrollbarThumb,
     ScrollbarThumbHovered,
-    PopupVeil,                    // over everything behind an open popup; its alpha is how much it dims
-    PopupBorder,                  // the edge of a popup's box
+    PopupVeil, // over everything behind an open popup; its alpha is how much it dims
+    PopupBorder, // the edge of a popup's box
 
-    DiffAddedBackground,          // a whole document line that is not in the base
-    DiffAddedEmphasis,            // the bytes of such a line that its paired base line does not have
-    DiffRemovedBackground,        // a whole ghost row
-    DiffRemovedEmphasis,          // the bytes of a ghost line that its paired document line does not have
-    DiffAddedMarker,              // gutter and scrollbar marks; added files in the changed file list
+    DiffAddedBackground, // a whole document line that is not in the base
+    DiffAddedEmphasis, // the bytes of such a line that its paired base line does not have
+    DiffRemovedBackground, // a whole ghost row
+    DiffRemovedEmphasis, // the bytes of a ghost line that its paired document line does not have
+    DiffAddedMarker, // gutter and scrollbar marks, the mark of a directory that holds changed files
     DiffModifiedMarker,
     DiffRemovedMarker,
+    DiffAddedText, // the name of a changed file, a count of changed lines
+    DiffModifiedText,
+    DiffRemovedText,
 
     ErrorText,
     WarningText,
@@ -86,7 +90,7 @@ enum struct ThemeColor : uint8_t {
 
 struct Theme {
     String name;
-    bool is_dark;    // selects the system appearance of the window buttons and system panels
+    bool is_dark; // selects the system appearance of the window buttons and system panels
     float font_size; // points, FONT_SIZE_MINIMUM to FONT_SIZE_MAXIMUM; the settings may override it
     Color colors[(uint32_t)ThemeColor::Count];
     // TokenKind::Text is not configurable: it is ThemeColor::Text in FontStyle::Regular.
@@ -94,7 +98,7 @@ struct Theme {
     FontStyle token_styles[(uint32_t)TokenKind::Count];
 };
 
-constexpr uint32_t THEME_BUILT_IN_COUNT = 2;   // "dark" and "light"
+constexpr uint32_t THEME_BUILT_IN_COUNT = 2; // "dark" and "light"
 constexpr double THEME_TEXT_CONTRAST_MINIMUM = 4.5;
 constexpr uint64_t THEME_FILE_SIZE_LIMIT = 256 * 1024;
 

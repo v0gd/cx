@@ -410,7 +410,7 @@ static uint32_t project_git_picker_draw_list(App *app, Rectangle list) {
         if (state.was_activated) chosen_match_index = match_index;
         float text_y = rectangle.y + metrics->padding_y;
         if (project_git_picker_row_is_choice(picker, choice, row)) {
-            ui_text(ui, rectangle.x + metrics->padding_x, text_y, string_literal("\xE2\x80\xA2"), ThemeColor::Accent,
+            ui_text(ui, rectangle.x + metrics->padding_x, text_y, string_literal("\xE2\x80\xA2"), ThemeColor::AccentText,
                     FontStyle::Regular, 1);
         }
         // Two cells for the mark, the kind at the right, the name in what is between.
