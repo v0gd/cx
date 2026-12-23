@@ -54,7 +54,7 @@ CX_TEST_WINDOW=1 build/test_platform_window_pacing
 CX_TEST_WINDOW=1 build/test_platform_window_keys
 ```
 
-`CLAUDE.md` describes the source layout, the rules the code follows and its vocabulary.
+`AGENTS.md` describes the source layout, the rules the code follows and its vocabulary.
 
 ## Keys
 

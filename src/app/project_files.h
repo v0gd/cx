@@ -353,7 +353,7 @@ void project_files_rebuild(App *app, uint32_t project_index);
 void project_files_create(App *app, uint32_t project_index);
 void project_files_destroy(App *app, uint32_t project_index);
 // Once per frame, after the events and the finished jobs of the frame were handled and before
-// anything is drawn. Bounded work only (CLAUDE.md rule 7). To be called again without an event,
+// anything is drawn. Bounded work only (AGENTS.md rule 7). To be called again without an event,
 // the part calls app_request_frame; to be called at a time, app_request_frame_at.
 // Here: O(APP_PROJECT_LIMIT), and for a project whose build starts the copy of its changed and
 // requested directories, at most PROJECT_FILE_CHANGED_TEXT_SIZE_LIMIT +
