@@ -138,6 +138,17 @@ static void test_menu_keys() {
                    (int32_t)key_case->what.size, (const char *)key_case->what.data);
         }
     }
+    // The menu item of the key list hands on a key of the command that shows it.
+    uint32_t key_list_item_count = 0;
+    for (uint32_t menu_index = 0; menu_index < menu_key_count; menu_index += 1) {
+        const PlatformTestMenuKey *menu_key = &menu_keys[menu_index];
+        if (!string_equals({menu_key->title, menu_key->title_size}, string_literal("Key List"))) continue;
+        const KeyBinding *binding = command_find_key_binding(menu_key->key, menu_key->modifiers);
+        CHECK(binding != nullptr && binding->command == Command::ShowKeyList);
+        CHECK(menu_key->effect == PlatformTestMenuEffect::KeyPress);
+        key_list_item_count += 1;
+    }
+    CHECK(key_list_item_count == 1);
 }
 
 // What the layout types for a key with the modifiers of `modifier_key_state`, when that is one

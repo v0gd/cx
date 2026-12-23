@@ -64,6 +64,10 @@ struct ScriptState {
 
 // Parses "<modifiers+key>". False when a part of it names nothing.
 bool script_parse_key(String text, Key *key, uint8_t *modifiers);
+// Appends a key as script_parse_key reads it and as the user is shown it: the modifiers in the
+// order Control, Option, Shift, Command, then the key by its digit or character where the `key`
+// step takes one and by its name otherwise: "Shift+Command+G", "Command+=", "Control+Shift+Tab".
+void script_append_key(StringBuilder *text, Key key, uint8_t modifiers);
 
 // Runs one step; `line` is without its line terminator. False when the step failed: `message`
 // then says why. A step fails when it cannot be parsed, when its frame cannot be saved, when its

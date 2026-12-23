@@ -124,7 +124,7 @@ static void key_press_push(NSEvent *event) {
     if (platform_event.key != Key::None) platform_queue_push(&platform_event, {});
 }
 
-static void edit_command_push(Key key, uint8_t modifiers) {
+static void menu_key_press_push(Key key, uint8_t modifiers) {
     NSEvent *current_event = NSApp.currentEvent;
     PlatformEvent platform_event = {};
     platform_event.kind = PlatformEventKind::KeyPress;
@@ -444,27 +444,31 @@ static void path_open_push(NSURL *url) {
 }
 
 - (void)undo:(id)sender {
-    edit_command_push(Key::Z, MODIFIER_COMMAND);
+    menu_key_press_push(Key::Z, MODIFIER_COMMAND);
 }
 
 - (void)redo:(id)sender {
-    edit_command_push(Key::Z, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    menu_key_press_push(Key::Z, MODIFIER_SHIFT | MODIFIER_COMMAND);
 }
 
 - (void)cut:(id)sender {
-    edit_command_push(Key::X, MODIFIER_COMMAND);
+    menu_key_press_push(Key::X, MODIFIER_COMMAND);
 }
 
 - (void)copy:(id)sender {
-    edit_command_push(Key::C, MODIFIER_COMMAND);
+    menu_key_press_push(Key::C, MODIFIER_COMMAND);
 }
 
 - (void)paste:(id)sender {
-    edit_command_push(Key::V, MODIFIER_COMMAND);
+    menu_key_press_push(Key::V, MODIFIER_COMMAND);
 }
 
 - (void)selectAll:(id)sender {
-    edit_command_push(Key::A, MODIFIER_COMMAND);
+    menu_key_press_push(Key::A, MODIFIER_COMMAND);
+}
+
+- (void)showKeyList:(id)sender {
+    menu_key_press_push(Key::F1, 0);
 }
 
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
@@ -1029,12 +1033,13 @@ void platform_window_send_test_input(const PlatformTestInput *input) {
                selectedRange:NSMakeRange(input->selection_offset, input->selection_size)
             replacementRange:NSMakeRange(NSNotFound, 0)];
         break;
-    case PlatformTestInputKind::EditCommand: {
+    case PlatformTestInputKind::MenuItem: {
         SEL action = @selector(selectAll:);
         if (input->key == Key::Z) action = (input->modifiers & MODIFIER_SHIFT) != 0 ? @selector(redo:) : @selector(undo:);
         if (input->key == Key::X) action = @selector(cut:);
         if (input->key == Key::C) action = @selector(copy:);
         if (input->key == Key::V) action = @selector(paste:);
+        if (input->key == Key::F1) action = @selector(showKeyList:);
         [NSApp sendAction:action to:view from:nil];
         break;
     }

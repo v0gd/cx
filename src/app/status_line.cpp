@@ -289,6 +289,27 @@ static void status_line_leave_out(StatusLine *line, const float *widths, uint32_
     *items_width -= widths[index];
 }
 
+// The button at the right end of the row that opens the key list. Returns the width it takes.
+static float status_line_draw_key_list_button(App *app, Rectangle rectangle) {
+    Ui *ui = &app->ui;
+    const UiMetrics *metrics = &ui->metrics;
+    String label = string_literal("?");
+    float width = 2.0f * metrics->padding_x + metrics->border + (float)text_cell_count(label) * metrics->cell_width;
+    float x = rectangle.x + rectangle.width - width;
+    Rectangle button = {x + metrics->border, rectangle.y + metrics->border, width - metrics->border,
+                        rectangle.height - metrics->border};
+    UiItemState state = ui_item(ui, ui_id(string_literal("status key list"), 0), button, false);
+    ThemeColor background = ui_control_background(false, state.is_hovered, state.is_pressed);
+    draw_list_add_rectangle(ui->draw_list, button, app->theme.colors[(uint32_t)background]);
+    if (state.was_activated) app_defer_command(app, Command::ShowKeyList);
+    draw_list_add_rectangle(ui->draw_list, {x, rectangle.y + metrics->border, metrics->border, rectangle.height},
+                            app->theme.colors[(uint32_t)ThemeColor::Border]);
+    ThemeColor color = ui_control_text_color(ThemeColor::Text, false, state.is_hovered, state.is_pressed);
+    ui_text(ui, x + metrics->border + metrics->padding_x, rectangle.y + metrics->border + metrics->padding_y, label, color,
+            FontStyle::Regular, UINT32_MAX);
+    return width;
+}
+
 void status_line_draw(App *app, Rectangle rectangle) {
     Ui *ui = &app->ui;
     const UiMetrics *metrics = &ui->metrics;
@@ -316,8 +337,9 @@ void status_line_draw(App *app, Rectangle rectangle) {
                             app->theme.colors[(uint32_t)ThemeColor::Border]);
 
     float text_y = rectangle.y + metrics->border + metrics->padding_y;
+    float items_end_x = rectangle.x + rectangle.width - status_line_draw_key_list_button(app, rectangle);
     float message_x = rectangle.x + metrics->padding_x;
-    float row_width = rectangle.x + rectangle.width - message_x;
+    float row_width = items_end_x - message_x;
     String message = status_line_message(app);
     float message_room = 0.0f;
     if (message.size > 0) {
@@ -359,7 +381,7 @@ void status_line_draw(App *app, Rectangle rectangle) {
         if (line->items[index].is_continuation) line->items[index].is_left_out = line->items[index - 1].is_left_out;
     }
     // Items are placed from the right.
-    float item_x = rectangle.x + rectangle.width;
+    float item_x = items_end_x;
     uint32_t end_index = line->item_count;
     while (end_index > 0) {
         uint32_t first_index = end_index - 1;

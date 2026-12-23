@@ -4,7 +4,7 @@
 // marked text of an input method (TextComposition, then TextInput or an empty TextComposition),
 // dead keys, which are a composition of one accent, held keys, keys under modifiers that the key
 // table does not name, text that arrives in parts of a cluster, and pasted line terminators. And
-// the five text fields, which behave as one: where each tells the input method to put its
+// the six text fields, which behave as one: where each tells the input method to put its
 // candidates, when the caret begins to blink anew, and what each shows of a composition.
 
 static void send_event(const PlatformEvent *event) {
@@ -105,6 +105,7 @@ enum struct FieldKind : uint8_t {
     GoToLine,
     QuickOpen,
     BasePicker,
+    KeyList,
     Count,
 };
 
@@ -122,6 +123,7 @@ static const FieldCase FIELD_CASES[] = {
     {"go to line", "go to line field", Key::G, MODIFIER_CONTROL, Focus::FindStrip},
     {"quick open", "quick open field", Key::P, MODIFIER_COMMAND, Focus::QuickOpen},
     {"the base picker", "base picker field", Key::B, MODIFIER_SHIFT | MODIFIER_COMMAND, Focus::BasePicker},
+    {"the key list", "key list field", Key::F1, 0, Focus::KeyList},
 };
 
 static UiTextField *field_of(FieldKind kind) {
@@ -130,6 +132,7 @@ static UiTextField *field_of(FieldKind kind) {
     case FieldKind::FindReplacement: return &app.find_strip.replacement_field;
     case FieldKind::GoToLine: return &app.find_strip.line_field;
     case FieldKind::QuickOpen: return &app.quick_open.field;
+    case FieldKind::KeyList: return &app.key_list.field;
     default: return &app.git_tables.base_picker.field;
     }
 }

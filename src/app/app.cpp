@@ -409,6 +409,7 @@ static void app_handle_key(App *app, const PlatformEvent *event) {
     if (question_handle_key(app, event)) return;
     if (quick_open_handle_key(app, event)) return;
     if (project_git_handle_key(app, event)) return;
+    if (key_list_handle_key(app, event)) return;
     if (find_strip_handle_key(app, event)) return;
     if (side_panel_handle_key(app, event)) return;
     if (event->kind == PlatformEventKind::KeyPress) {
@@ -500,6 +501,7 @@ static void app_draw(App *app) {
     status_line_draw(app, app->layout.status_line);
     quick_open_draw(app, app->layout.window);
     project_git_draw(app, app->layout.window);
+    key_list_draw(app, app->layout.window);
     find_strip_draw_popup(app, app->layout.window);
     question_draw(app, app->layout.window);
 
@@ -588,6 +590,7 @@ static void app_update(App *app, uint64_t frame_start_nanoseconds) {
     side_panel_update(app);
     find_strip_update(app);
     quick_open_update(app);
+    key_list_update(app);
     session_update(app);
     if (app->is_syntax_unfinished &&
         app_time_nanoseconds(app) >= app->syntax_drawn_nanoseconds + APP_PROGRESS_INTERVAL_NANOSECONDS) {

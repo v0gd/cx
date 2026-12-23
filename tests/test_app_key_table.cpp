@@ -1,10 +1,12 @@
+#include "app/key_list.h"
 #include "app/script.h"
 #include "test_app_project_git_fixture.h"
 
 // Every binding of the key table, pressed once in a state in which its command has something to
 // do: what the user sees of the application is different afterwards in the way the command
 // promises, and no warning or error answers the key. The rows the run prints are the key table
-// as the user gets it.
+// as the user gets it. And every command chosen once from the key list, in the same state: what
+// the user sees afterwards is what the key of the command leaves.
 
 enum struct Shown : uint8_t {
     Caret,
@@ -27,16 +29,17 @@ enum struct Shown : uint8_t {
     LinePopup,
     QuickOpen,
     BasePicker,
+    KeyList,
     Scroll,
     Focus,
     Count,
 };
 
 static const char *const SHOWN_NAMES[(uint32_t)Shown::Count] = {
-    "caret",      "selections",  "document",        "clipboard",      "unsaved mark",    "file of the tab",
-    "tabs",       "active tab",  "projects",        "active project", "side panel",      "tree of the side panel",
-    "soft wrap",  "font size",   "ghost rows",      "find strip",     "replacement row", "go to line popup",
-    "quick open", "base picker", "scroll position", "focus",
+    "caret",      "selections",  "document",   "clipboard",       "unsaved mark",    "file of the tab",
+    "tabs",       "active tab",  "projects",   "active project",  "side panel",      "tree of the side panel",
+    "soft wrap",  "font size",   "ghost rows", "find strip",      "replacement row", "go to line popup",
+    "quick open", "base picker", "key list",   "scroll position", "focus",
 };
 
 struct ShownState {
@@ -108,6 +111,7 @@ static ShownState shown_state() {
     state.values[(uint32_t)Shown::LinePopup] = app.find_strip.is_line_popup_open ? 1 : 0;
     state.values[(uint32_t)Shown::QuickOpen] = app.quick_open.is_open ? 1 : 0;
     state.values[(uint32_t)Shown::BasePicker] = app.git_tables.base_picker.is_open ? 1 : 0;
+    state.values[(uint32_t)Shown::KeyList] = app.key_list.is_open ? 1 : 0;
     state.values[(uint32_t)Shown::Focus] = (uint64_t)app.focus;
     arena_rewind(&files.arena, used_size);
     return state;
@@ -148,6 +152,7 @@ static Shown promised_change(const KeyBinding *binding) {
     case Command::GoToLine: return Shown::LinePopup;
     case Command::QuickOpen: return Shown::QuickOpen;
     case Command::ChooseBase: return Shown::BasePicker;
+    case Command::ShowKeyList: return Shown::KeyList;
     case Command::NextHunk:
     case Command::PreviousHunk: return Shown::Caret;
     case Command::ToggleGhostRows: return Shown::GhostRows;
@@ -334,6 +339,63 @@ static void append_key_name(StringBuilder *name, const KeyBinding *binding) {
     CHECK(is_named);
 }
 
+static void send_key_press(Key key, uint8_t modifiers) {
+    PlatformEvent event = {};
+    event.kind = PlatformEventKind::KeyPress;
+    event.key = key;
+    event.modifiers = modifiers;
+    CHECK(app_event_capacity(&app) > 0);
+    app_run_frame(&app, &event, 1);
+}
+
+static uint32_t chosen_command_count;
+
+// The command of `binding` chosen from the key list, in the state in which test_binding pressed
+// its key: what is shown afterwards is what the key left, `after_key`.
+static void test_row_of_command(const KeyBinding *binding, ShownState after_key) {
+    chosen_command_count += 1;
+    static KeyListRow rows[KEY_LIST_ROW_LIMIT];
+    static uint8_t keys_text[KEY_LIST_KEYS_SIZE_LIMIT];
+    uint32_t row_count =
+        minimum(key_list_build_rows(rows, KEY_LIST_ROW_LIMIT, keys_text, KEY_LIST_KEYS_SIZE_LIMIT), KEY_LIST_ROW_LIMIT);
+    uint32_t row_index = 0;
+    while (row_index < row_count && rows[row_index].command != binding->command) row_index += 1;
+    CHECK(row_index < row_count);
+    if (row_index == row_count) return;
+
+    bool is_project_command = binding->command >= Command::SelectProject1 && binding->command <= Command::SelectProject9;
+    begin_state(is_project_command);
+    prepare(binding);
+    uint32_t list_binding_count = 0;
+    const KeyBinding *bindings = command_key_bindings(&list_binding_count);
+    for (uint32_t index = 0; index < list_binding_count; index += 1) {
+        if (bindings[index].command != Command::ShowKeyList) continue;
+        send_key_press(bindings[index].key, bindings[index].modifiers);
+        break;
+    }
+    CHECK(app.key_list.is_open && app.focus == Focus::KeyList);
+    for (uint32_t step = 0; step < row_index; step += 1) send_key_press(Key::Down, 0);
+    bool is_selected = app.key_list.selected_match_index == row_index;
+    CHECK(is_selected);
+    send_key_press(Key::Return, 0);
+    app_run_until_idle(&app);
+    ShownState after_row = shown_state();
+
+    bool is_equal = is_selected && !app.key_list.is_open && after_row.has_selected_bytes == after_key.has_selected_bytes;
+    String name = command_name(binding->command);
+    for (uint32_t index = 0; index < (uint32_t)Shown::Count; index += 1) {
+        if (after_row.values[index] == after_key.values[index]) continue;
+        is_equal = false;
+        printf("  '%.*s' chosen from the key list leaves another %s than its key\n", (int)name.size, (const char *)name.data,
+               SHOWN_NAMES[index]);
+    }
+    CHECK(is_equal);
+    bool is_quiet = app.status_line.message_size == 0 || app.status_line.message_kind == MessageKind::Information;
+    CHECK(is_quiet);
+    if (!is_quiet) message_is("");
+    app_end();
+}
+
 static void test_binding(const KeyBinding *binding) {
     bool is_project_command = binding->command >= Command::SelectProject1 && binding->command <= Command::SelectProject9;
     begin_state(is_project_command);
@@ -374,6 +436,15 @@ static void test_binding(const KeyBinding *binding) {
     CHECK(is_quiet);
     if (!is_quiet) message_is("");
     app_end();
+
+    // Once for a command, by the first of its keys; the row of the key list itself only closes it.
+    uint32_t binding_count = 0;
+    const KeyBinding *bindings = command_key_bindings(&binding_count);
+    bool is_first_key = !binding->should_extend_selection && binding->command != Command::ShowKeyList;
+    for (const KeyBinding *earlier = bindings; earlier < binding && is_first_key; earlier += 1) {
+        is_first_key = earlier->command != binding->command || earlier->should_extend_selection;
+    }
+    if (is_first_key) test_row_of_command(binding, after);
 }
 
 // A binding is of use only when the platform delivers its key as a KeyPress: a key that produces a
@@ -491,6 +562,8 @@ int main() {
     const KeyBinding *bindings = command_key_bindings(&binding_count);
     printf("| Key | Command | What changed | Verdict |\n|---|---|---|---|\n");
     for (uint32_t index = 0; index < binding_count; index += 1) test_binding(&bindings[index]);
+    // Every command but the one that shows the key list.
+    CHECK(chosen_command_count == (uint32_t)Command::Count - 2);
     end_test("every binding");
     test_bindings_arrive_as_key_presses();
     test_close_project_asks_about_unsaved_documents();

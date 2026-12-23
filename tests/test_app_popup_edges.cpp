@@ -5,9 +5,9 @@
 #include "app/app.h"
 #include "test_app_project_git_fixture.h"
 
-// Every popup (quick open, the base picker, go to line, a question) over a page that has what a
-// page can have under it: text, a selection over all of it, added rows, ghost rows, the current
-// line, the side panel, the strips. In both built-in themes, in a wide window and in the
+// Every popup (quick open, the base picker, go to line, a question, the key list) over a page that
+// has what a page can have under it: text, a selection over all of it, added rows, ghost rows, the
+// current line, the side panel, the strips. In both built-in themes, in a wide window and in the
 // narrowest one, read from the draw list: the popup dims the whole frame, its box has all four
 // edges inside the window, the edge stands out by numbers against every color of the dimmed page
 // that touches it from outside and against the box inside, and nothing of the popup is drawn
@@ -279,11 +279,13 @@ static void test_popups(const char *theme_name, float width, float height, float
     char what[96];
     char frame_name[96];
     page_color_count = 0;
-    static const char *const names[4] = {"quick open", "base picker", "go to line", "question"};
-    static const char *const opening[4] = {"key Command+P\nwait\n", "key Shift+Command+B\nwait\n", "key Control+G\nwait\n",
-                                           "text !\nkey Command+W\nwait\n"};
-    static const char *const closing[4] = {"key Escape\nwait\n", "key Escape\nwait\n", "key Escape\nwait\n",
-                                           "answer Cancel\nwait\n"};
+    constexpr uint32_t POPUP_COUNT = 5;
+    static const char *const names[POPUP_COUNT] = {"quick open", "base picker", "go to line", "question", "key list"};
+    static const char *const opening[POPUP_COUNT] = {"key Command+P\nwait\n", "key Shift+Command+B\nwait\n",
+                                                     "key Control+G\nwait\n", "text !\nkey Command+W\nwait\n",
+                                                     "key F1\nwait\n"};
+    static const char *const closing[POPUP_COUNT] = {"key Escape\nwait\n", "key Escape\nwait\n", "key Escape\nwait\n",
+                                                     "answer Cancel\nwait\n", "key Escape\nwait\n"};
     // The page: with one caret, which shows the current line, and with everything selected; in
     // each state with the top of the document in view and scrolled to the hunks further down.
     for (uint32_t state = 0; state < 4; state += 1) {
@@ -294,7 +296,7 @@ static void test_popups(const char *theme_name, float width, float height, float
                      (uint32_t)(app.layout.editor_area.y + 30.0f), -(int32_t)(7.0f * app.ui.metrics.cell_height));
             CHECK(run(scroll));
         }
-        for (uint32_t popup = 0; popup < 4; popup += 1) {
+        for (uint32_t popup = 0; popup < POPUP_COUNT; popup += 1) {
             CHECK(run(opening[popup]));
             draw();
             CHECK(app.focus != Focus::EditorArea);
@@ -358,14 +360,14 @@ int main() {
            "%llu on a line\n",
            (unsigned long long)popup_count, lowest_edge_contrast, lowest_dimming, (unsigned long long)area_sample_count,
            (unsigned long long)line_sample_count);
-    CHECK(popup_count == 80);
+    CHECK(popup_count == 100);
     // The upper edge of a popup hangs from the lower edge of the tab strip, which is a line.
     CHECK(area_sample_count > 3 * line_sample_count);
     CHECK(lowest_dimming >= 1.1);
-    // The base picker in the windows of 320 by 240 points is as wide as the window and reaches its
-    // bottom: 16 popups of the 80.
+    // The base picker is as wide as the two windows of 320 by 240 points and reaches the bottom of
+    // these and of the one of 640 by 300 points: 12 popups of the 100, and no other one.
     printf("%llu popups reach the edge of the window\n", (unsigned long long)cut_edge_count);
-    CHECK(cut_edge_count <= 20);
+    CHECK(cut_edge_count == 12);
     CHECK(unlink(test_c_string(test_user_path(&files, "settings/settings"))) == 0);
     project_git_tests_end();
     return test_finish("app_popup_edges");

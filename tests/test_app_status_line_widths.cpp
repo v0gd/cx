@@ -337,8 +337,16 @@ static void check_row(const RowCase *row_case, uint32_t width, const char *state
         }
     }
     Rectangle row = app.layout.status_line;
+    // The button of the key list stands at the right end with every width, and what the row has
+    // for the message and the items ends in front of it.
+    float button_width = 2.0f * metrics->padding_x + metrics->border + metrics->cell_width;
+    float items_end_x = row.x + row.width - button_width;
+    float button_x = 0.0f;
+    float button_y = 0.0f;
+    CHECK(item_center(ui_id(string_literal("status key list"), 0), &button_x, &button_y));
+    CHECK(button_x > items_end_x && button_x < row.x + row.width && button_y > row.y && button_y < row.y + row.height);
     float message_x = row.x + metrics->padding_x;
-    float row_width = row.x + row.width - message_x;
+    float row_width = items_end_x - message_x;
     // The line and column give way to a warning or an error only, or where the row cannot hold them.
     bool is_problem = has_message && row_case->kind != MessageKind::Information;
     if (units.is_left_out[units.caret_place_unit]) CHECK(is_problem || units.widths[units.caret_place_unit] > row_width);
@@ -348,7 +356,7 @@ static void check_row(const RowCase *row_case, uint32_t width, const char *state
     if (!has_message && last_left_out == INVALID_INDEX) CHECK(units.count >= 8);
 
     // The message: the model in the room in front of the items that are shown.
-    float items_x = row.x + row.width - shown_width;
+    float items_x = items_end_x - shown_width;
     float message_width = items_x - metrics->padding_x - message_x;
     uint32_t cell_limit = message_width >= metrics->cell_width ? (uint32_t)(message_width / metrics->cell_width) : 0;
     static ModelPath path;

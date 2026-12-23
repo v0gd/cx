@@ -2104,21 +2104,27 @@ static void window_check_input(uint64_t start_nanoseconds, float scale_factor) {
         CHECK(string_equals(event->text, string_literal("a")));
     }
 
-    // Edit menu items as the responder chain delivers them.
-    PlatformTestInput edit = {};
-    edit.kind = PlatformTestInputKind::EditCommand;
-    Key edit_keys[] = {Key::Z, Key::Z, Key::X, Key::C, Key::V, Key::A};
-    uint8_t edit_modifiers[] = {0, MODIFIER_SHIFT, 0, 0, 0, 0};
-    for (uint32_t index = 0; index < 6; index += 1) {
-        edit.key = edit_keys[index];
-        edit.modifiers = edit_modifiers[index];
-        window_send(edit);
+    // Menu items as the responder chain delivers them: those of the Edit menu, then Key List.
+    PlatformTestInput menu_item = {};
+    menu_item.kind = PlatformTestInputKind::MenuItem;
+    Key menu_item_keys[] = {Key::Z, Key::Z, Key::X, Key::C, Key::V, Key::A, Key::F1};
+    uint8_t menu_item_modifiers[] = {0, MODIFIER_SHIFT, 0, 0, 0, 0, 0};
+    uint8_t key_press_modifiers[] = {MODIFIER_COMMAND,
+                                     MODIFIER_SHIFT | MODIFIER_COMMAND,
+                                     MODIFIER_COMMAND,
+                                     MODIFIER_COMMAND,
+                                     MODIFIER_COMMAND,
+                                     MODIFIER_COMMAND,
+                                     0};
+    for (uint32_t index = 0; index < 7; index += 1) {
+        menu_item.key = menu_item_keys[index];
+        menu_item.modifiers = menu_item_modifiers[index];
+        window_send(menu_item);
     }
     window_collect_events(start_nanoseconds, 0.0);
-    for (uint32_t index = 0; index < 6; index += 1) {
-        event = window_find_event(PlatformEventKind::KeyPress, "an Edit menu item as the KeyPress of its key equivalent");
-        CHECK(event != nullptr && event->key == edit_keys[index] &&
-              event->modifiers == (MODIFIER_COMMAND | edit_modifiers[index]));
+    for (uint32_t index = 0; index < 7; index += 1) {
+        event = window_find_event(PlatformEventKind::KeyPress, "a menu item as the KeyPress of its key equivalent");
+        CHECK(event != nullptr && event->key == menu_item_keys[index] && event->modifiers == key_press_modifiers[index]);
     }
 
     // An input method marks text, changes it and commits it. Offsets are bytes of the UTF-8 text.

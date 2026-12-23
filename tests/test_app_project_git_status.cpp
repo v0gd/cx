@@ -92,12 +92,13 @@ static void test_items() {
     CHECK(status_has_item("main") && status_has_item("base: HEAD"));
     const StatusItem *base_item = status_item_starting_with("base: ");
     CHECK(base_item != nullptr && base_item->command == Command::ChooseBase && base_item->color == ThemeColor::TextDim);
-    // The one item that can be pressed looks like a control also while the pointer is elsewhere.
-    CHECK(status_control_background_count() == 1);
+    // What can be pressed looks like a control also while the pointer is elsewhere: the base item,
+    // and the button of the key list at the right end.
+    CHECK(status_control_background_count() == 2);
 
     uint32_t tab_index = open_file(directory, "poem.txt");
     draw();
-    CHECK(app.status_line.item_count > 4 && status_control_background_count() == 1);
+    CHECK(app.status_line.item_count > 4 && status_control_background_count() == 2);
     CHECK(tab_hunks_equal_git_diff(tab_index, directory, "HEAD", "poem.txt"));
     CHECK(status_has_counts(2, 2, 2) && counts_match_numstat(tab_index, directory, "HEAD", "poem.txt"));
     CHECK(status_has_item("main") && status_has_item("base: HEAD"));

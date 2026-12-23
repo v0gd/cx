@@ -144,8 +144,10 @@ Threads: AppKit owns the first thread of the process; the main loop runs on the 
 | gutter | the cells left of a view's text: line numbers and hunk markers |
 | strip | a horizontal band of controls: title strip, project strip, tab strip, find strip |
 | side panel | the area left of the editor that lists a project's files or its changed files |
-| status line | the bottom row of the window: messages, caret position, document properties |
-| popup | a bordered box drawn over everything else until it is dismissed: quick open, base picker, question |
+| status line | the bottom row of the window: messages, caret position, document properties, the `?` button of the key list |
+| popup | a bordered box drawn over everything else until it is dismissed: quick open, base picker, key list, question |
+| key list | the popup that lists every command with its keys, and the hints |
+| hint | a row of the key list that only tells of keys or pointer presses that are no command's; it cannot be executed |
 | control | a part of the UI that reacts to a press: button, toggle, text field, list row |
 | edit | one replacement of a byte range of a document: it has removed bytes and inserted bytes |
 | change | the record of an applied edit in the document's change log; how everything else follows a document |

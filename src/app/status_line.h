@@ -10,7 +10,10 @@
 struct App;
 
 // The status line is the bottom row of the window. Left: the latest message, in the text, warning
-// or error color. Right, each item separated from the next by a border, for the active tab:
+// or error color. At the right end: the `?` button, which opens the key list (app/key_list.h); it
+// looks and reacts as a button item does (status_line_add_button_item), is there with every
+// window width and takes its room before anything else gets any. Left of it, each item separated
+// from the next by a border, for the active tab:
 //   - what project_git adds (project_git_add_status_items), also when there is no tab;
 //   - the progress of the job the user waits for: "loading 43%", "saving 80%";
 //   - line and column of the main caret, "line 12, column 5", both counted from 1. The column is

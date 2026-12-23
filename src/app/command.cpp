@@ -22,6 +22,7 @@ static const char *const COMMAND_NAMES[] = {
     "quick open",
     "choose base", "next hunk", "previous hunk", "toggle ghost rows",
     "show files", "show changes",
+    "show key list",
 };
 
 constexpr uint8_t SHIFT = MODIFIER_SHIFT;
@@ -141,6 +142,7 @@ static const KeyBinding KEY_BINDINGS[] = {
     {Key::F7,        0,                 Command::NextHunk,          false},
     {Key::F7,        SHIFT,             Command::PreviousHunk,      false},
     {Key::G,         OPTION | COMMAND,  Command::ToggleGhostRows,   false},
+    {Key::F1,        0,                 Command::ShowKeyList,       false},
 };
 // clang-format on
 
@@ -254,6 +256,7 @@ void command_execute(App *app, Command command, bool should_extend_selection) {
     case Command::ToggleGhostRows: project_git_handle_command(app, command); break;
     case Command::ShowFiles:
     case Command::ShowChanges: side_panel_handle_command(app, command); break;
+    case Command::ShowKeyList: key_list_handle_command(app, command); break;
     default: break;
     }
 }

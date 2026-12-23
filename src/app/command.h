@@ -58,6 +58,8 @@ enum struct Command : uint8_t {
     // side_panel
     ShowFiles,
     ShowChanges,
+    // key_list
+    ShowKeyList,
     Count,
 };
 // clang-format on

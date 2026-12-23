@@ -239,12 +239,13 @@ static void test_controls(const char *theme_name, float scale_factor, String rep
     check_button("base button of the Changes tree", ui_id(string_literal("side panel base"), 0), false);
     CHECK(app.focus == Focus::EditorArea);
 
-    // Status line: the one item that can be pressed.
+    // Status line: the one item that can be pressed, and the button of the key list.
     draw();
     uint32_t base_item = status_item_index("base: ");
     CHECK(base_item != INVALID_INDEX);
     check_button("base item of the status line", ui_id(string_literal("status item"), base_item), false);
-    CHECK(app.focus == Focus::EditorArea);
+    check_button("key list button of the status line", ui_id(string_literal("status key list"), 0), false);
+    CHECK(app.focus == Focus::EditorArea && !app.key_list.is_open && !app.git_tables.base_picker.is_open);
 
     // Find strip: the two toggles off and on, the buttons, and the field that has the focus.
     CHECK(run("key Option+Command+F\nwait\n"));
@@ -302,6 +303,19 @@ static void test_controls(const char *theme_name, float scale_factor, String rep
     check_button("tip", ui_id(string_literal("base picker kind"), 1), is_merge_base);
     CHECK(app.focus == Focus::BasePicker);
     CHECK(run("key Escape\nwait\n"));
+
+    // Key list: its field, the selected row and another one.
+    CHECK(run("key F1\nwait\n"));
+    CHECK(app.focus == Focus::KeyList);
+    check_field("key list field", ui_id(string_literal("key list field"), 0), true);
+    check_row("selected row of the key list", ui_id(string_literal("key list row"), 0), true);
+    check_row("row of the key list", ui_id(string_literal("key list row"), 1), false);
+    CHECK(run("key Down\nwait\n"));
+    check_row("row of the key list that was selected", ui_id(string_literal("key list row"), 0), false);
+    check_row("selected row of the key list", ui_id(string_literal("key list row"), 1), true);
+    CHECK(app.focus == Focus::KeyList);
+    CHECK(run("key Escape\nwait\n"));
+    CHECK(app.focus == Focus::EditorArea);
 
     // Go to line: its field.
     CHECK(run("key Control+G\nwait\n"));

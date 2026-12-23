@@ -555,6 +555,16 @@ static void test_window(const char *theme_name, String repository, String other_
     keys("base picker", "text nothing has this\nwait\n", 1);
     CHECK(app.git_tables.base_picker.is_open && run("key Escape\nwait\n") && !app.git_tables.base_picker.is_open);
 
+    // The key list: rows of commands and hints, each of them selected once, and no row.
+    CHECK(run("key F1\nwait\n") && app.key_list.is_open);
+    visit_controls("key list");
+    keys("key list", "key Down\nwait\n", 12);
+    visit_controls("key list with a hint selected");
+    keys("key list", "text find\nwait\n", 1);
+    keys("key list", "key Down\nwait\n", 3);
+    keys("key list", "text  nothing has this\nwait\n", 1);
+    CHECK(app.key_list.is_open && app.key_list.match_count == 0 && run("key Escape\nwait\n") && !app.key_list.is_open);
+
     open_path(path_in(repository, "kept.txt"));
     CHECK(run("key Escape\nwait\n") && app.focus == Focus::EditorArea && active_file_is("kept.txt"));
     CHECK(app_document_is_unsaved(&app, active_document()) && run("key Command+W\nwait\n") && app.question.is_open);

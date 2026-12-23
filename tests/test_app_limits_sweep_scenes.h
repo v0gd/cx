@@ -26,6 +26,7 @@ enum Scene : uint32_t {
     SCENE_CLOSE_PROJECT,
     SCENE_HUNKS,
     SCENE_BASE_PICKER,
+    SCENE_KEY_LIST,
     SCENE_SIDE_PANEL,
     SCENE_SETTINGS,
     SCENE_SESSION_WRITE,
@@ -34,10 +35,9 @@ enum Scene : uint32_t {
 };
 
 static const char *const SCENE_NAMES[SCENE_COUNT] = {
-    "type",        "carets",     "clipboard",      "find",          "replace",       "go to line",
-    "soft wrap",   "glyphs",     "session start",  "command line",  "open project",  "tree open",
-    "quick open",  "save as",    "change on disk", "close tab",     "close project", "hunks",
-    "base picker", "side panel", "settings",       "session write", "quit",
+    "type",          "carets",       "clipboard",    "find",      "replace",    "go to line", "soft wrap",      "glyphs",
+    "session start", "command line", "open project", "tree open", "quick open", "save as",    "change on disk", "close tab",
+    "close project", "hunks",        "base picker",  "key list",  "side panel", "settings",   "session write",  "quit",
 };
 
 static String settings_path;
@@ -235,6 +235,15 @@ static void scene_act(uint32_t scene) {
         act("key Shift+Command+B\nwait\ntext oth\nwait\nkey Return\nwait");
         act("key Shift+Command+B\nwait\ntext v1\nwait\nkey Tab\nkey Return\nwait\nkey F7");
         act("key Shift+Command+B\nwait\nkey Down\nkey Up\nkey Escape\nwait");
+        break;
+    case SCENE_KEY_LIST:
+        act_open(sweep_path("alpha/main.cpp"));
+        // Commands chosen from the list, a word copied in the editor area, and the clipboard of
+        // the field: pasted, cut and pasted again. Soft wrap ends as it began.
+        act("key F1\nwait\ntext soft wrap\nwait\nkey Return\nwait\nkey F1\nwait\ntext duplicate\nwait\nkey Return");
+        act("key Command+Down\ntext wrap\nkey Shift+Option+Left\nkey Command+C\nkey Command+Z\nkey Command+Z\nwait");
+        act("key F1\nwait\nkey Command+V\nwait\nkey Command+A\nkey Command+X\nkey Command+V\nkey Down\nkey Escape");
+        act("key F1\nwait\ntext soft wrap\nwait\nkey Return\nwait");
         break;
     case SCENE_SIDE_PANEL:
         act("key Command+1\nwait\nkey Shift+Command+E\nkey Home\nkey Right\nkey Right\nkey Right\nwait");

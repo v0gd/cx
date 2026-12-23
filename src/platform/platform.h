@@ -31,11 +31,12 @@
 //   cx:     About cx, Hide cx (Command+H), Hide Others (Option+Command+H), Show All, Quit cx (Command+Q)
 //   Edit:   Undo, Redo, Cut, Copy, Paste, Select All, and the items the system adds
 //   Window: Minimize (Command+M), Zoom, Enter Full Screen (Control+Command+F)
-// Quit arrives as QuitRequest. An Edit item, chosen with the pointer or by its key equivalent while
-// the window has the focus, arrives as the KeyPress of that key equivalent (Command+Z,
-// Shift+Command+Z, Command+X, Command+C, Command+V, Command+A); while a system panel has the focus
-// it acts on the panel. The other key equivalents above and those of the system's items are handled
-// by the system and never arrive as KeyPress.
+//   Help:   Key List (F1), and the search field the system adds
+// Quit arrives as QuitRequest. An Edit item or Key List, chosen with the pointer or by its key
+// equivalent while the window has the focus, arrives as the KeyPress of that key equivalent
+// (Command+Z, Shift+Command+Z, Command+X, Command+C, Command+V, Command+A, F1); while a system panel
+// has the focus an Edit item acts on the panel and Key List does nothing. The other key equivalents
+// above and those of the system's items are handled by the system and never arrive as KeyPress.
 //
 // resources/Info.plist belongs to this module. It declares the bundle (identifier, name,
 // executable, package type APPL, minimum system version 14.0) and two document types with role

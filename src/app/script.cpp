@@ -77,6 +77,24 @@ bool script_parse_key(String text, Key *key, uint8_t *modifiers) {
     return script_parse_key_name(string_slice(text, offset, text.size), key);
 }
 
+void script_append_key(StringBuilder *text, Key key, uint8_t modifiers) {
+    if ((modifiers & MODIFIER_CONTROL) != 0) string_builder_append(text, string_literal("Control+"));
+    if ((modifiers & MODIFIER_OPTION) != 0) string_builder_append(text, string_literal("Option+"));
+    if ((modifiers & MODIFIER_SHIFT) != 0) string_builder_append(text, string_literal("Shift+"));
+    if ((modifiers & MODIFIER_COMMAND) != 0) string_builder_append(text, string_literal("Command+"));
+    if (key >= Key::Digit0 && key <= Key::Digit9) {
+        string_builder_append_byte(text, (uint8_t)('0' + ((uint32_t)key - (uint32_t)Key::Digit0)));
+        return;
+    }
+    for (const KeyCharacter &key_character : KEY_CHARACTERS) {
+        if (key_character.key != key) continue;
+        string_builder_append_byte(text, key_character.character);
+        return;
+    }
+    uint32_t index = (uint32_t)key < (uint32_t)Key::Count ? (uint32_t)key : 0;
+    string_builder_append(text, string_from_c_string(KEY_NAMES[index]));
+}
+
 // The next word of `line` at or behind `*offset`; empty at the end of the line.
 static String script_next_word(String line, uint64_t *offset) {
     while (*offset < line.size && line.data[*offset] == ' ') *offset += 1;

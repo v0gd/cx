@@ -6,6 +6,7 @@
 #include "app/editing.h"
 #include "app/find_strip.h"
 #include "app/job.h"
+#include "app/key_list.h"
 #include "app/project.h"
 #include "app/question.h"
 #include "app/quick_open.h"
@@ -96,6 +97,7 @@ enum struct Focus : uint8_t {
     QuickOpen,
     BasePicker,
     Question,
+    KeyList,
 };
 
 struct App {
@@ -212,6 +214,7 @@ struct App {
     Question question;
     FindStrip find_strip;
     QuickOpen quick_open;
+    KeyList key_list;
     Session session;
 };
 
@@ -230,7 +233,7 @@ struct App {
 //                  them when they are drawn in step 4. A WindowFocus that gives the window the
 //                  focus also makes every document due for a look at its file.
 //                  KeyPress, TextInput, TextComposition: offered in turn to the question popup,
-//                  quick_open, project_git (its base picker), find_strip and side_panel
+//                  quick_open, project_git (its base picker), key_list, find_strip and side_panel
 //                  (<part>_handle_key; each takes them only while it has the focus or is open).
 //                  What none takes is a command of the key table (app/command.h) or, while the
 //                  editor area has the focus, text for it (app/editing.h). A key behind a pointer event of the same frame
@@ -244,8 +247,8 @@ struct App {
 //                (app_documents_update_questions), the closing that waits for answers and saves
 //                (closing_update), editing_update (an unfinished undo), the files of documents
 //                and their reloads (app_documents_update_reload), then project_files,
-//                project_git, side_panel, find_strip, quick_open and session, in this order, the
-//                syntax states (app_documents_update_syntax), then the blinking caret. An
+//                project_git, side_panel, find_strip, quick_open, key_list and session, in this
+//                order, the syntax states (app_documents_update_syntax), then the blinking caret. An
 //                update starts jobs, applies results in steps and asks for frames
 //                (app_request_frame, app_request_frame_at); it draws nothing. A part that asked a
 //                question takes the answer in its update (question_take_answer). The syntax
@@ -257,9 +260,10 @@ struct App {
 //   4. draw      Only when something changed (is_draw_needed) or a Ui frame was begun by an event:
 //                layout, glyph_atlas_begin_frame, then the title strip, the side panel, the tab
 //                strip, the editor area of the active tab (editing_draw), the find strip, the
-//                status line, and the popups last: quick open, base picker, question. Controls
-//                react to the pointer events of this frame while they are drawn, and what they
-//                change sets is_draw_needed again for the next frame. Then platform_render.
+//                status line, and the popups last: quick open, base picker, key list, go to
+//                line, question. Controls react to the pointer events of this frame while they
+//                are drawn, and what they change sets is_draw_needed again for the next frame.
+//                Then platform_render.
 //   5. deferred  The commands controls asked for while they were drawn (app_defer_command), then
 //                the save panel of a closing (closing_save_untitled_document).
 //
@@ -276,6 +280,7 @@ struct App {
 //                  the panel's width, visibility and divider.
 //   find_strip     App.find_strip; the height of AppLayout.find_strip (find_strip_height)
 //   quick_open     App.quick_open
+//   key_list       App.key_list
 //   session        App.session
 //   question       App.question (app/question.h); every part may ask
 // Every part may set App.focus to its own value and back to EditorArea, set is_draw_needed, write

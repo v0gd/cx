@@ -78,7 +78,7 @@ enum struct PlatformTestInputKind : uint8_t {
     Scroll,             // delta_x, delta_y, is_delta_in_rows, scroll_phase, x, y
     TextInput,          // text: what an input method commits
     TextComposition,    // text, selection_offset, selection_size: what an input method marks
-    EditCommand,        // key: Z, X, C, V or A as chosen from the Edit menu; modifiers: MODIFIER_SHIFT for Redo
+    MenuItem,           // key: Z, X, C, V or A of the Edit menu (modifiers: MODIFIER_SHIFT for Redo) or F1 of Key List
     PointerLeave,
     WindowSize,         // x, y: the new size of the window's content in points
     WindowHide,         // the window leaves the screen
@@ -134,7 +134,7 @@ void platform_test_send_input(const PlatformTestInput *input);
 
 // What a key equivalent of the application's menu does with the key press it takes.
 enum struct PlatformTestMenuEffect : uint8_t {
-    KeyPress, // the application gets the KeyPress of the key equivalent: the items of the Edit menu
+    KeyPress, // the application gets the KeyPress of the key equivalent: the items of the Edit menu, Key List
     QuitRequest,
     System, // the system acts and the application is not told: hide, minimize, full screen
 };

@@ -101,12 +101,18 @@ CX_TEST_WINDOW=1 build/test_platform_window_keys
 | Option+Command+Z | toggle soft line wrap |
 | Command+=, Command+-, Command+0 | font size up, down, back to the theme's |
 | Command+, | open the settings file |
+| F1, the `?` button at the right end of the status line, or Key List in the Help menu | the key list: every command with its keys, and what else this section says; typing filters it, Return executes the selected command |
+| **Pointer** | |
+| press, Shift+press, Option+press | place the caret; extend the selection; add a caret |
+| double press, triple press, drag | select the word; select the line; select from the place of the press |
+| press in the gutter | select the line; a drag selects lines |
 
-In a popup (quick open, base picker, go to line), Up, Down, PageUp, PageDown, Command+Up and
-Command+Down move the selected row, Return takes it, and Escape or the key of the popup's command
-closes it. In the side panel, the arrows move the selected row and expand or collapse a directory,
-Return opens a file, and Escape gives the focus back to the editor. A question is answered with
-Return (the default button), Escape (the last button) or the first letter of a label.
+In a popup (quick open, base picker, key list, go to line), Up, Down, PageUp, PageDown, Command+Up
+and Command+Down move the selected row, Return takes it, and Escape or the key of the popup's
+command closes it. In the side panel, Up and Down move the selected row, Left and Right collapse
+and expand a directory, Return opens a file, and Escape gives the focus back to the editor. A
+question is answered with Return (the default button), Escape (the last button) or the
+first letter of a label.
 
 Return between a pair of brackets opens a block with the caret one level deeper, and a closing
 bracket typed behind nothing but indentation removes one level. Plain text gets neither.

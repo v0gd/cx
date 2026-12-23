@@ -393,7 +393,7 @@ static NSMenuItem *menu_add_item(NSMenu *menu, NSString *title, SEL action, NSSt
     return item;
 }
 
-// The menu bar with its menus in the order application, Edit, Window.
+// The menu bar with its menus in the order application, Edit, Window, Help.
 static NSMenu *menu_bar_make() {
     NSMenu *menu_bar = [[NSMenu alloc] initWithTitle:@""];
     NSMenu *application_menu = menu_add_submenu(menu_bar, @"cx");
@@ -421,13 +421,20 @@ static NSMenu *menu_bar_make() {
     menu_add_item(window_menu, @"Zoom", @selector(performZoom:), @"", 0);
     menu_add_item(window_menu, @"Enter Full Screen", @selector(toggleFullScreen:), @"f",
                   NSEventModifierFlagControl | NSEventModifierFlagCommand);
+
+    NSMenu *help_menu = menu_add_submenu(menu_bar, @"Help");
+    unichar key_list_character = NSF1FunctionKey;
+    menu_add_item(help_menu, @"Key List", @selector(showKeyList:),
+                  [NSString stringWithCharacters:&key_list_character length:1], 0);
     return menu_bar;
 }
 
 static void menu_bar_create() {
     NSMenu *menu_bar = menu_bar_make();
+    NSArray<NSMenuItem *> *menus = menu_bar.itemArray;
     NSApp.mainMenu = menu_bar;
-    NSApp.windowsMenu = menu_bar.itemArray.lastObject.submenu;
+    NSApp.windowsMenu = menus[menus.count - 2].submenu;
+    NSApp.helpMenu = menus.lastObject.submenu;
 }
 
 uint32_t platform_test_menu_keys(PlatformTestMenuKey *menu_keys, uint32_t capacity) {
@@ -443,6 +450,8 @@ uint32_t platform_test_menu_keys(PlatformTestMenuKey *menu_keys, uint32_t capaci
                     uint32_t character = [key_equivalent characterAtIndex:0];
                     NSEventModifierFlags flags = item.keyEquivalentModifierMask;
                     menu_key->key = key_equivalent.length == 1 ? platform_key_from_character(character) : Key::None;
+                    if (key_equivalent.length == 1 && character >= NSF1FunctionKey && character <= NSF12FunctionKey)
+                        menu_key->key = (Key)((uint32_t)Key::F1 + (character - NSF1FunctionKey));
                     // An uppercase letter as key equivalent asks for Shift.
                     if ((flags & NSEventModifierFlagShift) != 0 || (character >= 'A' && character <= 'Z'))
                         menu_key->modifiers |= MODIFIER_SHIFT;
@@ -450,10 +459,11 @@ uint32_t platform_test_menu_keys(PlatformTestMenuKey *menu_keys, uint32_t capaci
                     if ((flags & NSEventModifierFlagOption) != 0) menu_key->modifiers |= MODIFIER_OPTION;
                     if ((flags & NSEventModifierFlagCommand) != 0) menu_key->modifiers |= MODIFIER_COMMAND;
                     SEL action = item.action;
-                    bool is_edit_action = action == @selector(undo:) || action == @selector(redo:) ||
-                                          action == @selector(cut:) || action == @selector(copy:) ||
-                                          action == @selector(paste:) || action == @selector(selectAll:);
-                    menu_key->effect = is_edit_action
+                    bool is_key_press_action = action == @selector(undo:) || action == @selector(redo:) ||
+                                               action == @selector(cut:) || action == @selector(copy:) ||
+                                               action == @selector(paste:) || action == @selector(selectAll:) ||
+                                               action == @selector(showKeyList:);
+                    menu_key->effect = is_key_press_action
                                            ? PlatformTestMenuEffect::KeyPress
                                            : (action == @selector(requestQuit:) ? PlatformTestMenuEffect::QuitRequest
                                                                                 : PlatformTestMenuEffect::System);
