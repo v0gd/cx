@@ -65,6 +65,9 @@ constexpr uint32_t UI_ITEM_LIMIT = 1u << 14;
 constexpr uint32_t UI_POINTER_EVENT_LIMIT = 256;
 // Items scrolled in one frame; the scrolling of a further item in the same frame is dropped.
 constexpr uint32_t UI_SCROLL_TARGET_LIMIT = 16;
+// Points (GlyphAtlas.scale_factor pixels each) that a scroll gesture moves along one of the two
+// axes before its axis is decided (ui_handle_event).
+constexpr float UI_SCROLL_AXIS_DISTANCE = 4.0f;
 
 struct UiItem {
     uint64_t id;           // 0: nobody's, in place of the controls beyond UI_ITEM_LIMIT
@@ -97,6 +100,12 @@ struct UiScrollTarget {
     float delta_y;
 };
 
+enum struct UiScrollAxis : uint8_t {
+    Undecided,
+    Horizontal,
+    Vertical,
+};
+
 struct Ui {
     DrawList *draw_list;
     GlyphAtlas *atlas;
@@ -123,6 +132,10 @@ struct Ui {
     // of the content its fractions refer to, where that can change under a drag (ui_scrollbar_is_dragged).
     double pressed_scroll_extent;
     uint64_t scroll_gesture_item_id;   // the item a scroll gesture began on, until its momentum ends
+    UiScrollAxis scroll_gesture_axis;   // the axis that gesture keeps to
+    // What the deltas of that gesture add up to, up to the event that decided its axis, in pixels.
+    float scroll_gesture_delta_x;
+    float scroll_gesture_delta_y;
 
     // At the limit a Move replaces the last event when that is a Move and otherwise takes the place
     // of the oldest Move, as a Press or Release does; a Press or Release is never dropped (see
@@ -158,12 +171,22 @@ void ui_begin_frame(Ui *ui, DrawList *draw_list, GlyphAtlas *atlas, const Theme 
 // PointerPress, PointerRelease, PointerMove, PointerLeave, Scroll and WindowFocus; other kinds are
 // ignored. The left button captures: from its press to its release every pointer event goes to the
 // item it was pressed on, and its release goes nowhere when it was pressed on no item. The other
-// buttons do not capture. A scroll gesture goes to the scrollable item it began on. When the
-// window loses the focus, a held item is let go without being activated: it gets a Release that
-// is not over it, at the place of the pointer. Its real release may never arrive (a system panel
-// or another window took it), and one that does arrive goes nowhere. A press of the left button
-// that arrives while it is held all the same begins anew on the item under the pointer; the item
-// held before gets no Release.
+// buttons do not capture. When the window loses the focus, a held item is let go without being
+// activated: it gets a Release that is not over it, at the place of the pointer. Its real release
+// may never arrive (a system panel or another window took it), and one that does arrive goes
+// nowhere. A press of the left button that arrives while it is held all the same begins anew on
+// the item under the pointer; the item held before gets no Release.
+//
+// A scroll gesture (the events from a Begin up to the next Begin, so with its momentum) goes to
+// the scrollable item it began on and keeps to one axis, so that fingers that move down a
+// trackpad do not move the content sideways as well. The axis is decided by the first event with
+// which the deltas of the gesture add up to UI_SCROLL_AXIS_DISTANCE points or more along one of
+// the axes, in either direction: it is the axis along which they add up to more, the vertical
+// axis when they add up to the same along both. Until then an event scrolls by its vertical delta
+// alone, so that the common gesture is not held up. The event that decides for the horizontal
+// axis scrolls by what the horizontal deltas add up to with its own, and from the decision on
+// each event scrolls by its delta along the axis alone. A Scroll that belongs to no gesture
+// (ScrollPhase::Single) scrolls by both of its deltas.
 //
 // Returns false, having changed nothing, only for a Press, a Release or a loss of the focus with
 // an item held, when the frame already holds UI_POINTER_EVENT_LIMIT presses and releases: the

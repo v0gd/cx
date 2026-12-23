@@ -13,7 +13,8 @@
 // held against what the contract in app/editor_area.h promises, from the draw list: the strip of
 // the scrollbar never has a glyph in it, the scrollbar is there exactly while the view is
 // scrolled sideways or a row of the frame is wider than the viewport, and its thumb stands for
-// the cells that are known.
+// the cells that are known. Scroll events and scroll gestures end where those cells end, and a
+// gesture down the document moves nothing sideways.
 
 static void draw() {
     app.is_draw_needed = true;
@@ -40,12 +41,18 @@ struct AreaLook {
     Rectangle thumb;
     float first_cell;
     uint64_t top_line;
+    // Of a document whose lines the test knows: the cells of the widest of the rows that are
+    // certainly in the frame, and of those that may be, which are the row that is cut by the
+    // bottom of the viewport and one more while the top row is partly scrolled out.
+    uint32_t certain_widest_cell_count;
+    uint32_t possible_widest_cell_count;
 };
 
 static uint64_t frame_count;
 static uint64_t shown_frame_count;
 static uint64_t hidden_frame_count;
 static uint64_t thumb_checked_count;
+static uint64_t ended_scroll_count;
 
 static uint64_t scrollbar_id() {
     return ui_id(string_literal("editor area horizontal scrollbar"),
@@ -65,6 +72,17 @@ static AreaLook area_look(bool is_dragged) {
     look.first_cell = look.view->scroll.first_cell;
     look.top_line = document_line_at_offset(document, minimum(look.view->scroll.top_offset, document->size));
     const EditorAreaGeometry *geometry = &look.geometry;
+    uint32_t widest[3] = {};
+    for (uint64_t line = look.top_line; line < look.top_line + geometry->viewport_row_count + 2 && line < known_line_count;
+         line += 1) {
+        for (uint32_t extra = 0; extra < 3; extra += 1) {
+            if (line < look.top_line + geometry->viewport_row_count + extra) {
+                widest[extra] = maximum(widest[extra], known_line_cells[line]);
+            }
+        }
+    }
+    look.certain_widest_cell_count = widest[0];
+    look.possible_widest_cell_count = widest[2];
     Rectangle strip = geometry->horizontal_scrollbar;
     Rectangle area = app.layout.editor_area;
     frame_count += 1;
@@ -138,19 +156,8 @@ static AreaLook area_look(bool is_dragged) {
     if (!look.has_item) CHECK(!look.has_thumb);
 
     if (known_line_count == 0) return look;
-    // The rows that are certainly in the frame, and those that may be: the row that is cut by the
-    // bottom of the viewport, and one more while the top row is partly scrolled out.
-    uint32_t widest[3] = {};
-    for (uint64_t line = look.top_line; line < look.top_line + geometry->viewport_row_count + 2 && line < known_line_count;
-         line += 1) {
-        for (uint32_t extra = 0; extra < 3; extra += 1) {
-            if (line < look.top_line + geometry->viewport_row_count + extra) {
-                widest[extra] = maximum(widest[extra], known_line_cells[line]);
-            }
-        }
-    }
-    uint32_t certain_widest = widest[0];
-    uint32_t possible_widest = widest[2];
+    uint32_t certain_widest = look.certain_widest_cell_count;
+    uint32_t possible_widest = look.possible_widest_cell_count;
     uint32_t viewport_cells = geometry->viewport_cell_count;
     if (!is_dragged) {
         if (look.first_cell > 0.0f || certain_widest > viewport_cells) {
@@ -235,8 +242,23 @@ static void pointer(PlatformEventKind kind, float x, float y) {
     draw();
 }
 
+// What scroll input of `cell_delta` cells to the right did to the view that `before` shows
+// ("Scrolling" at editor_area_update): it went that far, but not beyond the cell that has the cell
+// behind the end of the widest row of the frame as the last one in view, and from further right
+// than that not at all.
+static void check_scroll_to_the_right(const AreaLook *before, const AreaLook *after, float cell_delta) {
+    float viewport_cells = (float)maximum<uint32_t>(before->geometry.viewport_cell_count, 1);
+    float lowest_end = maximum((float)(before->certain_widest_cell_count + 1) - viewport_cells, before->first_cell);
+    float highest_end = maximum((float)(before->possible_widest_cell_count + 1) - viewport_cells, before->first_cell);
+    float wanted = before->first_cell + cell_delta;
+    CHECK(after->first_cell >= minimum(wanted, lowest_end) - 0.01f);
+    CHECK(after->first_cell <= minimum(wanted, highest_end) + 0.01f);
+    CHECK(after->top_line == before->top_line);
+    if (wanted > highest_end + 0.01f) ended_scroll_count += 1;
+}
+
 // Scrolls down the document and sideways with scroll events and checks every frame: the
-// scrollbar comes and goes with the rows in view.
+// scrollbar comes and goes with the rows in view, and no event scrolls past their ends.
 static void test_shown_while_a_row_is_wider(float scale_factor, float font_size) {
     char settings[128];
     snprintf(settings, sizeof(settings), "restore_session = false\nwrap_lines = false\nfont_size = %g\n", (double)font_size);
@@ -272,15 +294,111 @@ static void test_shown_while_a_row_is_wider(float scale_factor, float font_size)
             // Back to the left edge, so that the scrollbar can go away.
             snprintf(text, sizeof(text), "move %u %u\nscroll 1000000 0\nwait\n", (uint32_t)x, (uint32_t)y);
         }
+        AreaLook before = look;
         CHECK(run(text));
         draw();
         look = area_look(false);
+        if (choice == 4 || choice == 5) {
+            check_scroll_to_the_right(&before, &look, (float)(cells / (double)app.ui.metrics.cell_width));
+        }
         if (look.top_line + look.geometry.viewport_row_count + 2 >= known_line_count) {
             CHECK(run("key Command+Up\nwait\n"));
             draw();
-            area_look(false);
+            look = area_look(false);
         }
     }
+    app_end();
+}
+
+// The events of one scroll gesture over the middle of the viewport, a frame each: `step_count`
+// events of (delta_x, delta_y) pixels, the End, and `momentum_count` events of the same deltas.
+static void gesture(const AreaLook *look, double delta_x, double delta_y, uint32_t step_count, uint32_t momentum_count) {
+    char text[160];
+    snprintf(text, sizeof(text), "move %g %g\n", (double)(look->geometry.viewport.x + look->geometry.viewport.width / 2.0f),
+             (double)(look->geometry.viewport.y + look->geometry.viewport.height / 2.0f));
+    CHECK(run(text));
+    for (uint32_t step = 0; step < step_count + 1 + momentum_count; step += 1) {
+        const char *phase = step == 0 ? "begin" : step < step_count ? "continue" : step == step_count ? "end" : "momentum";
+        bool is_end = step == step_count;
+        snprintf(text, sizeof(text), "scroll %g %g %s\nwait\n", is_end ? 0.0 : delta_x, is_end ? 0.0 : delta_y, phase);
+        CHECK(run(text));
+        draw();
+        area_look(false);
+    }
+}
+
+// Scroll gestures as fingers on a trackpad make them, with movement along both axes in every
+// event: down the document nothing moves sideways, whether the rows fit or not, and sideways
+// the view goes to the ends of the rows in view and not up or down.
+static void test_gestures(float scale_factor) {
+    write_settings("restore_session = false\nwrap_lines = false\n");
+    char name[64];
+    snprintf(name, sizeof(name), "gestures_%u.txt", (uint32_t)scale_factor);
+    String path = known_file_create(name, 260);
+    app_begin((uint32_t)(900.0f * scale_factor), (uint32_t)(420.0f * scale_factor), scale_factor, &path, 1);
+    if (app.is_side_panel_visible) CHECK(run("key Command+B\nwait\n"));
+    draw();
+    AreaLook look = area_look(false);
+    float cell_width = app.ui.metrics.cell_width;
+    float cell_height = app.ui.metrics.cell_height;
+    uint32_t viewport_cells = look.geometry.viewport_cell_count;
+    // The first twenty lines fit: a gesture down them with a third as much movement sideways,
+    // one way and the other, scrolls down and nowhere else.
+    CHECK(look.possible_widest_cell_count <= viewport_cells && look.top_line == 0 && !look.has_thumb);
+    gesture(&look, -(double)cell_height / 3.0, -(double)cell_height, 2, 1);
+    look = area_look(false);
+    CHECK(look.first_cell == 0.0f && look.top_line == 3 && !look.has_thumb);
+    gesture(&look, (double)cell_height / 3.0, (double)cell_height, 2, 1);
+    look = area_look(false);
+    CHECK(look.first_cell == 0.0f && look.top_line == 0 && !look.has_thumb);
+    // And one that goes sideways there has nothing to go to.
+    gesture(&look, -40.0 * (double)cell_width, -(double)cell_height / 3.0, 3, 2);
+    look = area_look(false);
+    CHECK(look.first_cell == 0.0f && look.top_line == 0 && !look.has_thumb);
+
+    // Down to lines of 130 cells and more, where the same gestures down leave the view at the
+    // cell it is at: at cell 0, and at the cell a gesture sideways has taken it to.
+    char text[64];
+    snprintf(text, sizeof(text), "scroll 0 %g\nwait\n", -84.0 * (double)cell_height);
+    CHECK(run(text));
+    draw();
+    look = area_look(false);
+    CHECK(look.top_line == 84 && look.certain_widest_cell_count > viewport_cells + 60 && look.has_thumb);
+    gesture(&look, -(double)cell_height / 3.0, -(double)cell_height, 2, 1);
+    look = area_look(false);
+    CHECK(look.first_cell == 0.0f && look.top_line == 87);
+    AreaLook before = look;
+    gesture(&look, -10.0 * (double)cell_width, (double)cell_height / 3.0, 2, 1);
+    look = area_look(false);
+    // The vertical deltas in front of the decision scroll, the later ones do not: here the first
+    // event decides.
+    CHECK(look.first_cell == 30.0f && look.top_line == before.top_line);
+    gesture(&look, (double)cell_height / 3.0, -(double)cell_height, 2, 1);
+    look = area_look(false);
+    CHECK(look.first_cell == 30.0f && look.top_line == 90);
+    gesture(&look, -(double)cell_height / 3.0, (double)cell_height, 2, 1);
+    look = area_look(false);
+    CHECK(look.first_cell == 30.0f && look.top_line == 87);
+    // Sideways further than the rows reach: to their end.
+    before = look;
+    gesture(&look, -100.0 * (double)cell_width, 0.0, 4, 0);
+    look = area_look(false);
+    check_scroll_to_the_right(&before, &look, 400.0f);
+    float end_cell = look.first_cell;
+    CHECK(end_cell > 60.0f);
+    // Back by twenty cells, and to the right again by a gesture of one pixel with a momentum of
+    // thirty more: once it has moved the distance it scrolls by all of them.
+    gesture(&look, 20.0 * (double)cell_width, 0.0, 1, 0);
+    look = area_look(false);
+    CHECK(fabsf(look.first_cell - (end_cell - 20.0f)) < 0.01f);
+    gesture(&look, -1.0, 0.0, 1, 30);
+    look = area_look(false);
+    CHECK(fabsf(look.first_cell - (end_cell - 20.0f + 31.0f / cell_width)) < 0.01f);
+    // The momentum of a longer one ends where the rows end.
+    gesture(&look, -5.0 * (double)cell_width, 0.0, 1, 30);
+    look = area_look(false);
+    CHECK(fabsf(look.first_cell - end_cell) < 0.01f && look.top_line == before.top_line);
+    CHECK(!app_document_is_unsaved(&app, active_document()));
     app_end();
 }
 
@@ -453,8 +571,7 @@ static void test_soft_wrap_while_scrolled() {
 }
 
 // A line of megabytes: its rows are segments, each as wide as a segment has bytes. The scrollbar
-// knows the rows of the frame, and where the view is scrolled further than they reach, to the
-// right edge of the viewport.
+// knows the rows of the frame, and scroll events end where those rows end.
 static void test_line_of_megabytes() {
     write_settings("restore_session = false\nwrap_lines = false\n");
     known_line_count = 0;
@@ -471,7 +588,7 @@ static void test_line_of_megabytes() {
     AreaLook look = area_look(false);
     Rectangle strip = look.geometry.horizontal_scrollbar;
     CHECK(look.has_thumb && look.first_cell == 0.0f);
-    // The rows are SEGMENT_SIZE_LIMIT cells wide: the thumb is as small as it gets, at the left end.
+    // The rows are SEGMENT_STRIDE cells wide: the thumb is as small as it gets, at the left end.
     CHECK(look.thumb.x == strip.x && look.thumb.width == app.ui.metrics.row_height);
     // To the end of the document and to the end of its long line, which is the end of a row
     // wider than the viewport: the view scrolls to the caret and the thumb goes with it.
@@ -479,12 +596,17 @@ static void test_line_of_megabytes() {
     draw();
     look = area_look(false);
     CHECK(look.has_thumb && look.first_cell > 0.0f);
-    // Scrolled as far to the right as the view goes: the track ends at the right edge of the viewport.
-    script("move %g %g\nscroll -9000000 0\nwait\n", (double)(look.geometry.viewport.x + 50.0f),
-           (double)(look.geometry.viewport.y + 50.0f));
-    look = area_look(false);
-    CHECK(look.first_cell > (float)SEGMENT_SIZE_LIMIT && look.has_thumb);
-    CHECK(fabsf(look.thumb.x + look.thumb.width - (strip.x + strip.width)) <= 1.0f);
+    // Scrolled as far to the right as scroll events go: the cell behind the end of the rows, which
+    // are segments of SEGMENT_STRIDE letters, is the last one in view, and the thumb is at the end
+    // of the track.
+    for (uint32_t pass = 0; pass < 2; pass += 1) {
+        script("move %g %g\nscroll -9000000 0\nwait\n", (double)(look.geometry.viewport.x + 50.0f),
+               (double)(look.geometry.viewport.y + 50.0f));
+        look = area_look(false);
+        float first_cell_limit = (float)(SEGMENT_STRIDE + 1 - look.geometry.viewport_cell_count);
+        CHECK(fabsf(look.first_cell - first_cell_limit) < 0.01f && look.has_thumb);
+        CHECK(fabsf(look.thumb.x + look.thumb.width - (strip.x + strip.width)) <= 1.0f);
+    }
     // Dragged back to the left end.
     float grab_x = look.thumb.x + look.thumb.width / 2.0f;
     float y = strip.y + strip.height / 2.0f;
@@ -557,6 +679,8 @@ int main() {
     test_shown_while_a_row_is_wider(2.0f, 13.0f);
     test_shown_while_a_row_is_wider(1.0f, FONT_SIZE_MINIMUM);
     test_shown_while_a_row_is_wider(1.0f, 40.0f);
+    test_gestures(1.0f);
+    test_gestures(2.0f);
     test_drags_and_presses("dark", 1.0f, "horizontal_scrollbar_edges_dark");
     test_drags_and_presses("light", 2.0f, "horizontal_scrollbar_edges_light_2x");
     test_soft_wrap_while_scrolled();
@@ -567,7 +691,8 @@ int main() {
     printf("%llu frames: the scrollbar had to be there in %llu and had to be away in %llu; %llu thumbs measured\n",
            (unsigned long long)frame_count, (unsigned long long)shown_frame_count, (unsigned long long)hidden_frame_count,
            (unsigned long long)thumb_checked_count);
-    CHECK(shown_frame_count > 500 && hidden_frame_count > 50 && thumb_checked_count > 500);
+    printf("%llu scroll events to the right asked for more than the rows had\n", (unsigned long long)ended_scroll_count);
+    CHECK(shown_frame_count > 500 && hidden_frame_count > 50 && thumb_checked_count > 500 && ended_scroll_count > 50);
     CHECK(unlink(test_c_string(test_user_path(&files, "settings/settings"))) == 0);
     test_files_end(&files);
     return test_finish("app_horizontal_scrollbar_edges");

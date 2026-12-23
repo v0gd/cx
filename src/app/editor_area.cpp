@@ -1151,13 +1151,18 @@ static float area_drag_cell_delta_limit(const AreaFrame *frame, float pointer_y)
 }
 
 // The cells of the widest of the rows of the frame, as far as EDITOR_AREA_WIDEST_ROW_WORK_LIMIT
-// lets them be measured. O(bytes of the rows) within that limit.
-static uint32_t area_widest_row_cell_count(const AreaFrame *frame) {
+// lets them be measured; `are_all_rows_measured` tells whether that was all of them.
+// O(bytes of the rows) within that limit.
+static uint32_t area_widest_row_cell_count(const AreaFrame *frame, bool *are_all_rows_measured) {
     uint8_t buffer[SEGMENT_SIZE_LIMIT];
     uint32_t widest_cell_count = 0;
     uint64_t work = 0;
+    *are_all_rows_measured = true;
     for (uint32_t row_index = 0; row_index < frame->row_count; row_index += 1) {
-        if (work >= EDITOR_AREA_WIDEST_ROW_WORK_LIMIT) break;
+        if (work >= EDITOR_AREA_WIDEST_ROW_WORK_LIMIT) {
+            *are_all_rows_measured = false;
+            break;
+        }
         String text = layout_row_text(&frame->layout, &frame->rows[row_index].row, buffer);
         uint32_t size = (uint32_t)text.size;
         uint32_t offset = 0;
@@ -1179,6 +1184,19 @@ static uint32_t area_widest_row_cell_count(const AreaFrame *frame) {
     return widest_cell_count;
 }
 
+// The most cells that scroll input scrolls to the right ("Scrolling" at editor_area_update).
+// O(bytes of the rows) within EDITOR_AREA_WIDEST_ROW_WORK_LIMIT.
+static float area_scroll_cell_delta_limit(const AreaFrame *frame) {
+    bool are_all_rows_measured = false;
+    uint32_t widest_cell_count = area_widest_row_cell_count(frame, &are_all_rows_measured);
+    if (!are_all_rows_measured) return (float)VIEW_FIRST_CELL_LIMIT;
+    float first_cell = frame->area->view->scroll.first_cell;
+    // Also true for a NaN.
+    if (!(first_cell > 0.0f)) first_cell = 0.0f;
+    float first_cell_limit = (float)(widest_cell_count + 1) - (float)maximum<uint32_t>(frame->viewport_cell_count, 1);
+    return maximum(first_cell_limit - first_cell, 0.0f);
+}
+
 // The horizontal scrollbar ("Horizontal scrollbar" in app/editor_area.h): decides whether it is
 // shown, draws it and scrolls the view to where its thumb was dragged. True when the view scrolled.
 static bool area_update_horizontal_scrollbar(const AreaFrame *frame, uint64_t id) {
@@ -1198,7 +1216,8 @@ static bool area_update_horizontal_scrollbar(const AreaFrame *frame, uint64_t id
     bool is_dragged = ui_scrollbar_is_dragged(ui, scrollbar_id);
     double extent = ui->pressed_scroll_extent;
     if (!is_dragged || !(extent > viewport_cell_count)) {
-        uint32_t widest_cell_count = area_widest_row_cell_count(frame);
+        bool are_all_rows_measured = false;
+        uint32_t widest_cell_count = area_widest_row_cell_count(frame, &are_all_rows_measured);
         if (!is_dragged && !(first_cell > 0.0) && widest_cell_count <= frame->viewport_cell_count) return false;
         extent = maximum((double)widest_cell_count + 1.0, first_cell + viewport_cell_count);
         if (ui->pressed_item_id == scrollbar_id) ui->pressed_scroll_extent = extent;
@@ -1292,8 +1311,12 @@ EditorAreaResult editor_area_update(Ui *ui, uint64_t id, EditorArea *area, const
     float scroll_delta_x = 0.0f;
     float scroll_delta_y = 0.0f;
     if (ui_item_scroll(ui, id, &scroll_delta_x, &scroll_delta_y)) {
-        view_scroll_by(view, &frame.layout, -scroll_delta_y / frame.cell_height, -scroll_delta_x / frame.cell_width,
-                       frame.viewport_row_count, frame.viewport_cell_count);
+        float cell_delta = -scroll_delta_x / frame.cell_width;
+        if (cell_delta > 0.0f && frame.layout.wrap_cell_count == 0) {
+            cell_delta = minimum(cell_delta, area_scroll_cell_delta_limit(&frame));
+        }
+        view_scroll_by(view, &frame.layout, -scroll_delta_y / frame.cell_height, cell_delta, frame.viewport_row_count,
+                       frame.viewport_cell_count);
     }
     bool is_dragging = state.is_pressed && view->pointer_press_count != 0 && frame.row_count > 0;
     if (is_dragging) {

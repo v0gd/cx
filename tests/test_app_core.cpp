@@ -90,6 +90,7 @@ static void test_script_steps() {
     CHECK(run_fails_with("press 10", "line 1: a pointer step needs <x> <y>: press 10"));
     CHECK(run_fails_with("press 10 10 7", "line 1: unknown count, button or modifier: press 10 10 7"));
     CHECK(run_fails_with("scroll up", "line 1: scroll needs <delta_x> <delta_y>: scroll up"));
+    CHECK(run_fails_with("scroll 1 2 sideways", "line 1: unknown scroll phase: scroll 1 2 sideways"));
     CHECK(run_fails_with("resize 0 10", "line 1: resize needs <width> <height> of 1 to 16384 pixels: resize 0 10"));
     CHECK(run_fails_with("frame /nonexistent-directory/frame.png",
                          "line 1: the frame could not be saved to /nonexistent-directory/frame.png"));

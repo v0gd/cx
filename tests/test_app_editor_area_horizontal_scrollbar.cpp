@@ -2,7 +2,8 @@
 
 // The horizontal scrollbar of the editor area ("Horizontal scrollbar" in app/editor_area.h): when
 // it is shown, what its track and thumb stand for, that a drag of the thumb scrolls the view and
-// keeps to the pointer, and that nothing of the rows is drawn where it has its room.
+// keeps to the pointer, that nothing of the rows is drawn where it has its room, and that scroll
+// input ends where its track ends.
 
 constexpr uint32_t ROW_COUNT = 20;
 constexpr uint32_t CELL_COUNT = 60;
@@ -365,6 +366,193 @@ static void test_dragging() {
     arena_destroy(&arena);
 }
 
+// A Scroll over the viewport that is no gesture: it scrolls by both of its deltas.
+static PlatformEvent scroll_event(const Fixture *fixture, float delta_x, float delta_y) {
+    PlatformEvent event = {};
+    event.kind = PlatformEventKind::Scroll;
+    event.scroll_phase = ScrollPhase::Single;
+    event.x = fixture->geometry.viewport.x + 20.0f;
+    event.y = fixture->geometry.viewport.y + 20.0f;
+    event.delta_x = delta_x;
+    event.delta_y = delta_y;
+    return event;
+}
+
+static uint64_t top_line(const Fixture *fixture) {
+    return document_line_at_offset(&fixture->document, fixture->view.scroll.top_offset);
+}
+
+static bool is_near(float value, float expected) {
+    return fabsf(value - expected) < 0.001f;
+}
+
+// Scroll input goes to the right until the cell behind the end of the widest row of the frame is
+// the last whole cell in view, which is where the track ends, and from further right it only
+// goes back ("Scrolling" at editor_area_update).
+static void test_scroll_input_ends_at_the_rows() {
+    Arena arena = arena_create(4 << 20);
+    Fixture fixture = {};
+    fixture_create(&fixture, 1.0f, text_with_a_wide_line(&arena, 200), Language::PlainText);
+    fixture_set_rectangle(&fixture);
+    fixture_frame(&fixture);
+    float cell_width = fixture.ui.metrics.cell_width;
+    float cell_height = fixture.ui.metrics.cell_height;
+    double extent = (double)WIDE_CELL_COUNT + 1.0;
+    float first_cell_limit = (float)(WIDE_CELL_COUNT + 1 - CELL_COUNT);
+
+    // Rows that fit: nothing moves sideways, by a part of a cell or by a million cells, alone or
+    // on the way down, and the view scrolls down all the same.
+    const float deltas[] = {-0.5f, -cell_width, -500.0f, -1.0e6f * cell_width, -INFINITY};
+    for (float delta : deltas) {
+        PlatformEvent scroll = scroll_event(&fixture, delta, 0.0f);
+        EditorAreaResult result = fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(!result.did_scroll && fixture.view.scroll.first_cell == 0.0f && top_line(&fixture) == 0);
+        CHECK(!scrollbar_is_shown(&fixture) && strip_is_empty(&fixture));
+    }
+    PlatformEvent scroll = scroll_event(&fixture, -500.0f, -3.0f * cell_height);
+    EditorAreaResult result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(result.did_scroll && fixture.view.scroll.first_cell == 0.0f && top_line(&fixture) == 3);
+    scroll = scroll_event(&fixture, 500.0f, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(!result.did_scroll && fixture.view.scroll.first_cell == 0.0f);
+
+    // The wide line in view: by cells and parts of them up to the cell behind its end, where the
+    // thumb is at the end of the track, and no further.
+    frame_at_line(&fixture, WIDE_LINE - 3, 0.0f);
+    scroll = scroll_event(&fixture, -100.0f * cell_width, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(result.did_scroll && is_near(fixture.view.scroll.first_cell, 100.0f));
+    scroll = scroll_event(&fixture, -0.25f * cell_width, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, 100.25f));
+    scroll = scroll_event(&fixture, -(first_cell_limit - 100.5f) * cell_width, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, first_cell_limit - 0.25f));
+    scroll = scroll_event(&fixture, -cell_width, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(result.did_scroll && is_near(fixture.view.scroll.first_cell, first_cell_limit));
+    for (float delta : deltas) {
+        scroll = scroll_event(&fixture, delta, 0.0f);
+        fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(is_near(fixture.view.scroll.first_cell, first_cell_limit) && top_line(&fixture) == WIDE_LINE - 3);
+        CHECK(strip_shows(&fixture, (double)fixture.view.scroll.first_cell, extent));
+    }
+    StripLook look = strip_look(&fixture);
+    Rectangle track = fixture.geometry.horizontal_scrollbar;
+    CHECK(look.thumb.x + look.thumb.width == track.x + track.width);
+    // Several events in one frame end there too.
+    PlatformEvent events[3] = {scroll_event(&fixture, 50.0f * cell_width, 0.0f),
+                               scroll_event(&fixture, -400.0f * cell_width, 0.0f),
+                               scroll_event(&fixture, -400.0f * cell_width, 0.0f)};
+    fixture_frame_with_events(&fixture, events, 3);
+    CHECK(is_near(fixture.view.scroll.first_cell, first_cell_limit));
+    // Back to the left it goes freely, and down to cell 0.
+    scroll = scroll_event(&fixture, 30.0f * cell_width, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(result.did_scroll && is_near(fixture.view.scroll.first_cell, first_cell_limit - 30.0f));
+    scroll = scroll_event(&fixture, 1.0e6f, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(fixture.view.scroll.first_cell == 0.0f);
+
+    // The widest row of the frame decides, wherever it stands: as the last row and as the first
+    // one it lets the view go to its end, and one row further up or down there is nothing to go to.
+    const uint32_t lines_with_the_wide_row[] = {WIDE_LINE - ROW_COUNT + 1, WIDE_LINE};
+    for (uint32_t line : lines_with_the_wide_row) {
+        frame_at_line(&fixture, line, 0.0f);
+        scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+        fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(is_near(fixture.view.scroll.first_cell, first_cell_limit));
+    }
+    const uint32_t lines_without_the_wide_row[] = {WIDE_LINE - ROW_COUNT, WIDE_LINE + 1};
+    for (uint32_t line : lines_without_the_wide_row) {
+        frame_at_line(&fixture, line, 0.0f);
+        scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+        result = fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(!result.did_scroll && fixture.view.scroll.first_cell == 0.0f);
+    }
+    // The rows as they are before the event scrolls: one that brings the wide line into view
+    // does not yet go sideways, and one that takes it out of view still does.
+    frame_at_line(&fixture, WIDE_LINE - ROW_COUNT, 0.0f);
+    scroll = scroll_event(&fixture, -40.0f * cell_width, -cell_height);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(fixture.view.scroll.first_cell == 0.0f && top_line(&fixture) == WIDE_LINE - ROW_COUNT + 1);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, 40.0f) && top_line(&fixture) == WIDE_LINE - ROW_COUNT + 2);
+    frame_at_line(&fixture, WIDE_LINE, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, 40.0f) && top_line(&fixture) == WIDE_LINE + 1);
+
+    // Scrolled further than the rows reach, as the view is now that the wide line has left: scroll
+    // input does not take it further, and takes it back by what it says.
+    scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(!result.did_scroll && is_near(fixture.view.scroll.first_cell, 40.0f));
+    CHECK(
+        strip_shows(&fixture, (double)fixture.view.scroll.first_cell, (double)fixture.view.scroll.first_cell + CELL_COUNT));
+    scroll = scroll_event(&fixture, 15.0f * cell_width, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(result.did_scroll && is_near(fixture.view.scroll.first_cell, 25.0f));
+    scroll = scroll_event(&fixture, -15.0f * cell_width, 0.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(!result.did_scroll && is_near(fixture.view.scroll.first_cell, 25.0f));
+    // The same beyond the end of the wide line with that line in view.
+    frame_at_line(&fixture, WIDE_LINE - 3, 400.0f);
+    result = fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(!result.did_scroll && fixture.view.scroll.first_cell == 400.0f);
+    scroll = scroll_event(&fixture, 50.0f * cell_width, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, 350.0f));
+    // A view whose cell is not a number is at cell 0, and scrolling leaves it at a number.
+    frame_at_line(&fixture, WIDE_LINE - 3, NAN);
+    scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(fixture.view.scroll.first_cell == 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, first_cell_limit));
+
+    // A row of exactly the cells of the viewport leaves one cell to go to: the one behind its
+    // end, where the caret stands. With one cell less everything is in view.
+    fixture_destroy(&fixture);
+    for (uint32_t cell_count = CELL_COUNT - 1; cell_count <= CELL_COUNT; cell_count += 1) {
+        uint8_t line[CELL_COUNT + 1];
+        memset(line, 'x', sizeof(line));
+        line[cell_count] = '\n';
+        fixture_create(&fixture, 1.0f, {line, cell_count + 1}, Language::PlainText);
+        fixture_set_rectangle(&fixture);
+        fixture_frame(&fixture);
+        scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+        fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(fixture.view.scroll.first_cell == (cell_count == CELL_COUNT ? 1.0f : 0.0f));
+        fixture_destroy(&fixture);
+    }
+
+    // Ghost rows count as rows, while they are shown.
+    fixture_create(&fixture, 1.0f, string_literal("one\ntwo\nthree\n"), Language::PlainText);
+    fixture_set_rectangle(&fixture);
+    StringBuilder base = string_builder_create(1024, &arena);
+    string_builder_append(&base, string_literal("one\n"));
+    for (uint32_t cell = 0; cell < 200; cell += 1) string_builder_append_byte(&base, 'g');
+    string_builder_append(&base, string_literal("\ntwo\nthree\n"));
+    fixture_set_base(&fixture, string_builder_string(&base));
+    fixture.settings.should_show_ghost_rows = false;
+    fixture_frame(&fixture);
+    scroll = scroll_event(&fixture, -1.0e6f, 0.0f);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(fixture.view.scroll.first_cell == 0.0f);
+    fixture.settings.should_show_ghost_rows = true;
+    fixture_frame(&fixture);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(is_near(fixture.view.scroll.first_cell, (float)(201 - CELL_COUNT)));
+
+    // With soft wrap nothing scrolls sideways.
+    fixture.settings.should_wrap_lines = true;
+    fixture_frame(&fixture);
+    fixture_frame_with_events(&fixture, &scroll, 1);
+    CHECK(fixture.view.scroll.first_cell == 0.0f);
+    fixture_destroy(&fixture);
+    arena_destroy(&arena);
+}
+
 // Rows of SEGMENT_SIZE_LIMIT bytes: the frame measures them within its limit and stays within the
 // time of a frame, for letters and for the bytes that are slowest to cut into clusters.
 static void test_cost() {
@@ -417,6 +605,17 @@ static void test_cost() {
         // The numbers of the optimized build are the ones that count; the check is that no
         // configuration comes near the time of measuring every row.
         CHECK(frame_nanoseconds < 500ull * 1000 * 1000);
+        // Scroll input is not held to the rows that were measured, since a row that was not may
+        // be wider: it goes as far as the view lets it, here beyond the end of the widest row.
+        PlatformEvent release = pointer_event(PlatformEventKind::PointerRelease, look.thumb.x + 2.0f, track.y + 2.0f);
+        fixture_frame_with_events(&fixture, &release, 1);
+        CHECK(fixture.view.scroll.first_cell == 0.0f);
+        PlatformEvent scroll = scroll_event(&fixture, -1.0e9f, 0.0f);
+        fixture_frame_with_events(&fixture, &scroll, 1);
+        CHECK(fixture.view.scroll.first_cell == (float)VIEW_FIRST_CELL_LIMIT);
+        printf("    that frame with scroll input to the right takes %llu us of this thread\n",
+               (unsigned long long)(fixture.update_thread_nanoseconds / 1000));
+        CHECK(fixture.update_thread_nanoseconds < 500ull * 1000 * 1000);
         fixture_destroy(&fixture);
     }
     arena_destroy(&arena);
@@ -426,6 +625,7 @@ int main() {
     test_when_it_is_shown();
     test_room();
     test_dragging();
+    test_scroll_input_ends_at_the_rows();
     test_cost();
     return test_finish("app_editor_area_horizontal_scrollbar");
 }

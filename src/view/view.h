@@ -115,7 +115,8 @@ constexpr uint64_t VIEW_COPIED_SIZE_LIMIT = 16ull << 20;
 constexpr uint32_t VIEW_CARET_MARGIN_ROW_COUNT = 3;
 constexpr uint32_t VIEW_CARET_MARGIN_CELL_COUNT = 4;
 // ScrollPosition.first_cell is at most this: the cells a row can have. The view does not know the
-// widest row of a document, so this is the only limit of scrolling to the right.
+// widest row of a document, so this is the only limit it puts on scrolling to the right: a caller
+// that knows the rows in view passes view_scroll_by no more cells than they reach.
 constexpr uint32_t VIEW_FIRST_CELL_LIMIT = SEGMENT_SIZE_LIMIT * LAYOUT_TAB_WIDTH_LIMIT;
 constexpr uint64_t VIEW_SCRATCH_SIZE = 48ull << 20;
 

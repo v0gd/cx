@@ -22,7 +22,10 @@ struct App;
 //                                 A PointerPress: count 1 to 3, button left (default), right or middle.
 //     release <x> <y> [button]    A PointerRelease.
 //     move <x> <y>                A PointerMove.
-//     scroll <delta_x> <delta_y>  A Scroll in pixels at the place of the last pointer step.
+//     scroll <delta_x> <delta_y> [phase]
+//                                 A Scroll in pixels at the place of the last pointer step: one
+//                                 that belongs to no gesture, or with the phase begin, continue,
+//                                 end or momentum an event of a scroll gesture.
 //     resize <width> <height>     A WindowResize at the scale of the run. The frame that is saved
 //                                 keeps the size of the run: a larger window is cut off.
 //     wait                        Runs frames until no job is unfinished, nothing is due and no

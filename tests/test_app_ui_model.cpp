@@ -80,10 +80,16 @@ struct PointerModel {
     uint64_t pressed_id;
     uint8_t pressed_press_count;
     uint64_t gesture_id;
+    // Where the deltas of the gesture have taken it, while it keeps to no axis yet.
+    bool is_gesture_horizontal;
+    bool is_gesture_vertical;
+    float gesture_x;
+    float gesture_y;
     // Of the frame.
     ModelEvent events[MODEL_EVENT_LIMIT];
     uint32_t event_count;
     UiItemState states[MODEL_CONTROL_COUNT];
+    float scroll_x[MODEL_CONTROL_COUNT];
     float scroll_y[MODEL_CONTROL_COUNT];
 };
 
@@ -114,6 +120,7 @@ static void model_begin_frame(PointerModel *model) {
     model->item_count = 0;
     model->event_count = 0;
     memset(model->states, 0, sizeof(model->states));
+    memset(model->scroll_x, 0, sizeof(model->scroll_x));
     memset(model->scroll_y, 0, sizeof(model->scroll_y));
 }
 
@@ -139,12 +146,41 @@ static void model_handle_event(PointerModel *model, const PlatformEvent *event) 
         uint64_t id = 0;
         if (event->scroll_phase == ScrollPhase::Single || event->scroll_phase == ScrollPhase::Begin) {
             id = model_topmost(model->previous_items, model->previous_item_count, event->x, event->y, true);
-            if (event->scroll_phase == ScrollPhase::Begin) model->gesture_id = id;
+            if (event->scroll_phase == ScrollPhase::Begin) {
+                model->gesture_id = id;
+                model->is_gesture_horizontal = false;
+                model->is_gesture_vertical = false;
+                model->gesture_x = 0.0f;
+                model->gesture_y = 0.0f;
+            }
         } else {
             id = model->gesture_id;
         }
         uint32_t control = model_control_of(id);
-        if (control != INVALID_INDEX) model->scroll_y[control] += event->delta_y;
+        if (control == INVALID_INDEX) return;
+        if (event->scroll_phase == ScrollPhase::Single) {
+            model->scroll_x[control] += event->delta_x;
+            model->scroll_y[control] += event->delta_y;
+            return;
+        }
+        // The fixtures of these tests have one pixel per point.
+        if (model->is_gesture_horizontal) {
+            model->scroll_x[control] += event->delta_x;
+        } else if (model->is_gesture_vertical) {
+            model->scroll_y[control] += event->delta_y;
+        } else {
+            model->gesture_x += event->delta_x;
+            model->gesture_y += event->delta_y;
+            bool is_far_enough =
+                fabsf(model->gesture_x) >= UI_SCROLL_AXIS_DISTANCE || fabsf(model->gesture_y) >= UI_SCROLL_AXIS_DISTANCE;
+            model->is_gesture_horizontal = is_far_enough && fabsf(model->gesture_x) > fabsf(model->gesture_y);
+            model->is_gesture_vertical = is_far_enough && !model->is_gesture_horizontal;
+            if (model->is_gesture_horizontal) {
+                model->scroll_x[control] += model->gesture_x;
+            } else {
+                model->scroll_y[control] += event->delta_y;
+            }
+        }
         return;
     }
     model->x = event->x;
@@ -278,6 +314,10 @@ static bool pointer_round(Fixture *fixture, uint64_t seed) {
                 event.kind = PlatformEventKind::Scroll;
                 event.scroll_phase = (ScrollPhase)random_below(&state, 5);
                 event.delta_y = (float)random_below(&state, 9) - 4.0f;
+                // Sideways as fingers go: mostly a little, sometimes as far as down or further.
+                uint32_t sideways = random_below(&state, 4);
+                if (sideways == 1) event.delta_x = (float)random_below(&state, 3) - 1.0f;
+                if (sideways >= 2) event.delta_x = ((float)random_below(&state, 13) - 6.0f) / (sideways == 2 ? 2.0f : 1.0f);
             }
             is_matching = is_matching && ui_handle_event(&fixture->ui, &event);
             model_handle_event(model, &event);
@@ -323,8 +363,9 @@ static bool pointer_round(Fixture *fixture, uint64_t seed) {
             float delta_x = 0.0f;
             float delta_y = 0.0f;
             bool is_scrolled = ui_item_scroll(&fixture->ui, id, &delta_x, &delta_y);
-            is_matching = is_matching && is_scrolled == (model->scroll_y[control] != 0.0f) &&
-                          delta_y == model->scroll_y[control] && delta_x == 0.0f;
+            is_matching = is_matching &&
+                          is_scrolled == (model->scroll_x[control] != 0.0f || model->scroll_y[control] != 0.0f) &&
+                          delta_x == model->scroll_x[control] && delta_y == model->scroll_y[control];
         }
         if (is_clipped) draw_list_pop_clip(&fixture->list);
         ui_end_frame(&fixture->ui);

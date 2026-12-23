@@ -1031,11 +1031,11 @@ static void test_scroll() {
 
     // The next gesture begins on what is under the pointer then.
     frame_begin(&fixture);
-    gesture = event_scroll(150.0f, 350.0f, 2.0f, 0.0f, ScrollPhase::Begin, false);
+    gesture = event_scroll(150.0f, 350.0f, 0.0f, 2.0f, ScrollPhase::Begin, false);
     CHECK(ui_handle_event(&fixture.ui, &gesture));
     scene_draw(&fixture, &scene);
     ui_end_frame(&fixture.ui);
-    CHECK(ui_item_scroll(&fixture.ui, scene.ids[inner], &delta_x, &delta_y) && delta_x == 2.0f && delta_y == 0.0f);
+    CHECK(ui_item_scroll(&fixture.ui, scene.ids[inner], &delta_x, &delta_y) && delta_x == 0.0f && delta_y == 2.0f);
     CHECK(!ui_item_scroll(&fixture.ui, scene.ids[left_list], &delta_x, &delta_y));
 
     // A gesture that began on nothing scrollable goes nowhere, also when it comes over a list.
@@ -1069,6 +1069,151 @@ static void test_scroll() {
     CHECK(ui_handle_event(&fixture.ui, &wheel));
     CHECK(fixture.ui.scroll_target_count == 0);
     ui_end_frame(&fixture.ui);
+    fixture_destroy(&fixture);
+}
+
+// One frame with the events of a scroll gesture over the list of the scene; what they scroll it by.
+static void gesture_frame(Fixture *fixture, Scene *scene, const PlatformEvent *events, uint32_t event_count, float *delta_x,
+                          float *delta_y) {
+    frame_begin(fixture);
+    for (uint32_t index = 0; index < event_count; index += 1) CHECK(ui_handle_event(&fixture->ui, &events[index]));
+    scene_draw(fixture, scene);
+    ui_end_frame(&fixture->ui);
+    bool is_scrolled = ui_item_scroll(&fixture->ui, scene->ids[0], delta_x, delta_y);
+    CHECK(is_scrolled == (*delta_x != 0.0f || *delta_y != 0.0f));
+}
+
+static PlatformEvent gesture_event(float delta_x, float delta_y, ScrollPhase phase) {
+    return event_scroll(200.0f, 300.0f, delta_x, delta_y, phase, false);
+}
+
+// A scroll gesture keeps to one axis (ui_handle_event), at one pixel per point and at two.
+static void test_scroll_gesture_axis(float scale_factor) {
+    Fixture fixture = {};
+    fixture_create(&fixture, scale_factor);
+    Scene scene = {};
+    scene_add(&scene, ui_id(string_literal("list"), 0), {0.0f, 0.0f, 400.0f, 600.0f}, true);
+    scene_show(&fixture, &scene);
+    const Ui *ui = &fixture.ui;
+    float distance = UI_SCROLL_AXIS_DISTANCE * scale_factor;
+    CHECK(distance >= 4.0f);
+    float delta_x = 0.0f;
+    float delta_y = 0.0f;
+    PlatformEvent event = {};
+
+    // Down with some movement sideways, as fingers on a trackpad do it: the vertical deltas scroll
+    // at once, the horizontal ones never, however large they get once the axis is decided, and
+    // the momentum keeps to the axis.
+    event = gesture_event(-1.0f, -1.0f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == -1.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    event = gesture_event(-2.0f, -distance, ScrollPhase::Continue);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == -distance && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+    PlatformEvent rest[4] = {gesture_event(-500.0f, -1.0f, ScrollPhase::Continue),
+                             gesture_event(40.0f, 0.0f, ScrollPhase::Continue), gesture_event(0.0f, 0.0f, ScrollPhase::End),
+                             gesture_event(-30.0f, -7.0f, ScrollPhase::Momentum)};
+    gesture_frame(&fixture, &scene, rest, 4, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == -8.0f && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+
+    // Sideways: nothing moves sideways until the gesture has moved the distance that way; then it
+    // scrolls by all of that at once and by its horizontal deltas alone, momentum included. The
+    // vertical deltas in front of the decision have scrolled.
+    event = gesture_event(1.0f, 0.0f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    event = gesture_event(distance - 2.0f, 1.0f, ScrollPhase::Continue);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 1.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    event = gesture_event(1.0f, 0.5f, ScrollPhase::Continue);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == distance && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+    rest[0] = gesture_event(3.0f, 900.0f, ScrollPhase::Continue);
+    rest[1] = gesture_event(-1.0f, -20.0f, ScrollPhase::Continue);
+    rest[2] = gesture_event(0.0f, 0.0f, ScrollPhase::End);
+    rest[3] = gesture_event(2.0f, -5.0f, ScrollPhase::Momentum);
+    gesture_frame(&fixture, &scene, rest, 4, &delta_x, &delta_y);
+    CHECK(delta_x == 4.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+
+    // The next gesture decides anew, and its first vertical delta scrolls again.
+    event = gesture_event(3.0f, -3.0f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == -3.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    CHECK(ui->scroll_gesture_delta_x == 3.0f && ui->scroll_gesture_delta_y == -3.0f);
+
+    // Equally far along both: the vertical axis.
+    event = gesture_event(distance, -distance, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == -distance && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+    event = gesture_event(-distance, distance, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == distance && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+    // A little further sideways than down: the horizontal one, and the event that decides
+    // scrolls sideways alone.
+    event = gesture_event(-distance, distance - 0.5f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == -distance && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+
+    // The distance is reached, not passed, and it is a distance in points.
+    event = gesture_event(distance - 0.5f, 0.0f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    event = gesture_event(0.5f, 0.0f, ScrollPhase::Continue);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == distance && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+    event = gesture_event(4.0f, 0.0f, ScrollPhase::Begin);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK((delta_x == 4.0f) == (scale_factor == 1.0f) && delta_y == 0.0f);
+    CHECK((ui->scroll_gesture_axis == UiScrollAxis::Horizontal) == (scale_factor == 1.0f));
+
+    // What counts is where the gesture has got to, not how far the fingers went on the way:
+    // there and back is no distance.
+    PlatformEvent wiggle[5] = {gesture_event(distance - 1.0f, 0.0f, ScrollPhase::Begin),
+                               gesture_event(1.0f - distance, 0.0f, ScrollPhase::Continue),
+                               gesture_event(1.0f - distance, 0.0f, ScrollPhase::Continue),
+                               gesture_event(distance - 1.0f, 0.0f, ScrollPhase::Continue),
+                               gesture_event(distance - 1.0f, 0.0f, ScrollPhase::Continue)};
+    gesture_frame(&fixture, &scene, wiggle, 5, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    CHECK(ui->scroll_gesture_delta_x == distance - 1.0f);
+    event = gesture_event(1.0f, 0.0f, ScrollPhase::Continue);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == distance && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+
+    // Neither the End nor the momentum decides for a gesture that has not moved the distance:
+    // what it moved sideways is dropped, until the momentum takes it that far.
+    PlatformEvent small[3] = {gesture_event(distance - 2.0f, 0.0f, ScrollPhase::Begin),
+                              gesture_event(0.0f, 0.0f, ScrollPhase::End), gesture_event(1.0f, 0.0f, ScrollPhase::Momentum)};
+    gesture_frame(&fixture, &scene, small, 3, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
+    event = gesture_event(2.0f, 0.0f, ScrollPhase::Momentum);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(delta_x == distance + 1.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+
+    // A Scroll that is no gesture scrolls by both deltas, also in the middle of a gesture, whose
+    // axis it leaves alone.
+    PlatformEvent mixed[3] = {gesture_event(0.0f, -distance, ScrollPhase::Begin),
+                              gesture_event(7.0f, 3.0f, ScrollPhase::Single),
+                              gesture_event(9.0f, -2.0f, ScrollPhase::Continue)};
+    gesture_frame(&fixture, &scene, mixed, 3, &delta_x, &delta_y);
+    CHECK(delta_x == 7.0f && delta_y == 1.0f - distance && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+
+    // Deltas in rows become pixels before they count, and one that is not a number counts as 0.
+    float cell_width = fixture.atlas.cell_width;
+    event = event_scroll(200.0f, 300.0f, 1.0f, NAN, ScrollPhase::Begin, true);
+    gesture_frame(&fixture, &scene, &event, 1, &delta_x, &delta_y);
+    CHECK(cell_width >= distance && delta_x == cell_width && delta_y == 0.0f);
+    CHECK(ui->scroll_gesture_axis == UiScrollAxis::Horizontal);
+    PlatformEvent absurd[2] = {gesture_event(NAN, -1.0f, ScrollPhase::Begin),
+                               gesture_event(INFINITY, -INFINITY, ScrollPhase::Continue)};
+    gesture_frame(&fixture, &scene, absurd, 2, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y < -1.0e8f && delta_y > -INFINITY && ui->scroll_gesture_axis == UiScrollAxis::Vertical);
+
+    // A gesture that began on nothing scrollable has no axis to decide.
+    PlatformEvent nowhere[2] = {event_scroll(900.0f, 700.0f, 50.0f, 0.0f, ScrollPhase::Begin, false),
+                                event_scroll(200.0f, 300.0f, 50.0f, 0.0f, ScrollPhase::Continue, false)};
+    gesture_frame(&fixture, &scene, nowhere, 2, &delta_x, &delta_y);
+    CHECK(delta_x == 0.0f && delta_y == 0.0f && ui->scroll_gesture_axis == UiScrollAxis::Undecided);
     fixture_destroy(&fixture);
 }
 
@@ -4174,6 +4319,8 @@ int32_t main() {
     test_pointer_event_limit();
     test_item_limit();
     test_scroll();
+    test_scroll_gesture_axis(1.0f);
+    test_scroll_gesture_axis(2.0f);
     test_scroll_target_limit();
     test_text_and_box();
     test_button();

@@ -438,14 +438,25 @@ static void test_drag_scrolls_cells() {
     arena_destroy(&arena);
 }
 
-// Scroll events of parts of a pixel add up to what one event of their sum scrolls.
+// Scroll events of parts of a pixel add up to what one event of their sum scrolls. Every line is
+// wider than the events scroll sideways, so that none of them ends at the end of the rows.
 static void test_scroll_events_without_drift() {
     Arena arena = arena_create(4 << 20);
+    const uint32_t line_count = 400;
+    const uint32_t line_cell_count = 400;
+    StringBuilder text = string_builder_create((uint64_t)line_count * (line_cell_count + 1), &arena);
+    for (uint32_t line = 0; line < line_count; line += 1) {
+        for (uint32_t cell = 0; cell < line_cell_count; cell += 1) {
+            string_builder_append_byte(&text, (uint8_t)('a' + (line + cell) % 26));
+        }
+        string_builder_append_byte(&text, '\n');
+    }
+    ASSERT(!text.is_truncated);
     Fixture fixture = {};
-    create_mixed_fixture(&fixture, &arena, 2000);
-    fixture.settings.should_show_ghost_rows = false;
+    fixture_create(&fixture, 1.0f, string_builder_string(&text), Language::PlainText);
+    UiMetrics metrics = ui_metrics(&fixture.atlas);
+    fixture.rectangle = {40.0f, 30.0f, 61.5f * metrics.cell_width, 18.0f * metrics.cell_height};
     fixture_frame(&fixture);
-    UiMetrics metrics = fixture.ui.metrics;
     Rectangle viewport = fixture.geometry.viewport;
     PlatformEvent scroll = {};
     scroll.kind = PlatformEventKind::Scroll;

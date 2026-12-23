@@ -112,9 +112,11 @@ Return between a pair of brackets opens a block with the caret one level deeper,
 bracket typed behind nothing but indentation removes one level. Plain text gets neither.
 
 Without soft line wrap, a horizontal scrollbar appears below the text while a line in view is
-wider than the viewport or the view is scrolled sideways; its thumb can be dragged. Tabs or
-projects that do not fit into their strip scroll: with the `<` and `>` buttons at its ends, with
-scroll events over it, and by themselves when another one becomes the active one.
+wider than the viewport or the view is scrolled sideways; its thumb can be dragged. Scrolling
+sideways ends at the end of the widest line in view. A scroll gesture on a trackpad keeps to one
+axis, the one it starts along, through its momentum: scrolling down does not move the text
+sideways. Tabs or projects that do not fit into their strip scroll: with the `<` and `>` buttons
+at its ends, with scroll events over it, and by themselves when another one becomes the active one.
 
 The key bindings are fixed.
 

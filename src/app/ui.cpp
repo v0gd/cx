@@ -181,6 +181,28 @@ static float scroll_delta_sanitize(float delta, float scale) {
     return clamp(scaled, -UI_SCROLL_DELTA_LIMIT, UI_SCROLL_DELTA_LIMIT);
 }
 
+// Turns the deltas of an event of the scroll gesture into what the event scrolls by (ui_handle_event).
+static void ui_keep_scroll_gesture_to_axis(Ui *ui, float *delta_x, float *delta_y) {
+    if (ui->scroll_gesture_axis == UiScrollAxis::Undecided) {
+        ui->scroll_gesture_delta_x =
+            clamp(ui->scroll_gesture_delta_x + *delta_x, -UI_SCROLL_DELTA_LIMIT, UI_SCROLL_DELTA_LIMIT);
+        ui->scroll_gesture_delta_y =
+            clamp(ui->scroll_gesture_delta_y + *delta_y, -UI_SCROLL_DELTA_LIMIT, UI_SCROLL_DELTA_LIMIT);
+        float distance_x = fabsf(ui->scroll_gesture_delta_x);
+        float distance_y = fabsf(ui->scroll_gesture_delta_y);
+        float scale_factor = ui->atlas != nullptr && ui->atlas->scale_factor > 0.0f ? ui->atlas->scale_factor : 1.0f;
+        if (maximum(distance_x, distance_y) >= UI_SCROLL_AXIS_DISTANCE * scale_factor) {
+            ui->scroll_gesture_axis = distance_x > distance_y ? UiScrollAxis::Horizontal : UiScrollAxis::Vertical;
+            *delta_x = ui->scroll_gesture_delta_x;
+        }
+    }
+    if (ui->scroll_gesture_axis == UiScrollAxis::Horizontal) {
+        *delta_y = 0.0f;
+    } else {
+        *delta_x = 0.0f;
+    }
+}
+
 static void ui_handle_scroll(Ui *ui, const PlatformEvent *event) {
     uint64_t item_id = 0;
     bool is_continuing_gesture = event->scroll_phase == ScrollPhase::Continue || event->scroll_phase == ScrollPhase::End ||
@@ -189,12 +211,18 @@ static void ui_handle_scroll(Ui *ui, const PlatformEvent *event) {
         item_id = ui->scroll_gesture_item_id;
     } else {
         item_id = ui_topmost_item_id(&ui->previous_items, event->x, event->y, true);
-        if (event->scroll_phase == ScrollPhase::Begin) ui->scroll_gesture_item_id = item_id;
+        if (event->scroll_phase == ScrollPhase::Begin) {
+            ui->scroll_gesture_item_id = item_id;
+            ui->scroll_gesture_axis = UiScrollAxis::Undecided;
+            ui->scroll_gesture_delta_x = 0.0f;
+            ui->scroll_gesture_delta_y = 0.0f;
+        }
     }
     if (item_id == 0) return;
 
     float delta_x = scroll_delta_sanitize(event->delta_x, event->is_delta_in_rows ? ui->metrics.cell_width : 1.0f);
     float delta_y = scroll_delta_sanitize(event->delta_y, event->is_delta_in_rows ? ui->metrics.cell_height : 1.0f);
+    if (event->scroll_phase != ScrollPhase::Single) ui_keep_scroll_gesture_to_axis(ui, &delta_x, &delta_y);
     UiScrollTarget *target = nullptr;
     for (uint32_t index = 0; index < ui->scroll_target_count && target == nullptr; index += 1) {
         if (ui->scroll_targets[index].item_id == item_id) target = &ui->scroll_targets[index];

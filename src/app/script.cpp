@@ -121,6 +121,22 @@ static bool script_parse_button(String word, PointerButton *button) {
     return true;
 }
 
+static bool script_parse_scroll_phase(String word, ScrollPhase *phase) {
+    if (word.size == 0)
+        *phase = ScrollPhase::Single;
+    else if (string_equals(word, string_literal("begin")))
+        *phase = ScrollPhase::Begin;
+    else if (string_equals(word, string_literal("continue")))
+        *phase = ScrollPhase::Continue;
+    else if (string_equals(word, string_literal("end")))
+        *phase = ScrollPhase::End;
+    else if (string_equals(word, string_literal("momentum")))
+        *phase = ScrollPhase::Momentum;
+    else
+        return false;
+    return true;
+}
+
 // The words behind the position of a press or release: a count, a button, modifiers, in any order.
 static bool script_parse_pointer_words(String line, uint64_t *offset, PlatformEvent *event) {
     for (;;) {
@@ -197,11 +213,13 @@ bool script_run_step(App *app, String line, StringBuilder *message) {
     }
     if (string_equals(kind, string_literal("scroll"))) {
         event.kind = PlatformEventKind::Scroll;
-        event.scroll_phase = ScrollPhase::Single;
         event.x = state->pointer_x;
         event.y = state->pointer_y;
         if (!script_next_position(line, &offset, &event.delta_x, &event.delta_y)) {
             return script_fail(message, string_literal("scroll needs <delta_x> <delta_y>: "), line);
+        }
+        if (!script_parse_scroll_phase(script_next_word(line, &offset), &event.scroll_phase)) {
+            return script_fail(message, string_literal("unknown scroll phase: "), line);
         }
         return script_send_event(app, &event, message);
     }

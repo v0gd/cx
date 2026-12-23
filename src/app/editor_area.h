@@ -123,7 +123,7 @@
 //     track;
 //   - the horizontal scrollbar: the rows of the frame are read and measured to their ends once,
 //     O(SEGMENT_SIZE_LIMIT) each and EDITOR_AREA_WIDEST_ROW_WORK_LIMIT in all, except in the
-//     frames of a drag of its thumb;
+//     frames of a drag of its thumb, and once more in a frame with scroll input to the right;
 //   - the scrollbar: for the end of its track half the rows of the viewport are walked back from
 //     the last row of the document, at the cost of rows as above. Not in a document with more
 //     lines than the track has pixels times two more than the viewport has rows: there that end
@@ -151,7 +151,8 @@ constexpr uint32_t EDITOR_AREA_SCROLLBAR_MARK_LIMIT = 4096;
 // The work a frame does to measure its rows for the widest one: 1 for each byte that is a cluster
 // of printable ASCII and 8 for each other byte, 0.4 ms at worst. The rows below those that use it
 // up are not measured, so that the track of the horizontal scrollbar can end in front of their
-// ends. That takes 64 rows of SEGMENT_SIZE_LIMIT letters each, or 8 such rows of other bytes.
+// ends; scroll input is not held to the rows then (editor_area_update). That takes 64 rows of
+// SEGMENT_SIZE_LIMIT letters each, or 8 such rows of other bytes.
 constexpr uint64_t EDITOR_AREA_WIDEST_ROW_WORK_LIMIT = 1 << 19;
 constexpr uint32_t EDITOR_AREA_ROW_LIMIT = VIEW_ROW_COUNT_LIMIT;
 constexpr uint32_t EDITOR_AREA_CELL_LIMIT = 4096;
@@ -301,9 +302,16 @@ struct EditorAreaResult {
 // Pointer: a press in the viewport places the caret (view_press_pointer: Shift extends, Option
 // adds a selection, the press count selects a word or a line), a move with the button held
 // extends the selection and scrolls when the pointer is outside the viewport; a press in the
-// gutter selects the line and a drag there selects lines. Scrolling moves the view by pixels
-// (view_scroll_by); the scrollbar moves it to the place of its thumb ("Scrollbar" above) and the
-// horizontal scrollbar to the cell of its thumb. The pointer is a text beam over the viewport.
+// gutter selects the line and a drag there selects lines. The scrollbar moves the view to the
+// place of its thumb ("Scrollbar" above) and the horizontal scrollbar to the cell of its thumb.
+// The pointer is a text beam over the viewport.
+//
+// Scrolling moves the view by pixels (view_scroll_by). To the right it ends where the track of the
+// horizontal scrollbar ends: where the cell behind the end of the widest row of the frame, the
+// cell the caret stands in there, is the last whole cell in view. The rows are those the frame
+// has before the input scrolls it. A view that stands further right than that goes back only, so
+// that rows which all fit do not move sideways at all. A frame that could not measure all of its
+// rows (EDITOR_AREA_WIDEST_ROW_WORK_LIMIT) scrolls as far as the view goes.
 //
 // A drag held above or below the viewport scrolls by 15 rows per second for every row height
 // between the pointer and the viewport. One held left or right of the viewport scrolls by 15 cells
