@@ -123,9 +123,11 @@ static void test_no_key_reaches_the_document() {
                 (command_view_command(binding->command, &view_command) || binding->command == Command::Cut ||
                  binding->command == Command::Copy || binding->command == Command::Paste);
             if (binding != nullptr && !is_editing_command) continue;
-            // Return opens the file of the selected row, Escape gives the focus away: the
-            // panel's own, like the keys that move the selected row.
-            if (modifiers == 0 && (key == Key::Return || key == Key::Escape)) continue;
+            // Return opens the file of the selected row, Escape gives the focus away, and the keys
+            // that move the selected row show its file: the panel's own.
+            bool is_row_key = key == Key::Up || key == Key::Down || key == Key::PageUp || key == Key::PageDown ||
+                              key == Key::Home || key == Key::End || key == Key::Left || key == Key::Right;
+            if (modifiers == 0 && (key == Key::Return || key == Key::Escape || is_row_key)) continue;
             PlatformEvent event = key_event(key, modifiers);
             app_run_frame(&app, &event, 1);
             sent_count += 1;
@@ -205,12 +207,14 @@ static void test_keys_at_the_ends() {
     press_key(Key::Return, 0);
     CHECK(selected_is("empty") && !row_is_expanded("empty") && app.focus == Focus::SidePanel);
 
+    // The key that reaches the row of a file shows it; one that then moves nothing opens nothing.
     press_key(Key::End, 0);
-    CHECK(selected_is("zebra.txt"));
+    CHECK(selected_is("zebra.txt") && active_file_is("zebra.txt"));
     static const Key STAYING_AT_LAST[] = {Key::Down, Key::PageDown, Key::End, Key::Right, Key::Left};
     for (uint32_t index = 0; index < 5; index += 1) {
         press_key(STAYING_AT_LAST[index], 0);
-        CHECK(selected_is("zebra.txt") && panel_row_count() == 4 && app.projects[app.active_project_index].tab_count == 0);
+        CHECK(selected_is("zebra.txt") && panel_row_count() == 4 && app.projects[app.active_project_index].tab_count == 1);
+        CHECK(app.focus == Focus::SidePanel);
     }
 
     // Right goes into a directory and its directories, Left back out row by row, collapsing

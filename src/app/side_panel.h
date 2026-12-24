@@ -69,9 +69,14 @@ struct Job;
 // expands a directory or goes to its first row; Left collapses it or goes to the row of its
 // directory; Return opens a file (the focus goes to the editor area) or toggles a directory;
 // Escape gives the focus back to the editor area. Every other key is left to the key table, and
-// text is dropped. The selected row is scrolled into view whenever a key moved it. While the panel
-// has the focus, the list has a border in the accent color and so has the selected row, and a
-// tree that has rows has a selected one: the first, when none was selected.
+// text is dropped. The selected row is scrolled into view whenever a key moved it. A key that
+// moved the selected row to the row of a file shows the file as a press on the row does, in the
+// tab it has or in a new one, and the focus stays with the panel; a row of anything else shows
+// nothing. While a key is held the rows only move, and the file of the row at which the key comes
+// to rest is shown SIDE_PANEL_KEY_REST_NANOSECONDS after the last move, so that a held key opens
+// no tab for every row it passes. While the panel has the focus, the list has a border in the
+// accent color and so has the selected row, and a tree that has rows has a selected one: the
+// first, when none was selected.
 //
 // How it is built. A tree is a list of rows, SidePanelRow, derived from a source and from the set
 // of directories the user toggled, which is kept by path so that it outlives every source. Files:
@@ -180,6 +185,8 @@ struct Job;
 //                        in O(path).
 //   a key                O(1) and a bisection. Return on a changed file whose rows are older
 //                        than the list that is shown: one bisection of that list by its path.
+//                        A key that shows a file costs what the press on its row costs: a few
+//                        system calls, and the job that loads a file no tab has yet.
 //
 // What happens to a row that is gone. When rows take the place of others and the selected row is
 // in them no more, the row that stood behind it is the selected one: the first that is still
@@ -258,6 +265,9 @@ constexpr uint32_t SIDE_PANEL_DEPTH_LIMIT = PROJECT_FILE_DEPTH_LIMIT + 1;
 // When the row at the top of the list or the selected row is gone from new rows, this many rows
 // behind it at most are looked for in its place.
 constexpr uint32_t SIDE_PANEL_FOLLOWING_ROW_LIMIT = 32;
+// How long the selected row has rested when the file is shown that a held key moved it to: longer
+// than the keys of a keyboard repeat at the rate the system starts with (90 ms).
+constexpr uint64_t SIDE_PANEL_KEY_REST_NANOSECONDS = 150000000;
 
 enum struct SidePanelJobKind : uint8_t {
     First = JOB_KIND_SIDE_PANEL_FIRST,
@@ -450,7 +460,8 @@ struct SidePanel {
     // The path of the active tab's file; empty when it has none inside the project. When it
     // changes, the files tree expands and scrolls to the row of the file, as soon as an index
     // holds it and unless the user scrolled or moved the selected row meanwhile. A file that a
-    // press on a row of the files tree opened moves nothing: the pressed row stays the selected one.
+    // press on a row of the files tree or a key that moved the selected row there showed moves
+    // nothing: that row stays the selected one.
     uint8_t active_path[APP_PATH_SIZE_LIMIT];
     uint32_t active_path_size;
     bool should_show_active_file;
@@ -471,6 +482,9 @@ struct SidePanel {
     uint64_t seen_changes_generation;
 
     uint32_t page_row_count;        // rows that fit into the list as it was drawn last
+    // When the file of the selected row is shown because a held key moved the row there
+    // (app_time_nanoseconds); 0 while none waits.
+    uint64_t key_rest_time_nanoseconds;
     // The row under the pointer whose path the status line was given: StatusLine.message_sequence
     // of that message, 0 while there is none, and which row of which rows it is.
     uint32_t hover_message_sequence;

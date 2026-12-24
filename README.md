@@ -111,14 +111,16 @@ CX_TEST_WINDOW=1 build/test_platform_window_keys
 
 In a popup (quick open, base picker, key list, go to line), Up, Down, PageUp, PageDown, Command+Up
 and Command+Down move the selected row, Return takes it, and Escape or the key of the popup's
-command closes it. In the side panel, Up and Down move the selected row, Left and Right collapse
-and expand a directory, Return opens a file and gives the focus to the editor, and Escape gives
-the focus back to the editor. A press in the side panel gives it the focus: the file of the
-pressed row is shown, and Up and Down go on from that row. That focus follows the pointer: it
-goes back to the editor as soon as the pointer is out of the side panel, without a press. The
-focus that Shift+Command+E or Shift+Command+K gave stays wherever the pointer is. A
-question is answered with Return (the default button), Escape (the last button) or the
-first letter of a label.
+command closes it. In the side panel, Up and Down move the selected row and show its file as a
+press on the row does, in the tab it has or in a new one, while the focus stays in the side
+panel; a held key only moves the rows and shows the file of the row at which it comes to rest.
+Left and Right collapse and expand a directory, Return gives the focus to the editor with the
+file of the selected row, and Escape gives the focus back to the editor. A press in the side
+panel gives it the focus: the file of the pressed row is shown, and Up and Down go on from that
+row. That focus follows the pointer: it goes back to the editor as soon as the pointer is out of
+the side panel, without a press. The focus that Shift+Command+E or Shift+Command+K gave stays
+wherever the pointer is. A question is answered with Return (the default button), Escape (the
+last button) or the first letter of a label.
 
 Return between a pair of brackets opens a block with the caret one level deeper, and a closing
 bracket typed behind nothing but indentation removes one level. Plain text gets neither.

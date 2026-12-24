@@ -1009,11 +1009,14 @@ static void test_hints_of_the_side_panel() {
     press_key(Key::Home, 0);
     uint32_t directory_row = panel_row_of("sub");
     CHECK(shown_tree()->selected_row == 0 && directory_row == 1 && panel_row_of("sub/inner.txt") == INVALID_INDEX);
-    press_key(Key::Down, 0);
-    press_key(Key::Down, 0);
-    CHECK(shown_tree()->selected_row == 2);
+    uint32_t notes_row = panel_row_of("notes.txt");
+    CHECK(notes_row == 3 && panel_row_of("main.cpp") == 2);
+    for (uint32_t step = 0; step < notes_row; step += 1) press_key(Key::Down, 0);
+    CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt") && app.focus == Focus::SidePanel);
     press_key(Key::Up, 0);
-    CHECK(shown_tree()->selected_row == directory_row);
+    CHECK(shown_tree()->selected_row == 2 && active_file_is("main.cpp") && app.focus == Focus::SidePanel);
+    press_key(Key::Up, 0);
+    CHECK(shown_tree()->selected_row == directory_row && active_file_is("main.cpp") && selection_is(0, 0));
     hint_done(KeyListGroup::SidePanel, "Up, Down");
     uint32_t row_count = panel_row_count();
     press_key(Key::Right, 0);
@@ -1021,9 +1024,8 @@ static void test_hints_of_the_side_panel() {
     press_key(Key::Left, 0);
     CHECK(panel_row_count() == row_count && panel_row_of("sub/inner.txt") == INVALID_INDEX);
     hint_done(KeyListGroup::SidePanel, "Left, Right");
-    uint32_t notes_row = panel_row_of("notes.txt");
-    CHECK(notes_row != INVALID_INDEX && notes_row > directory_row);
     for (uint32_t step = directory_row; step < notes_row; step += 1) press_key(Key::Down, 0);
+    CHECK(active_file_is("notes.txt") && app.focus == Focus::SidePanel);
     press_key(Key::Return, 0);
     CHECK(active_file_is("notes.txt") && app.focus == Focus::EditorArea);
     hint_done(KeyListGroup::SidePanel, "Return");
@@ -1039,7 +1041,7 @@ static void test_hints_of_the_side_panel() {
     press_row(main_row);
     CHECK(active_file_is("main.cpp") && app.focus == Focus::SidePanel && shown_tree()->selected_row == main_row);
     press_key(Key::Down, 0);
-    CHECK(shown_tree()->selected_row == notes_row && active_file_is("main.cpp") && selection_is(0, 0));
+    CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt") && selection_is(0, 0));
     hint_done(KeyListGroup::Pointer, "press in the side panel");
     Rectangle editor_area = app.layout.editor_area;
     send_pointer(PlatformEventKind::PointerMove, editor_area.x + editor_area.width / 2.0f,
@@ -1047,7 +1049,8 @@ static void test_hints_of_the_side_panel() {
     app_run_until_idle(&app);
     CHECK(app.focus == Focus::EditorArea);
     press_key(Key::Down, 0);
-    CHECK(shown_tree()->selected_row == notes_row && selection_is(line_start(1), line_start(1)));
+    CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt"));
+    CHECK(line_start(1) > 0 && selection_is(line_start(1), line_start(1)));
     hint_done(KeyListGroup::Pointer, "pointer out of the side panel");
 
     // The base picker.

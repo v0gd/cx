@@ -658,7 +658,12 @@ static void model_key(Key key) {
     if (key == Key::Return && row != nullptr) model_activate(kind, (uint32_t)selected, true);
     if (row_count == 0) return;
     wanted = clamp<int64_t>(wanted, 0, row_count - 1);
-    if (wanted != selected) selection_set(kind, (uint32_t)wanted);
+    if (wanted == selected) return;
+    selection_set(kind, (uint32_t)wanted);
+    // The row of a file that a key reached is shown, held or not: the model is asked when the
+    // application is idle, which is behind the rest of a held key.
+    const ExpectedRow *reached = &expected_rows[wanted];
+    if (!reached->is_note && !reached->is_directory && !reached->is_whole_directory) active_path_set(reached->path);
 }
 
 static String active_relative_file() {
@@ -773,8 +778,9 @@ static void make_model_repository(const char *name) {
     project_directory = resolved;
 }
 
-static void send_key(Key key, uint8_t modifiers) {
+static void send_key(Key key, uint8_t modifiers, bool is_repeat = false) {
     PlatformEvent event = key_event(key, modifiers);
+    event.is_repeat = is_repeat;
     CHECK(app_event_capacity(&app) > 0);
     app_run_frame(&app, &event, 1);
     app_run_until_idle(&app);
@@ -867,7 +873,7 @@ static void random_step() {
         Key key = KEYS[random_below(12)];
         if (!is_panel_focused) show_tree(kind);
         CHECK(state_equals_expected());
-        send_key(key, 0);
+        send_key(key, 0, random_below(3) == 0);
         model_key(key);
         CHECK(state_equals_expected());
         CHECK(key == Key::Escape || selected_row_is_in_view());

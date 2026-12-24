@@ -711,6 +711,8 @@ void side_panel_follow_pointer(App *app) {
     app->is_draw_needed = true;
 }
 
+static void panel_show_selected_file(App *app, uint32_t project_index);
+
 void side_panel_update(App *app) {
     bool is_panel_shown = app->is_side_panel_visible && app->active_project_index != INVALID_INDEX;
     if (app->focus == Focus::SidePanel && !is_panel_shown) app->focus = Focus::EditorArea;
@@ -719,6 +721,7 @@ void side_panel_update(App *app) {
         if (!app->projects[project_index].is_used || !panel->is_created) continue;
         bool is_shown = is_panel_shown && project_index == app->active_project_index;
         if (!is_shown) panel_clear_hover_message(app, panel);
+        if (!is_shown || app->focus != Focus::SidePanel) panel->key_rest_time_nanoseconds = 0;
         for (uint32_t kind_index = 0; kind_index < TREE_COUNT; kind_index += 1) {
             SidePanelTreeKind kind = (SidePanelTreeKind)kind_index;
             SidePanelTree *tree = &panel->trees[kind_index];
@@ -756,6 +759,13 @@ void side_panel_update(App *app) {
             side_panel_tree_shown_rows(tree)->count > 0) {
             tree_select_row(tree, kind, 0);
             app->is_draw_needed = true;
+        }
+        if (panel->key_rest_time_nanoseconds == 0) continue;
+        if (app_time_nanoseconds(app) < panel->key_rest_time_nanoseconds) {
+            app_request_frame_at(app, panel->key_rest_time_nanoseconds);
+        } else {
+            panel->key_rest_time_nanoseconds = 0;
+            panel_show_selected_file(app, project_index);
         }
     }
 }
@@ -963,6 +973,31 @@ static bool panel_activate_row(App *app, uint32_t project_index, uint32_t row_in
     return files_open_row(app, project_index, row_index);
 }
 
+// A tab shows the file of the selected row of the files tree: the row stays the selected one,
+// whatever file that tab shows.
+static void files_keep_selected_row(App *app, uint32_t project_index) {
+    SidePanel *panel = &app->projects[project_index].side_panel;
+    files_note_active_file(app, project_index);
+    panel->should_show_active_file = false;
+    panel_files_tree(panel)->should_show_selected_row = true;
+    app->is_draw_needed = true;
+}
+
+static void panel_show_selected_file(App *app, uint32_t project_index) {
+    SidePanel *panel = &app->projects[project_index].side_panel;
+    SidePanelTree *tree = &panel->trees[(uint32_t)panel->shown_tree];
+    const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(tree);
+    if (tree->selected_row >= rows->count) return;
+    const SidePanelRow *row = &rows->items[tree->selected_row];
+    if (row->kind != SidePanelRowKind::Item || row->is_directory) return;
+    bool is_files = panel->shown_tree == SidePanelTreeKind::Files;
+    // A directory of untracked files that the list holds as a whole: a press on its row says
+    // that it is no file, a key that only passes it does not.
+    if (!is_files && (tree->shown_changes == nullptr || tree->shown_changes->items[row->item_index].is_directory)) return;
+    bool is_shown = panel_activate_row(app, project_index, tree->selected_row);
+    if (is_shown && is_files) files_keep_selected_row(app, project_index);
+}
+
 static void panel_take_focus(App *app, bool is_from_press) {
     app->is_side_panel_focus_from_press = is_from_press;
     if (app->focus == Focus::SidePanel) return;
@@ -1049,13 +1084,22 @@ bool side_panel_handle_key(App *app, const PlatformEvent *event) {
     default: return false;
     }
     if (should_toggle) panel_activate_row(app, project_index, (uint32_t)selected_row);
+    bool is_row_moved = false;
     if (row_count > 0 && tree->is_created) {
         wanted_row = clamp<int64_t>(wanted_row, 0, row_count - 1);
-        if (wanted_row != selected_row) tree_select_row(tree, panel->shown_tree, (uint32_t)wanted_row);
+        is_row_moved = wanted_row != selected_row;
+        if (is_row_moved) tree_select_row(tree, panel->shown_tree, (uint32_t)wanted_row);
         tree->has_top = false;
     }
     tree->should_show_selected_row = true;
     panel->should_show_active_file = false;
+    // A key that moved nothing leaves the row resting: a key held at the last row ends no wait.
+    if (is_row_moved && event->is_repeat) {
+        panel->key_rest_time_nanoseconds = app_time_nanoseconds(app) + SIDE_PANEL_KEY_REST_NANOSECONDS;
+    } else if (is_row_moved) {
+        panel->key_rest_time_nanoseconds = 0;
+        panel_show_selected_file(app, project_index);
+    }
     app->is_draw_needed = true;
     return true;
 }
@@ -1336,13 +1380,9 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         panel->should_show_active_file = false;
         tree_select_row(tree, kind, pressed_row);
         panel_take_focus(app, true);
-        if (panel_activate_row(app, project_index, pressed_row) && kind == SidePanelTreeKind::Files) {
-            // The pressed row stays the selected one, whatever file its tab shows: a key goes on from it.
-            files_note_active_file(app, project_index);
-            panel->should_show_active_file = false;
-            tree->should_show_selected_row = true;
-            app->is_draw_needed = true;
-        }
+        panel->key_rest_time_nanoseconds = 0;
+        bool is_shown = panel_activate_row(app, project_index, pressed_row);
+        if (is_shown && kind == SidePanelTreeKind::Files) files_keep_selected_row(app, project_index);
     }
 }
 

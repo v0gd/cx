@@ -7,7 +7,8 @@
 // Who has the keyboard after a press in the side panel: the panel, so that Up and Down go on from
 // the pressed row, and the editor area again as soon as the pointer is over the panel no more
 // while the left button is not held. The focus that ShowFiles or ShowChanges gave the panel stays
-// wherever the pointer is.
+// wherever the pointer is. A key that moves the selected row to the row of a file shows the file;
+// a held key shows the file at which it comes to rest.
 
 // A place in the window, in pixels.
 struct Place {
@@ -37,6 +38,18 @@ static bool selected_is(const char *path) {
 static uint64_t caret_offset() {
     const Tab *tab = &app.tabs[app_active_tab(&app)];
     return tab->view.selections.items[tab->view.main_selection_index].caret_offset;
+}
+
+static uint32_t tab_count() {
+    return app.projects[app.active_project_index].tab_count;
+}
+
+// One frame with a key, and nothing behind it: what the application is like before it is idle.
+static void send_key(Key key, bool is_repeat) {
+    PlatformEvent event = key_event(key, 0);
+    event.is_repeat = is_repeat;
+    CHECK(app_event_capacity(&app) > 0);
+    app_run_frame(&app, &event, 1);
 }
 
 static Place center_of(Rectangle rectangle) {
@@ -103,41 +116,156 @@ static void begin_focus_project(const char *name, SidePanelTreeKind kind) {
 }
 
 // A press on a file row opens the file and leaves the keys with the panel: Up and Down move the
-// selected row and neither the caret nor the tab; Return opens the file of the selected row for
-// editing.
+// selected row and show its file, and move no caret; Return gives the focus to the file of the
+// selected row.
 static void test_press_keeps_the_focus(SidePanelTreeKind kind) {
     bool is_files = kind == SidePanelTreeKind::Files;
     begin_focus_project(is_files ? "press-files" : "press-changes", kind);
     press_row(row_of("beta.txt"));
-    CHECK(active_file_is("beta.txt") && app.focus == Focus::SidePanel && selected_is("beta.txt"));
+    CHECK(active_file_is("beta.txt") && app.focus == Focus::SidePanel && selected_is("beta.txt") && tab_count() == 1);
     save_frame(is_files ? "side_panel_focus_files" : "side_panel_focus_changes");
-    uint32_t tab_count = app.projects[app.active_project_index].tab_count;
-    uint64_t caret = caret_offset();
     press_key(Key::Down, 0);
-    CHECK(selected_is("gamma.txt") && app.focus == Focus::SidePanel);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && app.focus == Focus::SidePanel && tab_count() == 2);
+    CHECK(caret_offset() == 0);
+    // At the last row the key moves nothing.
     press_key(Key::Down, 0);
-    CHECK(selected_is("gamma.txt"));
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 2);
     press_key(Key::Up, 0);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 2 && caret_offset() == 0);
     press_key(Key::Up, 0);
-    CHECK(selected_is("alpha.txt") && app.focus == Focus::SidePanel);
-    CHECK(active_file_is("beta.txt") && caret_offset() == caret);
-    CHECK(app.projects[app.active_project_index].tab_count == tab_count);
+    CHECK(selected_is("alpha.txt") && active_file_is("alpha.txt") && app.focus == Focus::SidePanel && tab_count() == 3);
+    save_frame(is_files ? "side_panel_focus_files_keys" : "side_panel_focus_changes_keys");
 
     press_key(Key::Return, 0);
     app_run_until_idle(&app);
-    CHECK(active_file_is("alpha.txt") && app.focus == Focus::EditorArea && selected_is("alpha.txt"));
-    CHECK(app.projects[app.active_project_index].tab_count == tab_count + 1);
-    caret = caret_offset();
+    CHECK(active_file_is("alpha.txt") && app.focus == Focus::EditorArea && selected_is("alpha.txt") && tab_count() == 3);
+    uint64_t caret = caret_offset();
     press_key(Key::Down, 0);
-    CHECK(caret_offset() != caret && selected_is("alpha.txt"));
+    CHECK(caret_offset() != caret && selected_is("alpha.txt") && active_file_is("alpha.txt"));
 
-    // The same row again, and the row of the file that the active tab shows: a press on either
-    // leaves the keys with the panel.
+    // The same row again, and the row of a file that has a tab: a press on either leaves the keys
+    // with the panel.
     press_row(row_of("alpha.txt"));
     CHECK(app.focus == Focus::SidePanel && active_file_is("alpha.txt"));
     press_row(row_of("beta.txt"));
-    CHECK(app.focus == Focus::SidePanel && active_file_is("beta.txt"));
-    CHECK(app.projects[app.active_project_index].tab_count == tab_count + 1);
+    CHECK(app.focus == Focus::SidePanel && active_file_is("beta.txt") && tab_count() == 3);
+    app_end();
+}
+
+// Every key that moves the selected row to the row of a file shows the file; the row of a
+// directory shows nothing, and the tab that was shown stays.
+static void test_keys_show_files() {
+    begin_focus_project("keys", SidePanelTreeKind::Files);
+    press_row(row_of("beta.txt"));
+    CHECK(active_file_is("beta.txt") && tab_count() == 1);
+    press_key(Key::Home, 0);
+    CHECK(selected_is("src") && active_file_is("beta.txt") && tab_count() == 1);
+    press_key(Key::End, 0);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 2);
+    press_key(Key::PageUp, 0);
+    CHECK(selected_is("src") && active_file_is("gamma.txt"));
+    press_key(Key::Down, 0);
+    CHECK(selected_is("alpha.txt") && active_file_is("alpha.txt") && tab_count() == 3);
+    press_key(Key::PageDown, 0);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 3);
+
+    // Right expands the directory and shows nothing, then goes to its first row; Left goes back
+    // to the directory, and the file stays shown.
+    press_key(Key::Home, 0);
+    press_key(Key::Right, 0);
+    CHECK(selected_is("src") && row_of("src/inner.txt") != INVALID_INDEX && active_file_is("gamma.txt"));
+    press_key(Key::Right, 0);
+    CHECK(selected_is("src/inner.txt") && active_file_is("inner.txt") && tab_count() == 4);
+    press_key(Key::Left, 0);
+    CHECK(selected_is("src") && active_file_is("inner.txt") && app.focus == Focus::SidePanel);
+    press_key(Key::Left, 0);
+    CHECK(selected_is("src") && row_of("src/inner.txt") == INVALID_INDEX && active_file_is("inner.txt"));
+    CHECK(tab_count() == 4);
+
+    // The focus of a command shows files with its keys as well, and no file by itself.
+    press_key(Key::Escape, 0);
+    CHECK(app.focus == Focus::EditorArea);
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
+    CHECK(app.focus == Focus::SidePanel && active_file_is("inner.txt"));
+    press_key(Key::End, 0);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 4);
+    app_end();
+}
+
+// While a key is held the rows only move. The file of the row at which the key comes to rest is
+// shown, once, when the row has rested; a key that is pressed anew, a press and the focus going
+// away each end the wait.
+static void test_held_key(SidePanelTreeKind kind) {
+    bool is_files = kind == SidePanelTreeKind::Files;
+    begin_focus_project(is_files ? "held-key-files" : "held-key-changes", kind);
+    press_row(row_of("alpha.txt"));
+    CHECK(active_file_is("alpha.txt") && tab_count() == 1);
+    send_key(Key::Down, false);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 2);
+    send_key(Key::Down, true);
+    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt") && tab_count() == 2);
+    // A key that moves nothing leaves the wait as it is: the key is held at the last row.
+    uint64_t rest_time = panel()->key_rest_time_nanoseconds;
+    send_key(Key::Down, true);
+    send_key(Key::Down, true);
+    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt"));
+    CHECK(rest_time != 0 && panel()->key_rest_time_nanoseconds == rest_time);
+    app_run_until_idle(&app);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 3);
+    CHECK(app.focus == Focus::SidePanel && panel()->key_rest_time_nanoseconds == 0);
+
+    // Past a row and back while held: the row that is passed gets no tab, and the wait starts
+    // anew with every move.
+    for (uint32_t count = 0; count < 3; count += 1) press_key(Key::W, MODIFIER_COMMAND);
+    CHECK(tab_count() == 0 && app.focus == Focus::SidePanel);
+    press_row(row_of("alpha.txt"));
+    CHECK(active_file_is("alpha.txt") && tab_count() == 1 && app.focus == Focus::SidePanel);
+    send_key(Key::Down, true);
+    uint64_t first_time = panel()->key_rest_time_nanoseconds;
+    send_key(Key::Down, true);
+    CHECK(selected_is("gamma.txt") && panel()->key_rest_time_nanoseconds > first_time && first_time != 0);
+    send_key(Key::Up, true);
+    send_key(Key::Up, true);
+    CHECK(selected_is("alpha.txt") && active_file_is("alpha.txt") && tab_count() == 1);
+    // Frames of less than the rest show nothing yet.
+    for (uint32_t frame = 0; frame < 4; frame += 1) app_run_frame(&app, nullptr, 0);
+    CHECK(tab_count() == 1 && panel()->key_rest_time_nanoseconds != 0);
+    send_key(Key::Down, true);
+    app_run_until_idle(&app);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 2);
+
+    // A key pressed anew shows its row at once and ends the wait for another.
+    send_key(Key::Down, true);
+    send_key(Key::Up, false);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && panel()->key_rest_time_nanoseconds == 0);
+    send_key(Key::Down, true);
+    send_key(Key::Up, false);
+    send_key(Key::Up, false);
+    CHECK(selected_is("alpha.txt") && active_file_is("alpha.txt") && panel()->key_rest_time_nanoseconds == 0);
+    app_run_until_idle(&app);
+    CHECK(active_file_is("alpha.txt") && tab_count() == 2);
+
+    // Escape, a press on a row and the pointer leaving end the wait: the row at which the held
+    // key stood is not shown.
+    send_key(Key::Down, true);
+    send_key(Key::Down, true);
+    send_key(Key::Escape, false);
+    app_run_until_idle(&app);
+    CHECK(selected_is("gamma.txt") && active_file_is("alpha.txt") && tab_count() == 2 && app.focus == Focus::EditorArea);
+    Place beta = row_place("beta.txt");
+    press_row(row_of("alpha.txt"));
+    send_key(Key::Down, true);
+    send_key(Key::Down, true);
+    send_at(PlatformEventKind::PointerMove, beta);
+    send_at(PlatformEventKind::PointerPress, beta);
+    send_at(PlatformEventKind::PointerRelease, beta);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && panel()->key_rest_time_nanoseconds == 0);
+    app_run_until_idle(&app);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 2 && app.focus == Focus::SidePanel);
+    send_key(Key::Down, true);
+    send_at(PlatformEventKind::PointerMove, center_of(app.layout.editor_area));
+    app_run_until_idle(&app);
+    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt") && tab_count() == 2 && app.focus == Focus::EditorArea);
     app_end();
 }
 
@@ -162,7 +290,7 @@ static void test_pointer_gives_the_focus_back(SidePanelTreeKind kind) {
         CHECK(app.focus == Focus::SidePanel && rectangle_contains(side, inside[index].x, inside[index].y));
     }
     press_key(Key::Down, 0);
-    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt"));
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt"));
 
     move_pointer(editor);
     CHECK(app.focus == Focus::EditorArea);
@@ -258,8 +386,10 @@ static void test_held_button() {
     events[3] = key_event(Key::Down, 0);
     app_run_frame(&app, events, 4);
     app_run_until_idle(&app);
-    CHECK(active_file_is("alpha.txt") && selected_is("beta.txt") && app.focus == Focus::SidePanel);
+    CHECK(active_file_is("beta.txt") && selected_is("beta.txt") && app.focus == Focus::SidePanel);
     CHECK(caret_offset() == 0);
+    press_key(Key::Up, 0);
+    CHECK(active_file_is("alpha.txt") && caret_offset() == 0);
     app_end();
 }
 
@@ -332,15 +462,16 @@ static void test_focus_from_a_command_stays() {
     CHECK(app.focus == Focus::SidePanel && selected_is("src"));
     move_pointer({editor.x + 20.0f, editor.y + 10.0f});
     CHECK(app.focus == Focus::SidePanel);
+    CHECK(tab_count() == 0);
     press_key(Key::Down, 0);
-    CHECK(selected_is("alpha.txt"));
+    CHECK(selected_is("alpha.txt") && active_file_is("alpha.txt") && tab_count() == 1);
     move_pointer(row_place("gamma.txt"));
     move_pointer(editor);
     send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
     app_run_until_idle(&app);
     CHECK(app.focus == Focus::SidePanel);
     press_key(Key::Down, 0);
-    CHECK(selected_is("beta.txt") && app.projects[app.active_project_index].tab_count == 0);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 2 && app.focus == Focus::SidePanel);
 
     press_row(row_of("gamma.txt"));
     CHECK(app.focus == Focus::SidePanel && active_file_is("gamma.txt"));
@@ -371,8 +502,8 @@ static void test_presses_that_open_nothing() {
     Place editor = center_of(app.layout.editor_area);
     press_row(row_of("src"));
     CHECK(app.focus == Focus::SidePanel && row_of("src/inner.txt") != INVALID_INDEX);
-    press_key(Key::Down, 0);
-    CHECK(selected_is("src/inner.txt") && app.projects[app.active_project_index].tab_count == 0);
+    press_key(Key::Left, 0);
+    CHECK(selected_is("src") && row_of("src/inner.txt") == INVALID_INDEX && tab_count() == 0);
     move_pointer(editor);
     CHECK(app.focus == Focus::EditorArea);
 
@@ -382,11 +513,11 @@ static void test_presses_that_open_nothing() {
     send_at(PlatformEventKind::PointerPress, below);
     send_at(PlatformEventKind::PointerRelease, below);
     app_run_until_idle(&app);
-    CHECK(app.focus == Focus::SidePanel && selected_is("src/inner.txt"));
-    press_key(Key::Up, 0);
-    CHECK(selected_is("src"));
+    CHECK(app.focus == Focus::SidePanel && selected_is("src"));
+    press_key(Key::Right, 0);
+    CHECK(selected_is("src") && row_of("src/inner.txt") != INVALID_INDEX && tab_count() == 0);
     move_pointer(editor);
-    CHECK(app.focus == Focus::EditorArea && app.projects[app.active_project_index].tab_count == 0);
+    CHECK(app.focus == Focus::EditorArea && tab_count() == 0);
 
     static const PointerButton OTHER_BUTTONS[] = {PointerButton::Right, PointerButton::Middle};
     Place alpha = row_place("alpha.txt");
@@ -395,7 +526,7 @@ static void test_presses_that_open_nothing() {
         send(PlatformEventKind::PointerPress, alpha.x, alpha.y, OTHER_BUTTONS[button]);
         send(PlatformEventKind::PointerRelease, alpha.x, alpha.y, OTHER_BUTTONS[button]);
         app_run_until_idle(&app);
-        CHECK(app.focus == Focus::EditorArea && app.projects[app.active_project_index].tab_count == 0);
+        CHECK(app.focus == Focus::EditorArea && tab_count() == 0);
     }
     app_end();
 }
@@ -445,6 +576,9 @@ int main() {
     platform_test_silence_watches(true);
     test_press_keeps_the_focus(SidePanelTreeKind::Files);
     test_press_keeps_the_focus(SidePanelTreeKind::Changes);
+    test_keys_show_files();
+    test_held_key(SidePanelTreeKind::Files);
+    test_held_key(SidePanelTreeKind::Changes);
     test_pointer_gives_the_focus_back(SidePanelTreeKind::Files);
     test_pointer_gives_the_focus_back(SidePanelTreeKind::Changes);
     test_held_button();

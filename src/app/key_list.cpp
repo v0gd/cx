@@ -67,7 +67,7 @@ static const KeyListEntry KEY_LIST_ENTRIES[] = {
     {FILES_AND_TABS, Command::ToggleSidePanel,   nullptr, nullptr},
     {FILES_AND_TABS, Command::ShowFiles,         nullptr, nullptr},
     {FILES_AND_TABS, Command::ShowChanges,       nullptr, nullptr},
-    {SIDE_PANEL,     Command::None,              "Up, Down", "move the selected row"},
+    {SIDE_PANEL,     Command::None,              "Up, Down", "move the selected row and show its file"},
     {SIDE_PANEL,     Command::None,              "Left, Right", "collapse or expand a directory"},
     {SIDE_PANEL,     Command::None,              "Return", "open the file; the focus goes to the editor"},
     {SIDE_PANEL,     Command::None,              "Escape", "give the focus back to the editor"},

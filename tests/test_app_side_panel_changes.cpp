@@ -259,6 +259,13 @@ static void test_changes_tree() {
     press_row(changes_row("generated/"));
     CHECK(message_starts_with("generated/ is a directory of untracked files") && app.focus == Focus::SidePanel);
     CHECK(active_file_is("test_app.cpp"));
+    // A key that moves the selected row to that row shows nothing and says nothing.
+    press_key(Key::Up, 0);
+    uint32_t shown_document = active_document();
+    CHECK(!changes_selected_is("generated/") && status_line_message(&app).size == 0);
+    press_key(Key::Down, 0);
+    CHECK(changes_selected_is("generated/") && active_document() == shown_document && app.focus == Focus::SidePanel);
+    CHECK(status_line_message(&app).size == 0);
 
     // The button above the tree opens the base picker.
     press_item(ui_id(string_literal("side panel base"), 0), PointerButton::Left);
@@ -368,6 +375,9 @@ static void test_session() {
     press_row(changes_row("many/file_30.txt"));
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     press_key(Key::Up, 0);
+    CHECK(changes_selected_is("many/file_29.txt") && active_file_is("file_29.txt") && app.focus == Focus::SidePanel);
+    // The selected row is not the row of the active file: both come back.
+    press_key(Key::Tab, MODIFIER_CONTROL | MODIFIER_SHIFT);
     CHECK(changes_equal_model() && changes_selected_is("many/file_29.txt") && active_file_is("file_30.txt"));
     CHECK(changes_tree()->scroll_y == 25.0 * app.ui.metrics.row_height + 3.0);
     const char *const saved_text = "tree = changes\n"

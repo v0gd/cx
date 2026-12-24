@@ -172,7 +172,7 @@ static void test_find_strip_and_panel() {
     app_run_until_idle(&app);
     press_row(row_of("beta"));
     press_key(Key::Down, 0);
-    CHECK(app.focus == Focus::SidePanel);
+    CHECK(app.focus == Focus::SidePanel && active_file_is("file00.txt"));
     TreeState before = tree_state();
     Rectangle list_before = list_rectangle();
 
@@ -186,10 +186,10 @@ static void test_find_strip_and_panel() {
     send_tree_keys();
     send_text("main");
     CHECK(tree_state_is(before) && app.focus == Focus::FindStrip);
-    CHECK(string_equals(document_text(), string_literal("main\n")));
+    CHECK(active_file_is("file00.txt") && string_equals(document_text(), string_literal("x\n")));
 
-    // A press on a directory row takes the focus for the panel; text is dropped, keys move
-    // the selected row, and neither the pattern nor the document changes.
+    // A press on a directory row takes the focus for the panel; text is dropped, a key moves
+    // the selected row and shows its file, and neither the pattern nor a document changes.
     uint32_t find_text_size = app.find_strip.pattern_field.size;
     press_row(row_of("alpha"));
     CHECK(app.focus == Focus::SidePanel && row_of("alpha/inner.txt") != INVALID_INDEX);
@@ -199,7 +199,11 @@ static void test_find_strip_and_panel() {
     press_key(Key::Tab, 0);
     press_key(Key::A, 0);
     CHECK(shown_tree()->selected_row == row_of("alpha/inner.txt") && app.focus == Focus::SidePanel);
-    CHECK(app.find_strip.pattern_field.size == find_text_size && string_equals(document_text(), string_literal("main\n")));
+    CHECK(app.find_strip.pattern_field.size == find_text_size && active_file_is("inner.txt"));
+    CHECK(string_equals(document_text(), string_literal("inner, changed\n")) && used_document_count() == 3);
+    for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
+        CHECK(!app.documents[index].is_used || !app_document_is_unsaved(&app, index));
+    }
     // Escape gives the focus to the editor area; the strip stays open and takes it back by its key.
     press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea && app.find_strip.is_open);
@@ -226,6 +230,7 @@ static void test_base_picker_over_the_panel() {
     model_read_changes();
     CHECK(changes_equal_model() && app.focus == Focus::SidePanel);
     TreeState before = tree_state();
+    uint32_t tab_count = app.projects[app.active_project_index].tab_count;
     Rectangle button = base_button_rectangle();
     CHECK(button.height > 0.0f);
     float x = button.x + button.width / 2.0f;
@@ -247,7 +252,7 @@ static void test_base_picker_over_the_panel() {
     send_pointer(PlatformEventKind::PointerRelease, list.x + list.width / 2.0f, below_y);
     app_run_until_idle(&app);
     CHECK(app.focus != Focus::BasePicker && tree_state_is(before));
-    CHECK(app.projects[app.active_project_index].tab_count == 0);
+    CHECK(app.projects[app.active_project_index].tab_count == tab_count);
     app_end();
 }
 
