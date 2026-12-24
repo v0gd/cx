@@ -80,6 +80,7 @@ static SessionContent random_content(uint32_t project_limit, uint32_t tab_limit,
             content.tab_count += 1;
             tab->path = random_text(1 + random_below(path_size_limit), true);
             tab->is_active = index == active_tab;
+            tab->is_preview = random_below(4) == 0;
             tab->use_sequence = random_below(1000);
             tab->positions = random_positions();
         }
@@ -95,8 +96,8 @@ static bool positions_equal(const SessionPositions *a, const SessionPositions *b
 }
 
 static bool tabs_equal(const SessionTab *a, const SessionTab *b) {
-    return string_equals(a->path, b->path) && a->is_active == b->is_active && a->use_sequence == b->use_sequence &&
-           positions_equal(&a->positions, &b->positions);
+    return string_equals(a->path, b->path) && a->is_active == b->is_active && a->is_preview == b->is_preview &&
+           a->use_sequence == b->use_sequence && positions_equal(&a->positions, &b->positions);
 }
 
 static bool projects_equal(const SessionProject *a, const SessionProject *b) {

@@ -605,7 +605,7 @@ static void changes_toggle_row(App *app, SidePanelTree *tree, const SidePanelRow
     }
 }
 
-bool side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
+bool side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index, bool is_preview) {
     SidePanelTree *tree = &app->projects[project_index].side_panel.trees[(uint32_t)SidePanelTreeKind::Changes];
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(tree);
     const ProjectGitChangedList *list = tree->shown_changes;
@@ -640,5 +640,5 @@ bool side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t 
         status_line_end_message(app, &message);
         return false;
     }
-    return project_git_open_changed_file(app, project_index, item_index);
+    return project_git_open_changed_file(app, project_index, item_index, is_preview);
 }

@@ -18,12 +18,13 @@ constexpr uint32_t STRIP_BUTTON_LABEL_CELL_LIMIT = 32;
 
 struct StripButtonOptions {
     bool is_active;
-    bool is_italic;   // the label in italics: a document that is still loading
+    bool is_italic;   // the label in italics: a document that is still loading, the preview tab
     bool has_mark;    // the unsaved mark
 };
 
 struct StripButtonResult {
     bool was_pressed;           // the left button went down on it, outside the close button
+    uint8_t press_count;        // of the last such press: 2 for a double press
     // Where the last such press stands among the pointer events of the frame, so that the caller
     // can tell which of several buttons was pressed last.
     uint32_t press_event_index;

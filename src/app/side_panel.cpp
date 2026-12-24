@@ -902,9 +902,9 @@ static bool files_link_target_path(String path, Arena *arena, String *target_pat
     return target_path->data != nullptr;
 }
 
-// Opens the file of a row in a tab of the project: true when a tab shows it. A few system calls
-// on the calling thread, whatever the size of the file.
-static bool files_open_row(App *app, uint32_t project_index, uint32_t row_index) {
+// Opens the file of a row in a tab of the project, with `is_preview` in the preview tab: true
+// when a tab shows it. A few system calls on the calling thread, whatever the size of the file.
+static bool files_open_row(App *app, uint32_t project_index, uint32_t row_index, bool is_preview) {
     SidePanelTree *tree = panel_files_tree(&app->projects[project_index].side_panel);
     uint8_t path_bytes[PROJECT_FILE_PATH_SIZE_LIMIT];
     uint64_t path_size = 0;
@@ -951,18 +951,21 @@ static bool files_open_row(App *app, uint32_t project_index, uint32_t row_index)
                                is_link ? string_literal(": it is a symbolic link to a directory")
                                        : string_literal(": it is a directory now"));
     } else {
-        is_opened = tab_open(app, project_index, resolved_path) != INVALID_INDEX;
+        uint32_t tab_index =
+            is_preview ? tab_open_preview(app, project_index, resolved_path) : tab_open(app, project_index, resolved_path);
+        is_opened = tab_index != INVALID_INDEX;
     }
     arena_rewind(arena, used_size);
     app->is_draw_needed = true;
     return is_opened;
 }
 
-// What a press or Return does to a row of the shown tree. True when a tab shows the file of the row.
-static bool panel_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
+// What a press or Return does to a row of the shown tree: a file that is only shown goes to the
+// preview tab (`is_preview`). True when a tab shows the file of the row.
+static bool panel_activate_row(App *app, uint32_t project_index, uint32_t row_index, bool is_preview) {
     SidePanel *panel = &app->projects[project_index].side_panel;
     if (panel->shown_tree == SidePanelTreeKind::Changes) {
-        return side_panel_changes_activate_row(app, project_index, row_index);
+        return side_panel_changes_activate_row(app, project_index, row_index, is_preview);
     }
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(panel_files_tree(panel));
     if (row_index >= rows->count || rows->items[row_index].kind != SidePanelRowKind::Item) return false;
@@ -970,7 +973,7 @@ static bool panel_activate_row(App *app, uint32_t project_index, uint32_t row_in
         files_toggle_row(app, project_index, row_index);
         return false;
     }
-    return files_open_row(app, project_index, row_index);
+    return files_open_row(app, project_index, row_index, is_preview);
 }
 
 // A tab shows the file of the selected row of the files tree: the row stays the selected one,
@@ -994,7 +997,7 @@ static void panel_show_selected_file(App *app, uint32_t project_index) {
     // A directory of untracked files that the list holds as a whole: a press on its row says
     // that it is no file, a key that only passes it does not.
     if (!is_files && (tree->shown_changes == nullptr || tree->shown_changes->items[row->item_index].is_directory)) return;
-    bool is_shown = panel_activate_row(app, project_index, tree->selected_row);
+    bool is_shown = panel_activate_row(app, project_index, tree->selected_row, true);
     if (is_shown && is_files) files_keep_selected_row(app, project_index);
 }
 
@@ -1077,13 +1080,13 @@ bool side_panel_handle_key(App *app, const PlatformEvent *event) {
         }
         break;
     case Key::Return:
-        if (row != nullptr && panel_activate_row(app, project_index, (uint32_t)selected_row)) {
+        if (row != nullptr && panel_activate_row(app, project_index, (uint32_t)selected_row, false)) {
             app->focus = Focus::EditorArea;
         }
         break;
     default: return false;
     }
-    if (should_toggle) panel_activate_row(app, project_index, (uint32_t)selected_row);
+    if (should_toggle) panel_activate_row(app, project_index, (uint32_t)selected_row, true);
     bool is_row_moved = false;
     if (row_count > 0 && tree->is_created) {
         wanted_row = clamp<int64_t>(wanted_row, 0, row_count - 1);
@@ -1322,6 +1325,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
     if (kind == SidePanelTreeKind::Changes)
         active_path = changes_active_path(app, project_index, tree->shown_changes, arena);
     uint32_t pressed_row = INVALID_INDEX;
+    uint8_t pressed_press_count = 0;
     uint32_t hovered_row = INVALID_INDEX;
     draw_list_push_clip(ui->draw_list, rows_rectangle);
     for (uint32_t offset = 0; offset < layout.row_count; offset += 1) {
@@ -1339,7 +1343,10 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
                                 hash_bytes(path.data, path.size) + (uint64_t)row->kind + (row->is_directory ? 4 : 0));
         if (!has_path) row_id = ui_id(string_literal("side panel row without path"), row->item_index);
         UiItemState state = ui_list_row(ui, row_id, rectangle, row_index == tree->selected_row);
-        if (state.was_pressed) pressed_row = row_index;
+        if (state.was_pressed) {
+            pressed_row = row_index;
+            pressed_press_count = state.press_count;
+        }
         if (state.is_hovered && row->kind == SidePanelRowKind::Item) hovered_row = row_index;
         SidePanelRowContent content = kind == SidePanelTreeKind::Changes
                                           ? side_panel_changes_row_content(tree, row_index, active_path)
@@ -1381,7 +1388,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         tree_select_row(tree, kind, pressed_row);
         panel_take_focus(app, true);
         panel->key_rest_time_nanoseconds = 0;
-        bool is_shown = panel_activate_row(app, project_index, pressed_row);
+        bool is_shown = panel_activate_row(app, project_index, pressed_row, pressed_press_count < 2);
         if (is_shown && kind == SidePanelTreeKind::Files) files_keep_selected_row(app, project_index);
     }
 }

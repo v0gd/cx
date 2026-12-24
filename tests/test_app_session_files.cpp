@@ -458,6 +458,48 @@ static void test_projects_and_tabs_named_twice() {
     }
 }
 
+// A session file that calls two tabs of a project the preview tab, and the same tab so twice: a
+// project has one preview tab, the one of them that is opened first, which is the active tab or
+// else the first that the file names.
+static void test_preview_tab_named_twice() {
+    String directory = make_directory("previews");
+    String a = make_file(directory, "a.txt", make_lines("a", 5));
+    String b = make_file(directory, "b.txt", make_lines("b", 5));
+    String c = make_file(directory, "c.txt", make_lines("c", 5));
+    for (uint32_t round = 0; round < 2; round += 1) {
+        bool is_last_active = round == 0;
+        wanted_begin();
+        wanted_add_project(directory)->is_active = true;
+        wanted_add_tab(a)->is_active = !is_last_active;
+        wanted_add_tab(b)->is_preview = true;
+        wanted_add_tab(b)->is_preview = true;
+        SessionTab *last = wanted_add_tab(c);
+        last->is_preview = true;
+        last->is_active = is_last_active;
+        wanted_add_tab(b)->is_preview = true;
+        wanted_write();
+        String text = test_file_bytes(&files, session_file());
+        CHECK(string_find(text, string_literal("preview = true\n"), 0) != INVALID_OFFSET);
+        uint32_t preview_position = is_last_active ? 2 : 1;
+        // The second start has what the first one left: one preview tab.
+        for (uint32_t start = 0; start < 2; start += 1) {
+            app_begin_again(900, 400, 2.0f, nullptr, 0);
+            app_run_until_idle(&app);
+            CHECK(message_is("") && app.project_count == 1 && project_tab_count(0) == 3 && used_document_count() == 3);
+            CHECK(string_equals(tab_path(0, 0), a) && string_equals(tab_path(0, 1), b) && string_equals(tab_path(0, 2), c));
+            for (uint32_t position = 0; position < 3; position += 1) {
+                CHECK(tab_at(0, position)->is_preview == (position == preview_position));
+            }
+            CHECK(active_file_is(is_last_active ? "c.txt" : "a.txt"));
+            Model model;
+            model_take(&model);
+            session_pass_delay();
+            app_end();
+            CHECK(session_file_is(&model));
+        }
+    }
+}
+
 // Stands for a device that never ends, without a link to one: the application writes where its
 // session file is, and nothing it could do there may reach a device of the system. A pipe of
 // the test, which a thread of the test keeps full for as long as anybody reads it.
@@ -580,6 +622,7 @@ int main() {
     test_paths_that_are_no_files();
     test_session_file_that_is_no_file();
     test_projects_and_tabs_named_twice();
+    test_preview_tab_named_twice();
     test_positions_the_file_does_not_have();
     test_more_than_the_tables_hold();
     test_use_sequence_at_its_limit();

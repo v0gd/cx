@@ -38,6 +38,11 @@ struct Tab {
     // The main caret was put somewhere by line: before the tab is drawn its row goes to the middle
     // of the viewport.
     bool should_center_caret;
+    // The tab is the preview tab of its project (tab_open_preview); at most one tab of a project is.
+    bool is_preview;
+    // Document.change_sequence when the tab began to follow its document or became the preview
+    // tab, whichever was last: the document of a preview tab that has another one was edited.
+    uint64_t preview_change_sequence;
 };
 
 struct Project {
@@ -88,9 +93,35 @@ void project_destroy(App *app, uint32_t project_index);
 void project_select(App *app, uint32_t project_index);
 
 // The tab of `project_index` that shows the file `resolved_path`, which is created behind the
-// project's tabs when there is none; it becomes the active tab. The document starts loading when
-// no other tab has it. INVALID_INDEX with a message at a limit.
+// project's tabs when there is none; it becomes the active tab, and when it was the preview tab
+// it is kept. The document starts loading when no other tab has it. INVALID_INDEX with a message
+// at a limit.
 uint32_t tab_open(App *app, uint32_t project_index, String resolved_path);
+
+// The preview tab. A file that the side panel only shows (a single press on its row, a key that
+// moved the selected row there) gets no tab of its own: it is shown in the preview tab of the
+// project, and the next file shown that way takes the place of that tab, which is closed, so that
+// looking through files leaves one tab behind. The tab strip writes the name of the preview tab
+// in italics. The preview tab is kept, which makes it a tab like every other, when its document
+// is edited (tabs_update_preview), by a double press on it in the tab strip or on the row of its
+// file, by Return on that row, by a save as that was not cancelled, and by everything else that
+// opens its file: tab_open.
+//
+// As tab_open, but a tab that is created is the preview tab (tab_make_preview), and a tab that
+// shows the file already stays what it is, preview tab or not. The tab is created before the
+// preview tab that it replaces is closed: at a limit the file is refused as tab_open refuses it.
+uint32_t tab_open_preview(App *app, uint32_t project_index, String resolved_path);
+// Makes a tab the preview tab of its project, in the place of the preview tab the project had:
+// that one is closed, unless its document was edited or its closing would ask (tab_close), in
+// which case it is kept and the new tab stays where it is.
+void tab_make_preview(App *app, uint32_t tab_index);
+// The preview tab becomes a tab like every other; nothing happens to any other tab.
+void tab_keep(App *app, uint32_t tab_index);
+// Once per frame: keeps every preview tab whose document was edited. O(tabs that are open).
+void tabs_update_preview(App *app);
+// The preview tab of the project, or INVALID_INDEX. O(tabs of the project).
+uint32_t project_preview_tab(const App *app, uint32_t project_index);
+
 // False when the project has PROJECT_TAB_LIMIT tabs or all APP_TAB_LIMIT tabs are used.
 bool project_has_room_for_tab(const App *app, uint32_t project_index);
 // A new tab of `project_index` for an open document, behind the project's tabs; it becomes the

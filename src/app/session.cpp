@@ -198,6 +198,7 @@ bool session_content_gather(App *app, Arena *arena, SessionContent *content) {
             tab->path = string_copy(path, arena);
             has_room = tab->path.data != nullptr;
             tab->is_active = tab_position == project->active_tab_position;
+            tab->is_preview = app->tabs[tab_index].is_preview;
             tab->use_sequence = state->use_sequence;
             tab->positions = state->positions;
             content->tab_count += 1;

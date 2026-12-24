@@ -606,6 +606,7 @@ static void app_update(App *app, uint64_t frame_start_nanoseconds) {
     find_strip_update(app);
     quick_open_update(app);
     key_list_update(app);
+    tabs_update_preview(app);
     session_update(app);
     if (app->is_syntax_unfinished &&
         app_time_nanoseconds(app) >= app->syntax_drawn_nanoseconds + APP_PROGRESS_INTERVAL_NANOSECONDS) {

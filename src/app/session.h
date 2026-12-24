@@ -57,6 +57,7 @@ struct Job;
 //     check = ...
 //     tab = /Users/me/cx/src/a.cpp     a block per tab of the project above, in the order of the tabs
 //     active = true                    on the active tab of the project only
+//     preview = true                   on the preview tab of the project only (app/project.h)
 //     used = 12                        larger for the tab that was shown more recently
 //     scroll = 120 0 3F000000 0        line, byte in the line, part of the top row scrolled out, first cell
 //     selection = 130 4 131 0          anchor line, byte in the line, caret line, byte in the line;
@@ -238,6 +239,7 @@ struct SessionPositions {
 struct SessionTab {
     String path;
     bool is_active;
+    bool is_preview;
     uint64_t use_sequence;
     SessionPositions positions;
 };

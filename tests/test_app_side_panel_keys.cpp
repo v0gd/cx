@@ -445,7 +445,7 @@ static void test_press_while_rows_are_replaced() {
     // The next press, on what is drawn there now, is that row's.
     press_at(x, y + view.row_height, PointerButton::Left, 1, 0);
     app_run_until_idle(&app);
-    CHECK(active_file_is("d.txt") && app.projects[app.active_project_index].tab_count == 2);
+    CHECK(active_file_is("d.txt") && app.projects[app.active_project_index].tab_count == 1);
     app_end();
 }
 

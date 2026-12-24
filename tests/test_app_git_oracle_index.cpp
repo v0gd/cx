@@ -160,7 +160,7 @@ static void test_sparse_checkout() {
                 if (string_equals(shown.items[index].path, string_literal("docs/read.md"))) absent_index = index;
             }
             CHECK(absent_index != INVALID_INDEX && shown.items[absent_index].kind == GitChangeKind::Added);
-            CHECK(project_git_open_changed_file(&app, project_index, absent_index));
+            CHECK(project_git_open_changed_file(&app, project_index, absent_index, false));
             app_run_until_idle(&app);
             CHECK(app.documents[active_document()].document.size == 0 && run("text typed\nwait"));
             CHECK(app.documents[active_document()].document.size == 0 &&

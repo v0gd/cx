@@ -200,7 +200,8 @@ static void test_find_strip_and_panel() {
     press_key(Key::A, 0);
     CHECK(shown_tree()->selected_row == row_of("alpha/inner.txt") && app.focus == Focus::SidePanel);
     CHECK(app.find_strip.pattern_field.size == find_text_size && active_file_is("inner.txt"));
-    CHECK(string_equals(document_text(), string_literal("inner, changed\n")) && used_document_count() == 3);
+    // main.txt and the file of the preview tab, which was file00.txt before the key.
+    CHECK(string_equals(document_text(), string_literal("inner, changed\n")) && used_document_count() == 2);
     for (uint32_t index = 0; index < APP_DOCUMENT_LIMIT; index += 1) {
         CHECK(!app.documents[index].is_used || !app_document_is_unsaved(&app, index));
     }

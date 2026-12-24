@@ -724,12 +724,13 @@ enum struct ProjectGitPathState : uint8_t {
 ProjectGitPathState project_git_path_state(const App *app, uint32_t project_index, String relative_path, Arena *scratch);
 
 // Opens the changed file `changed_file_index` of the list shown in a tab of the project, like any
-// other file (tab_open). A removed file has nothing on disk: it gets a tab with an empty, read-only
-// document (app_document_open_removed) whose base is the file as the base has it, so that its
-// lines are ghost rows; the title of the tab says "(removed)". False with a message when it
-// cannot be opened: an untracked directory that is listed as a whole, a limit of the tabs.
-// Resolves the path on the calling thread: a few system calls.
-bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t changed_file_index);
+// other file: tab_open, or with `is_preview` tab_open_preview. A removed file has nothing on disk:
+// it gets a tab with an empty, read-only document (app_document_open_removed) whose base is the
+// file as the base has it, so that its lines are ghost rows; the title of the tab says
+// "(removed)". False with a message when it cannot be opened: an untracked directory that is
+// listed as a whole, a limit of the tabs. Resolves the path on the calling thread: a few system
+// calls.
+bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t changed_file_index, bool is_preview);
 
 // The base picker.
 //

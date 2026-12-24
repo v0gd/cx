@@ -213,7 +213,9 @@ void command_execute(App *app, Command command, bool should_extend_selection) {
     case Command::Open:
     case Command::AddProject: command_open_chosen_path(app); break;
     case Command::SaveAs:
-        if (tab_index != INVALID_INDEX) app_document_save_as(app, app->tabs[tab_index].document_index);
+        if (tab_index != INVALID_INDEX && app_document_save_as(app, app->tabs[tab_index].document_index)) {
+            tab_keep(app, tab_index);
+        }
         break;
     case Command::NewDocument:
         if (app->active_project_index != INVALID_INDEX) {

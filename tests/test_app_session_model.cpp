@@ -126,6 +126,7 @@ static String model_format(const SessionContent *content) {
             text.check = project_check;
             model_append_escaped_line(&text, "tab", tab->path);
             if (tab->is_active) model_append_text_line(&text, "active", "true");
+            if (tab->is_preview) model_append_text_line(&text, "preview", "true");
             if (tab->use_sequence > 0) {
                 snprintf(value, sizeof(value), "%llu", (unsigned long long)tab->use_sequence);
                 model_append_text_line(&text, "used", value);
@@ -360,6 +361,8 @@ static bool model_read_tab(const ModelLine *lines, uint32_t line_count, SessionT
         uint64_t number = 0;
         if (model_key_is(line, "active")) {
             if (!model_parse_bool(line->value, &tab->is_active)) return false;
+        } else if (model_key_is(line, "preview")) {
+            if (!model_parse_bool(line->value, &tab->is_preview)) return false;
         } else if (model_key_is(line, "used")) {
             if (!model_parse_decimal(line->value, &tab->use_sequence)) return false;
         } else if (model_key_is(line, "scroll")) {
@@ -513,8 +516,8 @@ static bool contents_equal(const SessionContent *a, const SessionContent *b) {
         const SessionTab *first = &a->tabs[index];
         const SessionTab *second = &b->tabs[index];
         if (!string_equals(first->path, second->path) || first->is_active != second->is_active) return false;
-        if (first->use_sequence != second->use_sequence || !positions_equal(&first->positions, &second->positions))
-            return false;
+        if (first->is_preview != second->is_preview || first->use_sequence != second->use_sequence) return false;
+        if (!positions_equal(&first->positions, &second->positions)) return false;
     }
     return true;
 }
@@ -602,6 +605,7 @@ static SessionContent random_content(uint32_t project_limit, uint32_t tab_limit,
             content.tab_count += 1;
             tab->path = random_bytes(1 + random_below(path_size_limit), true);
             tab->is_active = random_below(3) == 0;
+            tab->is_preview = random_below(5) == 0;
             tab->use_sequence = random_below(4) == 0 ? 0 : random_number();
             if (random_below(4) == 0) continue;
             SessionPositions *positions = &tab->positions;
@@ -914,8 +918,9 @@ static void test_other_texts() {
         uint64_t size = random_below(400);
         uint8_t *bytes = arena_allocate(&arena, size + 16, 1);
         CHECK(bytes != nullptr);
-        const char *words[] = {"version", "project", "tab", "check", "selection", "scroll", "active", "used", " = ",
-                               "=",       "1",       "\n",  "%",     "true",      "/a",     " ",      "\r\n", "#"};
+        const char *words[] = {"version", "project", "tab", "check", "selection", "scroll", "active",
+                               "preview", "used",    " = ", "=",     "1",         "\n",     "%",
+                               "true",    "/a",      " ",   "\r\n",  "#"};
         uint64_t offset = 0;
         while (offset < size) {
             const char *word = words[random_below(sizeof(words) / sizeof(words[0]))];

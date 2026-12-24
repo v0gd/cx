@@ -187,7 +187,13 @@ static void session_restore_tab(App *app, uint32_t slot, uint32_t tab_position, 
     uint32_t previous_tab_index =
         previous_tab_count > 0 ? project->tab_indices[project->active_tab_position] : INVALID_INDEX;
     StatusLine status_line = app->status_line;
-    uint32_t tab_index = tab_open(app, project_index, resolved_path);
+    // A project has one preview tab: another one that the file names is a tab like every other.
+    uint32_t preview_tab_index = project_preview_tab(app, project_index);
+    bool is_preview =
+        tab->is_preview && (preview_tab_index == INVALID_INDEX ||
+                            app->tabs[preview_tab_index].document_index == app_document_find(app, resolved_path));
+    uint32_t tab_index =
+        is_preview ? tab_open_preview(app, project_index, resolved_path) : tab_open(app, project_index, resolved_path);
     if (tab_index == INVALID_INDEX) {
         app->status_line = status_line;
         session->restore_refused_tab_count += 1;

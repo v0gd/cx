@@ -92,20 +92,24 @@ static void test_opening_files() {
     uint32_t first_tab = app_active_tab(&app);
     press_row(row_of("a.txt"));
     CHECK(app_active_tab(&app) == first_tab && used_tab_count() == 1 && used_document_count() == 1);
-    // Two presses in quick succession open one tab; on a directory they are two toggles.
+    // Two presses in quick succession keep the tab, which is the preview tab until then
+    // (test_app_tab_preview.cpp), and open one tab; on a directory they are two toggles.
+    CHECK(app.tabs[first_tab].is_preview);
+    press_row_twice(row_of("a.txt"));
+    CHECK(app_active_tab(&app) == first_tab && used_tab_count() == 1 && !app.tabs[first_tab].is_preview);
     press_row_twice(row_of("gone.txt"));
     CHECK(active_file_is("gone.txt") && used_tab_count() == 2 && used_document_count() == 2);
     press_row_twice(row_of("sub"));
     CHECK(row_of("sub/b.txt") == INVALID_INDEX && app.focus == Focus::SidePanel);
     press_row(row_of("sub"));
-    press_row(row_of("sub/b.txt"));
+    press_row_twice(row_of("sub/b.txt"));
     CHECK(active_file_is("b.txt") && used_tab_count() == 3);
 
     // A link to a file opens the file it points to: the tab the file has already, and for a file
     // outside the project a tab of this project.
     press_row(row_of("link-file"));
     CHECK(app_active_tab(&app) == first_tab && used_tab_count() == 3);
-    press_row(row_of("link-out"));
+    press_row_twice(row_of("link-out"));
     CHECK(active_file_is("target.txt") && used_tab_count() == 4 &&
           app.tabs[app_active_tab(&app)].project_index == project_index);
     CHECK(!path_is_inside(project_directory, app_document_path(&app, active_document())));

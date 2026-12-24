@@ -1,13 +1,15 @@
 #include "app/app.h"
 #include "app/project_git_internal.h"
 
-// The tab of the project that shows the removed file `path`, made when there is none.
-static uint32_t project_git_open_removed_file(App *app, uint32_t project_index, String path) {
+// The tab of the project that shows the removed file `path`, made when there is none: what
+// tab_open and, with `is_preview`, tab_open_preview do for a file that is on disk.
+static uint32_t project_git_open_removed_file(App *app, uint32_t project_index, String path, bool is_preview) {
     const Project *project = &app->projects[project_index];
     uint32_t known_document_index = app_document_find(app, path);
     for (uint32_t position = 0; position < project->tab_count && known_document_index != INVALID_INDEX; position += 1) {
         uint32_t tab_index = project->tab_indices[position];
         if (app->tabs[tab_index].document_index != known_document_index) continue;
+        if (!is_preview) tab_keep(app, tab_index);
         tab_select(app, tab_index);
         return tab_index;
     }
@@ -21,7 +23,9 @@ static uint32_t project_git_open_removed_file(App *app, uint32_t project_index, 
     }
     uint32_t document_index = app_document_open_removed(app, path);
     if (document_index == INVALID_INDEX) return INVALID_INDEX;
-    return tab_open_document(app, project_index, document_index);
+    uint32_t tab_index = tab_open_document(app, project_index, document_index);
+    if (is_preview) tab_make_preview(app, tab_index);
+    return tab_index;
 }
 
 static uint32_t project_git_changed_list_allocate(App *app) {
@@ -385,7 +389,7 @@ ProjectGitPathState project_git_path_state(const App *app, uint32_t project_inde
     return state;
 }
 
-bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t changed_file_index) {
+bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t changed_file_index, bool is_preview) {
     const ProjectGit *git = &app->projects[project_index].git;
     if (git->changed_list_index == INVALID_INDEX || git->repository_state != ProjectGitRepositoryState::Open) return false;
     const ProjectGitChangedList *list = &app->git_tables.changed_lists[git->changed_list_index];
@@ -405,10 +409,12 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
         string_builder_append(&message, string_literal(" is a directory of untracked files: open them in the files tree"));
         status_line_end_message(app, &message);
     } else if (result == FileResult::Ok) {
-        is_opened = tab_open(app, project_index, resolved_path) != INVALID_INDEX;
+        uint32_t tab_index =
+            is_preview ? tab_open_preview(app, project_index, resolved_path) : tab_open(app, project_index, resolved_path);
+        is_opened = tab_index != INVALID_INDEX;
     } else if (result == FileResult::NotFound && path.size <= APP_PATH_SIZE_LIMIT) {
         // Nothing on disk: the work tree is resolved already and the path is taken as git spells it.
-        uint32_t tab_index = project_git_open_removed_file(app, project_index, path);
+        uint32_t tab_index = project_git_open_removed_file(app, project_index, path, is_preview);
         is_opened = tab_index != INVALID_INDEX;
     } else {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);

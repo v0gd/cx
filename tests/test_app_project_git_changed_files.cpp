@@ -365,18 +365,18 @@ static void test_open_changed_files() {
     String directory = repository_with_changes("open");
     app_begin(800, 480, 2.0f, &directory, 1);
     uint32_t project_index = project_of(directory);
-    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "src/main.c")));
+    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "src/main.c"), false));
     app_run_until_idle(&app);
     uint32_t tab_index = tab_of(path_in(directory, "src/main.c"));
     CHECK(tab_index != INVALID_INDEX && app_active_tab(&app) == tab_index && app.tabs[tab_index].diff.hunks.count == 1);
     CHECK(tab_hunks_equal_git_diff(tab_index, directory, "HEAD", "src/main.c"));
-    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "untracked.txt")));
+    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "untracked.txt"), false));
     app_run_until_idle(&app);
     tab_index = app_active_tab(&app);
     CHECK(active_file_is("untracked.txt") && app.tabs[tab_index].diff.base_kind == DiffBaseKind::Absent);
 
     // A removed file: an empty, read-only document whose base lines are ghost rows.
-    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "old-name.txt")));
+    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "old-name.txt"), false));
     app_run_until_idle(&app);
     tab_index = app_active_tab(&app);
     const Tab *tab = &app.tabs[tab_index];
@@ -394,7 +394,7 @@ static void test_open_changed_files() {
     // Opened again: the same tab.
     uint32_t tab_count = app.projects[project_index].tab_count;
     CHECK(run("key Control+Tab\nwait") && app_active_tab(&app) != tab_index);
-    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "old-name.txt")));
+    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index(project_index, "old-name.txt"), false));
     CHECK(app_active_tab(&app) == tab_index && app.projects[project_index].tab_count == tab_count);
 
     // The file is back on disk: the tab shows it like any other file.
@@ -415,12 +415,12 @@ static void test_open_changed_files() {
         pump_events(50);
     }
     uint32_t notes_index = changed_file_index(project_index, "docs/deep/notes.md");
-    CHECK(notes_index != INVALID_INDEX && project_git_open_changed_file(&app, project_index, notes_index));
+    CHECK(notes_index != INVALID_INDEX && project_git_open_changed_file(&app, project_index, notes_index, false));
     app_run_until_idle(&app);
     tab = &app.tabs[app_active_tab(&app)];
     CHECK(app.documents[tab->document_index].is_removed_file && tab->diff.hunks.count == 1 &&
           tab->diff.hunks.items[0].base_line_count == 1);
-    CHECK(!project_git_open_changed_file(&app, project_index, 100000));
+    CHECK(!project_git_open_changed_file(&app, project_index, 100000, false));
     CHECK(tab_close(&app, app_active_tab(&app)));
     app_run_until_idle(&app);
     app_end();

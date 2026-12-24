@@ -1034,7 +1034,7 @@ static void test_hints_of_the_side_panel() {
     CHECK(app.focus == Focus::EditorArea && app.is_side_panel_visible);
     hint_done(KeyListGroup::SidePanel, "Escape");
 
-    // A press on the row of a file opens it and leaves the keys with the panel, until the pointer
+    // A press on the row of a file shows it and leaves the keys with the panel, until the pointer
     // is over the panel no more.
     uint32_t main_row = panel_row_of("main.cpp");
     CHECK(main_row != INVALID_INDEX && main_row + 1 == notes_row);
@@ -1052,6 +1052,43 @@ static void test_hints_of_the_side_panel() {
     CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt"));
     CHECK(line_start(1) > 0 && selection_is(line_start(1), line_start(1)));
     hint_done(KeyListGroup::Pointer, "pointer out of the side panel");
+
+    // A file that a press only showed is in the preview tab, and the next one takes its place. A
+    // double press on the row opens the file, which keeps the tab, and so does one on the tab.
+    CHECK(panel_row_of("many") == 0 && panel_row_of("many/part_00.txt") == INVALID_INDEX);
+    press_row(0);
+    uint32_t first_row = panel_row_of("many/part_00.txt");
+    uint32_t second_row = panel_row_of("many/part_01.txt");
+    CHECK(first_row == 1 && second_row == 2);
+    uint32_t tab_count = app.projects[app.active_project_index].tab_count;
+    press_row(first_row);
+    CHECK(active_file_is("part_00.txt") && app.tabs[app_active_tab(&app)].is_preview);
+    press_row(second_row);
+    uint32_t second_tab = app_active_tab(&app);
+    CHECK(active_file_is("part_01.txt") && app.tabs[second_tab].is_preview);
+    CHECK(app.projects[app.active_project_index].tab_count == tab_count + 1);
+    float x = 0.0f;
+    float y = 0.0f;
+    CHECK(item_center(ui_id(string_literal("tab"), second_tab), &x, &y));
+    press_at(x, y, 1, 0);
+    CHECK(app.tabs[second_tab].is_preview && app.focus == Focus::EditorArea);
+    press_at(x, y, 2, 0);
+    CHECK(active_file_is("part_01.txt") && !app.tabs[second_tab].is_preview);
+    hint_done(KeyListGroup::Pointer, "double press on a tab");
+    press_row(first_row);
+    uint32_t first_tab = app_active_tab(&app);
+    CHECK(active_file_is("part_00.txt") && app.tabs[first_tab].is_preview);
+    ListView view = list_view(panel_row_count());
+    x = view.rows.x + view.rows.width / 2.0f;
+    y = row_y(&view, first_row) + view.row_height / 2.0f;
+    press_at(x, y, 2, 0);
+    CHECK(app_active_tab(&app) == first_tab && !app.tabs[first_tab].is_preview && app.focus == Focus::SidePanel);
+    CHECK(app.projects[app.active_project_index].tab_count == tab_count + 2);
+    hint_done(KeyListGroup::Pointer, "double press in the side panel");
+    send_pointer(PlatformEventKind::PointerMove, editor_area.x + editor_area.width / 2.0f,
+                 editor_area.y + editor_area.height / 2.0f);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::EditorArea);
 
     // The base picker.
     CHECK(run("key Shift+Command+B\nwait") && app.git_tables.base_picker.is_open);

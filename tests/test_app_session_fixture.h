@@ -118,6 +118,7 @@ static inline bool positions_equal(const SessionPositions *a, const SessionPosit
 struct ModelTab {
     String path;
     bool is_active;
+    bool is_preview;
     bool has_positions;
     SessionPositions positions;
 };
@@ -165,6 +166,7 @@ static inline void model_take(Model *model) {
             model_project->tab_count += 1;
             tab->path = string_copy({entry->path, entry->path_size}, &files.arena);
             tab->is_active = tab_position == project->active_tab_position;
+            tab->is_preview = app.tabs[tab_index].is_preview;
             tab->has_positions = entry->is_loaded;
             if (entry->is_loaded) tab->positions = model_positions(tab_index);
         }
@@ -206,12 +208,12 @@ static inline void models_print_difference(const Model *a, const Model *b) {
         const ModelTab *first = &a->tabs[index];
         const ModelTab *second = &b->tabs[index];
         bool is_equal = string_equals(first->path, second->path) && first->is_active == second->is_active &&
-                        first->has_positions == second->has_positions &&
+                        first->is_preview == second->is_preview && first->has_positions == second->has_positions &&
                         positions_equal(&first->positions, &second->positions);
         if (is_equal) continue;
-        fprintf(stderr, "tab %u: %.*s active %d; %.*s active %d\n", index, (int)first->path.size,
-                (const char *)first->path.data, first->is_active, (int)second->path.size, (const char *)second->path.data,
-                second->is_active);
+        fprintf(stderr, "tab %u: %.*s active %d preview %d; %.*s active %d preview %d\n", index, (int)first->path.size,
+                (const char *)first->path.data, first->is_active, first->is_preview, (int)second->path.size,
+                (const char *)second->path.data, second->is_active, second->is_preview);
         positions_print("first ", &first->positions);
         positions_print("second", &second->positions);
     }
@@ -232,7 +234,7 @@ static inline bool models_equal(const Model *a, const Model *b) {
         const ModelTab *first = &a->tabs[index];
         const ModelTab *second = &b->tabs[index];
         is_equal = string_equals(first->path, second->path) && first->is_active == second->is_active &&
-                   first->has_positions == second->has_positions &&
+                   first->is_preview == second->is_preview && first->has_positions == second->has_positions &&
                    (!first->has_positions || positions_equal(&first->positions, &second->positions));
     }
     return is_equal;
@@ -255,7 +257,8 @@ static inline bool session_file_is(const Model *model) {
     for (uint32_t index = 0; index < model->tab_count && is_equal; index += 1) {
         const ModelTab *tab = &model->tabs[index];
         const SessionTab *kept = &content.tabs[index];
-        is_equal = string_equals(tab->path, kept->path) && tab->is_active == kept->is_active;
+        is_equal =
+            string_equals(tab->path, kept->path) && tab->is_active == kept->is_active && tab->is_preview == kept->is_preview;
     }
     return is_equal;
 }

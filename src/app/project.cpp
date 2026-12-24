@@ -143,6 +143,7 @@ static void tab_begin_following(App *app, uint32_t tab_index) {
     Tab *tab = &app->tabs[tab_index];
     const Document *document = &app->documents[tab->document_index].document;
     tab->view.followed_change_sequence = document->change_sequence;
+    tab->preview_change_sequence = document->change_sequence;
     document_diff_set_base(&tab->diff, document, DiffBaseKind::None, 0);
 }
 
@@ -175,8 +176,10 @@ void tab_select_relative(App *app, int32_t step) {
     tab_select(app, project->tab_indices[position]);
 }
 
-uint32_t tab_open(App *app, uint32_t project_index, String resolved_path) {
+// tab_open without what it does to a preview tab; `*is_created` says whether the tab is a new one.
+static uint32_t tab_find_or_open(App *app, uint32_t project_index, String resolved_path, bool *is_created) {
     Project *project = &app->projects[project_index];
+    *is_created = false;
     uint32_t known_document_index = app_document_find(app, resolved_path);
     for (uint32_t position = 0; position < project->tab_count && known_document_index != INVALID_INDEX; position += 1) {
         uint32_t tab_index = project->tab_indices[position];
@@ -191,7 +194,85 @@ uint32_t tab_open(App *app, uint32_t project_index, String resolved_path) {
     }
     uint32_t document_index = app_document_open(app, resolved_path);
     if (document_index == INVALID_INDEX) return INVALID_INDEX;
+    *is_created = true;
     return tab_open_document(app, project_index, document_index);
+}
+
+uint32_t tab_open(App *app, uint32_t project_index, String resolved_path) {
+    bool is_created = false;
+    uint32_t tab_index = tab_find_or_open(app, project_index, resolved_path, &is_created);
+    if (tab_index != INVALID_INDEX) tab_keep(app, tab_index);
+    return tab_index;
+}
+
+uint32_t tab_open_preview(App *app, uint32_t project_index, String resolved_path) {
+    bool is_created = false;
+    uint32_t tab_index = tab_find_or_open(app, project_index, resolved_path, &is_created);
+    if (is_created) tab_make_preview(app, tab_index);
+    return tab_index;
+}
+
+uint32_t project_preview_tab(const App *app, uint32_t project_index) {
+    const Project *project = &app->projects[project_index];
+    for (uint32_t position = 0; position < project->tab_count; position += 1) {
+        if (app->tabs[project->tab_indices[position]].is_preview) return project->tab_indices[position];
+    }
+    return INVALID_INDEX;
+}
+
+static bool tab_is_edited_preview(const App *app, uint32_t tab_index) {
+    const Tab *tab = &app->tabs[tab_index];
+    const AppDocument *entry = &app->documents[tab->document_index];
+    return tab->is_preview && entry->is_loaded && entry->document.change_sequence != tab->preview_change_sequence;
+}
+
+void tab_keep(App *app, uint32_t tab_index) {
+    Tab *tab = &app->tabs[tab_index];
+    if (!tab->is_preview) return;
+    tab->is_preview = false;
+    app->is_draw_needed = true;
+    session_request_write(app);
+}
+
+void tabs_update_preview(App *app) {
+    for (uint32_t project_index = 0; project_index < APP_PROJECT_LIMIT; project_index += 1) {
+        if (!app->projects[project_index].is_used) continue;
+        uint32_t tab_index = project_preview_tab(app, project_index);
+        if (tab_index != INVALID_INDEX && tab_is_edited_preview(app, tab_index)) tab_keep(app, tab_index);
+    }
+}
+
+void tab_make_preview(App *app, uint32_t tab_index) {
+    Tab *tab = &app->tabs[tab_index];
+    if (tab->is_preview) return;
+    Project *project = &app->projects[tab->project_index];
+    uint32_t replaced_tab_index = project_preview_tab(app, tab->project_index);
+    const AppDocument *entry = &app->documents[tab->document_index];
+    tab->is_preview = true;
+    if (entry->is_loaded) tab->preview_change_sequence = entry->document.change_sequence;
+    app->is_draw_needed = true;
+    session_request_write(app);
+    if (replaced_tab_index == INVALID_INDEX) return;
+
+    uint32_t replaced_document_index = app->tabs[replaced_tab_index].document_index;
+    bool is_closing_needed = app_document_is_unsaved(app, replaced_document_index) ||
+                             find_strip_replace_all_document(app) == replaced_document_index;
+    bool would_closing_ask = is_closing_needed && app->documents[replaced_document_index].tab_count == 1;
+    if (tab_is_edited_preview(app, replaced_tab_index) || would_closing_ask) {
+        tab_keep(app, replaced_tab_index);
+        return;
+    }
+    // The new tab goes behind the one it replaces, and takes its place when that one is closed.
+    uint32_t active_tab_index = project->tab_indices[project->active_tab_position];
+    uint32_t position = project_tab_position(project, tab_index);
+    memmove(&project->tab_indices[position], &project->tab_indices[position + 1],
+            (project->tab_count - position - 1) * sizeof(uint32_t));
+    uint32_t place = project_tab_position(project, replaced_tab_index) + 1;
+    memmove(&project->tab_indices[place + 1], &project->tab_indices[place],
+            (project->tab_count - 1 - place) * sizeof(uint32_t));
+    project->tab_indices[place] = tab_index;
+    project->active_tab_position = project_tab_position(project, active_tab_index);
+    tab_destroy(app, replaced_tab_index);
 }
 
 bool project_has_room_for_tab(const App *app, uint32_t project_index) {

@@ -69,16 +69,17 @@ static void test_tree_and_presses() {
     model_expand(string_literal("empty"));
     CHECK(panel_equals_model() && model.row_count == 11);
 
-    // A press on a file opens it and marks its row; the panel keeps the focus.
+    // A press on a file shows it and marks its row; the panel keeps the focus. The next file
+    // that a press shows takes the same tab, the preview tab (test_app_tab_preview.cpp).
     press_row(row_of("src/app/app.h"));
     CHECK(active_file_is("app.h") && app.focus == Focus::SidePanel && selected_is("src/app/app.h"));
     CHECK(panel_equals_model());
     CHECK(panel()->active_item == files_tree()->rows[files_tree()->shown_list].items[row_of("src/app/app.h")].item_index);
     uint32_t tab_count = app.projects[app.active_project_index].tab_count;
     press_row(row_of("src/main.cpp"));
-    CHECK(active_file_is("main.cpp") && app.projects[app.active_project_index].tab_count == tab_count + 1);
+    CHECK(active_file_is("main.cpp") && app.projects[app.active_project_index].tab_count == tab_count);
     press_row(row_of("src/app/app.h"));
-    CHECK(active_file_is("app.h") && app.projects[app.active_project_index].tab_count == tab_count + 1);
+    CHECK(active_file_is("app.h") && app.projects[app.active_project_index].tab_count == tab_count);
     CHECK(panel_equals_model());
     app_end();
 }
@@ -439,6 +440,7 @@ static void test_session() {
         char name[64];
         snprintf(name, sizeof(name), "many/file_%03u.txt", file);
         press_row(row_of(name));
+        tab_keep(&app, app_active_tab(&app));
     }
     CHECK(app.projects[app.active_project_index].tab_count == 9 && SESSION_RESTORE_TABS_PER_FRAME < 9);
     scroll_list(-40.0f * app.ui.metrics.row_height);

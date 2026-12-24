@@ -51,6 +51,7 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
 
     uint32_t pressed_tab_index = INVALID_INDEX;
     uint32_t pressed_event_index = 0;
+    uint8_t pressed_press_count = 0;
     uint32_t closed_tab_index = INVALID_INDEX;
     float start_x = 0.0f;
     for (uint32_t position = 0; position < project->tab_count; position += 1) {
@@ -65,12 +66,13 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
         bool is_drawn = strip_row_button_rectangle(app, &row, start_x, width, options.is_active, &button);
         start_x += width - metrics->border;
         if (!is_drawn) continue;
-        options.is_italic = !app->documents[tab->document_index].is_loaded;
+        options.is_italic = !app->documents[tab->document_index].is_loaded || tab->is_preview;
         options.has_mark = app_document_is_unsaved(app, tab->document_index);
         StripButtonResult result = strip_button_draw(app, ui_id(string_literal("tab"), tab_index), button, label, options);
         if (result.was_pressed && result.press_event_index >= pressed_event_index) {
             pressed_tab_index = tab_index;
             pressed_event_index = result.press_event_index;
+            pressed_press_count = result.press_count;
         }
         if (result.was_close_requested) closed_tab_index = tab_index;
     }
@@ -81,6 +83,7 @@ void tab_strip_draw(App *app, Rectangle rectangle) {
         tab_close(app, closed_tab_index);
     } else if (pressed_tab_index != INVALID_INDEX) {
         tab_select(app, pressed_tab_index);
+        if (pressed_press_count >= 2) tab_keep(app, pressed_tab_index);
         app->focus = Focus::EditorArea;
     }
 }

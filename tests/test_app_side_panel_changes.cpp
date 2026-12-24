@@ -373,6 +373,7 @@ static void test_session() {
     toggle_in_model("docs/deep/er");
     scroll_list(-25.0f * app.ui.metrics.row_height - 3.0f);
     press_row(changes_row("many/file_30.txt"));
+    tab_keep(&app, app_active_tab(&app));
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     press_key(Key::Up, 0);
     CHECK(changes_selected_is("many/file_29.txt") && active_file_is("file_29.txt") && app.focus == Focus::SidePanel);

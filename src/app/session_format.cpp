@@ -141,6 +141,7 @@ static void writer_add_tab(SessionWriter *writer, const SessionTab *tab, uint64_
     writer->check = project_check;
     writer_add_text(writer, string_literal("tab"), tab->path);
     if (tab->is_active) writer_add_bool(writer, string_literal("active"), true);
+    if (tab->is_preview) writer_add_bool(writer, string_literal("preview"), true);
     if (tab->use_sequence > 0) writer_add_uint64(writer, string_literal("used"), tab->use_sequence);
     const SessionPositions *positions = &tab->positions;
     uint32_t selection_count = minimum(positions->selection_count, SESSION_SELECTION_LIMIT);
@@ -421,6 +422,8 @@ static void parser_add_tab_line(SessionParser *parser, String key, String value)
     bool is_used = false;
     if (string_equals(key, string_literal("active"))) {
         is_used = key_value_parse_bool(value, &tab->is_active);
+    } else if (string_equals(key, string_literal("preview"))) {
+        is_used = key_value_parse_bool(value, &tab->is_preview);
     } else if (string_equals(key, string_literal("used"))) {
         is_used = string_parse_uint64(value, &tab->use_sequence);
     } else if (string_equals(key, string_literal("scroll"))) {

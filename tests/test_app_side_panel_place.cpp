@@ -282,10 +282,13 @@ static void test_changes_tree_keeps_its_place() {
     for (uint32_t row_index = 0; row_index < wanted_row; row_index += 1) app_run_frame(&app, &down, 1);
     app_run_until_idle(&app);
     CHECK(selected_is(SidePanelTreeKind::Changes, "d30/f10.txt"));
+    // Every key showed the file of its row, each in the place of the one before: the preview tab
+    // (test_app_tab_preview.cpp). The row of the file that is shown is written in bold.
+    CHECK(app.projects[app.active_project_index].tab_count == 1 && active_file_is("f10.txt"));
     scroll_to(SidePanelTreeKind::Changes, "d30/f05.txt", 7.0);
     run_idle();
     float top_y = drawn_y("f06.txt", 1);
-    float selected_y = drawn_y("f10.txt", 1);
+    float selected_y = drawn_y("f10.txt", 1, FontStyle::Bold);
     CHECK(top_y == list_rectangle().y + app.ui.metrics.row_height - 7.0f + app.ui.metrics.padding_y && selected_y > top_y);
 
     shape.is_directory_removed[10] = true;
@@ -294,7 +297,7 @@ static void test_changes_tree_keeps_its_place() {
     run_until_rows_are_current(nullptr);
     run_idle();
     CHECK(panel_row_count() == (DIRECTORY_COUNT - 1) * (1 + FILE_COUNT) - FILE_COUNT + 5);
-    CHECK(drawn_y("f06.txt", 1) == top_y && drawn_y("f10.txt", 1) == selected_y);
+    CHECK(drawn_y("f06.txt", 1) == top_y && drawn_y("f10.txt", 1, FontStyle::Bold) == selected_y);
     CHECK(selected_is(SidePanelTreeKind::Changes, "d30/f10.txt"));
 
     shape.is_file_removed[30][10] = true;

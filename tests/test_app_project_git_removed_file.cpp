@@ -94,7 +94,7 @@ static void test_no_key_changes_it() {
         if (string_equals(changed_files.items[index].path, string_from_c_string(REMOVED_NAME))) changed_file_index = index;
     }
     CHECK(changed_file_index != INVALID_INDEX && changed_files.items[changed_file_index].kind == GitChangeKind::Removed);
-    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index));
+    CHECK(project_git_open_changed_file(&app, project_index, changed_file_index, false));
     app_run_until_idle(&app);
     removed_tab_index = app_active_tab(&app);
     CHECK(removed_tab_index != INVALID_INDEX && tab_is_untouched("opening"));

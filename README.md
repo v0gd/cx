@@ -106,21 +106,30 @@ CX_TEST_WINDOW=1 build/test_platform_window_keys
 | press, Shift+press, Option+press | place the caret; extend the selection; add a caret |
 | double press, triple press, drag | select the word; select the line; select from the place of the press |
 | press in the gutter | select the line; a drag selects lines |
-| press in the side panel | open the file; Up and Down go on from its row |
+| press in the side panel | show the file, in the preview tab unless it has a tab; Up and Down go on from its row |
+| double press in the side panel, double press on a tab | open the file; keep the preview tab |
 | pointer out of the side panel | give the focus of a press back to the editor |
 
 In a popup (quick open, base picker, key list, go to line), Up, Down, PageUp, PageDown, Command+Up
 and Command+Down move the selected row, Return takes it, and Escape or the key of the popup's
 command closes it. In the side panel, Up and Down move the selected row and show its file as a
-press on the row does, in the tab it has or in a new one, while the focus stays in the side
-panel; a held key only moves the rows and shows the file of the row at which it comes to rest.
-Left and Right collapse and expand a directory, Return gives the focus to the editor with the
-file of the selected row, and Escape gives the focus back to the editor. A press in the side
-panel gives it the focus: the file of the pressed row is shown, and Up and Down go on from that
-row. That focus follows the pointer: it goes back to the editor as soon as the pointer is out of
-the side panel, without a press. The focus that Shift+Command+E or Shift+Command+K gave stays
-wherever the pointer is. A question is answered with Return (the default button), Escape (the
-last button) or the first letter of a label.
+press on the row does, while the focus stays in the side panel; a held key only moves the rows
+and shows the file of the row at which it comes to rest. Left and Right collapse and expand a
+directory, Return gives the focus to the editor with the file of the selected row, and Escape
+gives the focus back to the editor. A press in the side panel gives it the focus: the file of
+the pressed row is shown, and Up and Down go on from that row. That focus follows the pointer:
+it goes back to the editor as soon as the pointer is out of the side panel, without a press.
+The focus that Shift+Command+E or Shift+Command+K gave stays wherever the pointer is. A question
+is answered with Return (the default button), Escape (the last button) or the first letter of a
+label.
+
+A file that the side panel only shows, by a press on its row or by Up and Down, gets no tab of
+its own: it is shown in the preview tab, whose name the tab strip writes in italics, and the
+next file that is shown this way takes the place of that tab. Looking through files leaves one
+tab behind. The preview tab is kept, as a tab like every other, when its document is edited, by
+a double press on it or on the row of its file, by Return on that row, by save as, and whenever
+its file is opened in another way (Command+O, quick open, the Finder). A file that has a tab
+already is shown in that tab.
 
 Return between a pair of brackets opens a block with the caret one level deeper, and a closing
 bracket typed behind nothing but indentation removes one level. Plain text gets neither.

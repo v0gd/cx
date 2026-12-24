@@ -54,29 +54,31 @@ struct Job;
 //
 // Pointer. A press on a row selects it and gives the panel the keyboard focus, so that Up and Down
 // go on from that row: on a directory row it expands or collapses the directory, on a file row it
-// opens the file in a tab. A changed file that is removed opens as project_git opens it, as ghost
-// rows; an untracked directory that the list holds as a whole is no file, and the status line
-// says so. The focus that a press gave the panel follows the pointer: it goes back to the editor
-// area as soon as the pointer is not over the panel (AppLayout.side_panel) while the left button
-// is not held, so when the pointer leaves the panel or the window, and at once when it has left
-// by the time the press is applied. The focus that ShowFiles or ShowChanges gave the panel stays
-// wherever the pointer is, until a press in the panel. While the pointer is over a row the status
-// line shows the path of the row, relative to the project directory, and for a changed file what
-// its marker means, unless it shows a warning or an error.
+// shows the file, in the tab the file has or else in the preview tab of the project
+// (app/project.h), and a double press opens the file, which keeps that tab. A changed file that
+// is removed opens as project_git opens it, as ghost rows; an untracked directory that the list
+// holds as a whole is no file, and the status line says so. The focus that a press gave the
+// panel follows the pointer: it goes back to the editor area as soon as the pointer is not over
+// the panel (AppLayout.side_panel) while the left button is not held, so when the pointer leaves
+// the panel or the window, and at once when it has left by the time the press is applied. The
+// focus that ShowFiles or ShowChanges gave the panel stays wherever the pointer is, until a press
+// in the panel. While the pointer is over a row the status line shows the path of the row,
+// relative to the project directory, and for a changed file what its marker means, unless it
+// shows a warning or an error.
 //
 // Keys, while the panel has the focus (Focus::SidePanel), each without a modifier: Up and Down
 // move the selected row, PageUp and PageDown by one row less than fit, Home and End to the ends; Right
 // expands a directory or goes to its first row; Left collapses it or goes to the row of its
-// directory; Return opens a file (the focus goes to the editor area) or toggles a directory;
-// Escape gives the focus back to the editor area. Every other key is left to the key table, and
-// text is dropped. The selected row is scrolled into view whenever a key moved it. A key that
-// moved the selected row to the row of a file shows the file as a press on the row does, in the
-// tab it has or in a new one, and the focus stays with the panel; a row of anything else shows
-// nothing. While a key is held the rows only move, and the file of the row at which the key comes
-// to rest is shown SIDE_PANEL_KEY_REST_NANOSECONDS after the last move, so that a held key opens
-// no tab for every row it passes. While the panel has the focus, the list has a border in the
-// accent color and so has the selected row, and a tree that has rows has a selected one: the
-// first, when none was selected.
+// directory; Return opens a file (its tab is kept, and the focus goes to the editor area) or
+// toggles a directory; Escape gives the focus back to the editor area. Every other key is left to
+// the key table, and text is dropped. The selected row is scrolled into view whenever a key moved
+// it. A key that moved the selected row to the row of a file shows the file as a press on the row
+// does, in the tab it has or else in the preview tab, and the focus stays with the panel; a row
+// of anything else shows nothing. While a key is held the rows only move, and the file of the row
+// at which the key comes to rest is shown SIDE_PANEL_KEY_REST_NANOSECONDS after the last move, so
+// that a held key loads no file for every row it passes. While the panel has the focus, the list
+// has a border in the accent color and so has the selected row, and a tree that has rows has a
+// selected one: the first, when none was selected.
 //
 // How it is built. A tree is a list of rows, SidePanelRow, derived from a source and from the set
 // of directories the user toggled, which is kept by path so that it outlives every source. Files:

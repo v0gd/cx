@@ -140,7 +140,9 @@ StripButtonResult strip_button_draw(App *app, uint64_t id, Rectangle rectangle, 
     for (uint32_t index = 0; index < ui->pointer_event_count && state.was_pressed; index += 1) {
         const UiPointerEvent *event = &ui->pointer_events[index];
         bool is_left_press = event->kind == UiPointerEventKind::Press && event->button == PointerButton::Left;
-        if (is_left_press && event->item_id == id) result.press_event_index = index;
+        if (!is_left_press || event->item_id != id) continue;
+        result.press_event_index = index;
+        result.press_count = event->press_count;
     }
     uint64_t close_id = ui_id(string_literal("strip button close"), id);
 
