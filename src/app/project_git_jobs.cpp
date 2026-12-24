@@ -305,6 +305,8 @@ static void project_git_execute_refs_list(Job *job) {
     GitRepository *repository = &parameters->repository->values[(uint32_t)ProjectGitCalls::Short];
     arena_rewind(parameters->refs_arena, 0);
     result->result = git_refs_list(repository, parameters->refs_arena, &result->refs, &result->ref_count, &job->control);
+    bool has_list = result->result == GitResult::Ok || result->result == GitResult::LimitExceeded;
+    result->leading_ref_count = has_list ? project_git_picker_order_refs(result->refs, result->ref_count) : 0;
 }
 
 static void project_git_execute_diff_base_release(Job *job) {

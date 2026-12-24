@@ -7,8 +7,53 @@ static uint32_t project_git_picker_row_count(const ProjectGitBasePicker *picker)
     return picker->is_listing ? 1 : picker->ref_count + 1;
 }
 
+// The ref of a row; null for the row of HEAD.
+static const GitRef *project_git_picker_row_ref(const ProjectGitBasePicker *picker, uint32_t row) {
+    if (row == picker->leading_ref_count) return nullptr;
+    return &picker->refs[row < picker->leading_ref_count ? row : row - 1];
+}
+
 static String project_git_picker_row_name(const ProjectGitBasePicker *picker, uint32_t row) {
-    return row == 0 ? string_literal("HEAD") : picker->refs[row - 1].name;
+    const GitRef *ref = project_git_picker_row_ref(picker, row);
+    return ref == nullptr ? string_literal("HEAD") : ref->name;
+}
+
+static bool project_git_ref_is_leading(const GitRef *ref) {
+    String name = ref->name;
+    if (ref->kind == GitRefKind::RemoteBranch) {
+        uint64_t slash_offset = string_find_byte(name, '/', 0);
+        if (slash_offset == INVALID_OFFSET) return false;
+        name = string_slice(name, slash_offset + 1, name.size);
+    } else if (ref->kind != GitRefKind::LocalBranch) {
+        return false;
+    }
+    return string_equals(name, string_literal("main")) || string_equals(name, string_literal("master"));
+}
+
+uint32_t project_git_picker_order_refs(GitRef *refs, uint32_t ref_count) {
+    GitRef leading_refs[PROJECT_GIT_PICKER_LEADING_REF_LIMIT];
+    uint32_t leading_indices[PROJECT_GIT_PICKER_LEADING_REF_LIMIT];
+    uint32_t leading_count = 0;
+    for (uint32_t index = 0; index < ref_count && leading_count < PROJECT_GIT_PICKER_LEADING_REF_LIMIT; index += 1) {
+        if (!project_git_ref_is_leading(&refs[index])) continue;
+        leading_refs[leading_count] = refs[index];
+        leading_indices[leading_count] = index;
+        leading_count += 1;
+    }
+    if (leading_count == 0) return 0;
+    // The others move back over the places of the leading ones, from the end.
+    uint32_t next_index = ref_count;
+    uint32_t skipped_count = 0;
+    for (uint32_t index = ref_count; index > 0; index -= 1) {
+        if (skipped_count < leading_count && leading_indices[leading_count - 1 - skipped_count] == index - 1) {
+            skipped_count += 1;
+            continue;
+        }
+        next_index -= 1;
+        refs[next_index] = refs[index - 1];
+    }
+    for (uint32_t index = 0; index < leading_count; index += 1) refs[index] = leading_refs[index];
+    return leading_count;
 }
 
 static void project_git_picker_start_filtering(ProjectGitBasePicker *picker) {
@@ -46,8 +91,8 @@ static bool project_git_name_contains(String name, String pattern, uint64_t *wor
 
 static bool project_git_picker_row_is_choice(const ProjectGitBasePicker *picker, const ProjectGitBaseChoice *choice,
                                              uint32_t row) {
-    if (row == 0) return choice->kind == ProjectGitBaseKind::Head;
-    const GitRef *ref = &picker->refs[row - 1];
+    const GitRef *ref = project_git_picker_row_ref(picker, row);
+    if (ref == nullptr) return choice->kind == ProjectGitBaseKind::Head;
     return choice->kind != ProjectGitBaseKind::Head && ref->kind == choice->ref_kind &&
            string_equals(ref->name, {choice->ref_name, choice->ref_name_size});
 }
@@ -98,6 +143,7 @@ static void project_git_picker_start_listing(App *app) {
     project_git_repository_add_job(app, git->repository_index);
     picker->refs = nullptr;
     picker->ref_count = 0;
+    picker->leading_ref_count = 0;
     picker->is_listing = true;
     picker->list_job_index = job_index;
     picker->is_list_wanted = false;
@@ -128,6 +174,7 @@ void project_git_handle_refs_list(App *app, uint32_t job_index) {
     if (is_wanted) {
         picker->refs = has_list ? result->refs : nullptr;
         picker->ref_count = has_list ? result->ref_count : 0;
+        picker->leading_ref_count = has_list ? result->leading_ref_count : 0;
         picker->list_result = result->result;
         // The filter starts over with the rows there are now.
         picker->filtered_text_generation = picker->field.text_generation - 1;
@@ -167,6 +214,7 @@ bool project_git_open_base_picker(App *app, uint32_t project_index) {
         git->base_choice.kind == ProjectGitBaseKind::RefTip ? ProjectGitBaseKind::RefTip : ProjectGitBaseKind::MergeBase;
     picker->refs = nullptr;
     picker->ref_count = 0;
+    picker->leading_ref_count = 0;
     picker->list_result = GitResult::Ok;
     picker->is_list_wanted = true;
     picker->is_destroy_wanted = false;
@@ -190,6 +238,7 @@ void project_git_close_base_picker(App *app) {
         // The refs of a large repository are not kept for a popup that may never open again.
         picker->refs = nullptr;
         picker->ref_count = 0;
+        picker->leading_ref_count = 0;
         arena_rewind(&picker->arena, 0);
         arena_release_unused(&picker->arena);
     }
@@ -225,8 +274,8 @@ static void project_git_picker_choose(App *app, uint32_t match_index) {
     uint32_t project_index = picker->project_index;
     ProjectGitBaseChoice choice = {};
     bool is_chosen = true;
-    if (row > 0) {
-        const GitRef *ref = &picker->refs[row - 1];
+    const GitRef *ref = project_git_picker_row_ref(picker, row);
+    if (ref != nullptr) {
         choice.kind = picker->ref_base_kind;
         choice.ref_kind = ref->kind;
         is_chosen = ref->name.size <= PROJECT_GIT_REF_NAME_SIZE_LIMIT;
@@ -316,8 +365,9 @@ bool project_git_picker_handle_key(App *app, const PlatformEvent *event) {
 }
 
 static String project_git_picker_row_kind(const ProjectGitBasePicker *picker, uint32_t row) {
-    if (row == 0) return string_literal("the last commit");
-    switch (picker->refs[row - 1].kind) {
+    const GitRef *ref = project_git_picker_row_ref(picker, row);
+    if (ref == nullptr) return string_literal("the last commit");
+    switch (ref->kind) {
     case GitRefKind::LocalBranch: return string_literal("branch");
     case GitRefKind::RemoteBranch: return string_literal("remote branch");
     case GitRefKind::Tag: return string_literal("tag");

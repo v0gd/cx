@@ -11,13 +11,18 @@ static bool open_picker() {
     return is_run && picker()->is_open && app.focus == Focus::BasePicker && !picker()->is_listing;
 }
 
-// The row of a ref, 0 when the picker does not list it.
+static uint32_t head_row() {
+    return picker()->leading_ref_count;
+}
+
+// The row of a ref, INVALID_INDEX when the picker does not list it.
 static uint32_t row_of(GitRefKind kind, const char *name) {
     for (uint32_t index = 0; index < picker()->ref_count; index += 1) {
         const GitRef *ref = &picker()->refs[index];
-        if (ref->kind == kind && string_equals(ref->name, string_from_c_string(name))) return index + 1;
+        if (ref->kind != kind || !string_equals(ref->name, string_from_c_string(name))) continue;
+        return index < head_row() ? index : index + 1;
     }
-    return 0;
+    return INVALID_INDEX;
 }
 
 static uint32_t selected_row() {
@@ -39,7 +44,7 @@ static bool matches_are(const char *text) {
     bool is_equal = true;
     for (uint32_t row = 0; row <= state->ref_count && is_equal; row += 1) {
         char name[2048];
-        String row_name = row == 0 ? string_literal("HEAD") : state->refs[row - 1].name;
+        String row_name = row == head_row() ? string_literal("HEAD") : state->refs[row < head_row() ? row : row - 1].name;
         snprintf(name, sizeof(name), "%.*s", (int)row_name.size, (const char *)row_name.data);
         if (strcasestr(name, text) == nullptr) continue;
         is_equal = match_index < state->matches.count && state->matches.items[match_index] == row;
@@ -74,26 +79,33 @@ static String repository_with_refs(const char *name) {
     return directory;
 }
 
-struct ExpectedRef {
+struct ExpectedRow {
+    bool is_head;
     GitRefKind kind;
     const char *name;
     const char *revision;
 };
 
-static const ExpectedRef EXPECTED_REFS[] = {
-    {GitRefKind::LocalBranch, "Feature/Main-Menu", "refs/heads/Feature/Main-Menu"},
-    {GitRefKind::LocalBranch, "main", "refs/heads/main"},
-    {GitRefKind::LocalBranch, "topic", "refs/heads/topic"},
-    {GitRefKind::RemoteBranch, "origin/main", "refs/remotes/origin/main"},
-    {GitRefKind::RemoteBranch, "origin/release", "refs/remotes/origin/release"},
-    {GitRefKind::Tag, "v1", "refs/tags/v1"},
-    {GitRefKind::Tag, "v2", "refs/tags/v2"},
-    {GitRefKind::Tag, "v3-topic", "refs/tags/v3-topic"},
+// The rows from the top: main and the remote branch of that name, HEAD, then every other ref in
+// the order of the kinds.
+static const ExpectedRow EXPECTED_ROWS[] = {
+    {false, GitRefKind::LocalBranch, "main", "refs/heads/main"},
+    {false, GitRefKind::RemoteBranch, "origin/main", "refs/remotes/origin/main"},
+    {true, GitRefKind::LocalBranch, "HEAD", "HEAD"},
+    {false, GitRefKind::LocalBranch, "Feature/Main-Menu", "refs/heads/Feature/Main-Menu"},
+    {false, GitRefKind::LocalBranch, "topic", "refs/heads/topic"},
+    {false, GitRefKind::RemoteBranch, "origin/release", "refs/remotes/origin/release"},
+    {false, GitRefKind::Tag, "v1", "refs/tags/v1"},
+    {false, GitRefKind::Tag, "v2", "refs/tags/v2"},
+    {false, GitRefKind::Tag, "v3-topic", "refs/tags/v3-topic"},
 };
-constexpr uint32_t EXPECTED_REF_COUNT = sizeof(EXPECTED_REFS) / sizeof(EXPECTED_REFS[0]);
+constexpr uint32_t EXPECTED_ROW_COUNT = sizeof(EXPECTED_ROWS) / sizeof(EXPECTED_ROWS[0]);
+constexpr uint32_t EXPECTED_REF_COUNT = EXPECTED_ROW_COUNT - 1;
+constexpr uint32_t EXPECTED_HEAD_ROW = 2;
 
-// Every ref of the repository is a row, in the order of the kinds, and choosing it gives the
-// commit git names for it: as tip, and as merge base with HEAD.
+// Every ref of the repository is a row, main and its remote branch in front of HEAD and the
+// others behind it, and choosing a row gives the commit git names for it: as tip, and as merge
+// base with HEAD.
 static void test_refs() {
     String directory = repository_with_refs("refs");
     app_begin(1400, 900, 2.0f, &directory, 1);
@@ -104,27 +116,44 @@ static void test_refs() {
     uint64_t listed_count = 0;
     CHECK(string_parse_uint64(string_trim(listed), &listed_count) && listed_count == EXPECTED_REF_COUNT);
 
-    CHECK(open_picker() && picker()->ref_count == EXPECTED_REF_COUNT && picker()->matches.count == EXPECTED_REF_COUNT + 1);
-    CHECK(selected_row() == 0 && picker()->ref_base_kind == ProjectGitBaseKind::MergeBase);
-    for (uint32_t index = 0; index < EXPECTED_REF_COUNT; index += 1) {
-        CHECK(row_of(EXPECTED_REFS[index].kind, EXPECTED_REFS[index].name) == index + 1);
+    CHECK(open_picker() && picker()->ref_count == EXPECTED_REF_COUNT && picker()->matches.count == EXPECTED_ROW_COUNT);
+    CHECK(head_row() == EXPECTED_HEAD_ROW && selected_row() == EXPECTED_HEAD_ROW);
+    CHECK(picker()->ref_base_kind == ProjectGitBaseKind::MergeBase);
+    // The rows stand one below the other in the order of their numbers.
+    float last_row_y = 0.0f;
+    for (uint32_t row = 0; row < EXPECTED_ROW_COUNT; row += 1) {
+        float x = 0.0f;
+        float y = 0.0f;
+        CHECK(item_center(ui_id(string_literal("base picker row"), row), &x, &y));
+        CHECK(row == 0 || y == last_row_y + app.ui.metrics.row_height);
+        last_row_y = y;
+        if (!EXPECTED_ROWS[row].is_head) CHECK(row_of(EXPECTED_ROWS[row].kind, EXPECTED_ROWS[row].name) == row);
     }
     save_frame("project_git_picker");
     CHECK(run("key Escape\nwait") && !picker()->is_open && app.focus == Focus::EditorArea);
     CHECK(base_commit_is(project_index, directory, "HEAD"));
 
-    for (uint32_t index = 0; index < EXPECTED_REF_COUNT; index += 1) {
-        const ExpectedRef *expected = &EXPECTED_REFS[index];
+    for (uint32_t row = 0; row < EXPECTED_ROW_COUNT; row += 1) {
+        const ExpectedRow *expected = &EXPECTED_ROWS[row];
         for (uint32_t pass = 0; pass < 2; pass += 1) {
             CHECK(open_picker());
-            uint32_t row = row_of(expected->kind, expected->name);
             press_item(ui_id(string_literal("base picker kind"), pass), PointerButton::Left);
             press_item(ui_id(string_literal("base picker row"), row), PointerButton::Left);
             CHECK(!picker()->is_open && app.focus == Focus::EditorArea);
             const ProjectGitBaseChoice *choice = &app.projects[project_index].git.base_choice;
+            if (expected->is_head) {
+                CHECK(choice->kind == ProjectGitBaseKind::Head && base_commit_is(project_index, directory, "HEAD"));
+                CHECK(tab_hunks_equal_git_diff(tab_index, directory, "HEAD", "notes.txt"));
+                // The row of the choice in effect is the selected one when the popup opens.
+                CHECK(open_picker() && selected_row() == row);
+                CHECK(run("key Escape\nwait") && !picker()->is_open);
+                continue;
+            }
             CHECK(choice->kind == (pass == 0 ? ProjectGitBaseKind::MergeBase : ProjectGitBaseKind::RefTip));
             CHECK(choice->ref_kind == expected->kind &&
                   string_equals({choice->ref_name, choice->ref_name_size}, string_from_c_string(expected->name)));
+            CHECK(open_picker() && selected_row() == row);
+            CHECK(run("key Escape\nwait") && !picker()->is_open);
             char revision[256];
             if (pass == 0) {
                 String merge_base = git(directory, "git merge-base HEAD '%s'", expected->revision);
@@ -141,8 +170,8 @@ static void test_refs() {
     // The choice in effect is the selected row when the popup opens, and "tip" stays chosen.
     CHECK(open_picker() && selected_row() == row_of(GitRefKind::Tag, "v3-topic"));
     CHECK(picker()->ref_base_kind == ProjectGitBaseKind::RefTip);
-    // HEAD again, with Return.
-    CHECK(run("key Home\nkey Return\nwait") && !picker()->is_open);
+    // HEAD again, with Return: two rows below the first.
+    CHECK(run("key Home\nkey Down\nkey Down\nkey Return\nwait") && !picker()->is_open);
     CHECK(app.projects[project_index].git.base_choice.kind == ProjectGitBaseKind::Head);
     CHECK(base_commit_is(project_index, directory, "HEAD") &&
           tab_hunks_equal_git_diff(tab_index, directory, "HEAD", "notes.txt"));
@@ -162,6 +191,8 @@ static void test_filter_and_keys() {
 
     // Up, Down, the page keys, Home and End; the selected row stays in view.
     const UiMetrics *metrics = &app.ui.metrics;
+    CHECK(selected_row() == EXPECTED_HEAD_ROW);
+    CHECK(run("key Up\nkey Up\nwait") && selected_row() == 0);
     CHECK(run("key Up\nwait") && selected_row() == 0);
     CHECK(run("key Down\nkey Down\nwait") && selected_row() == 2);
     CHECK(run("key PageDown\nwait") && selected_row() == 2 + PROJECT_GIT_PICKER_LIST_ROW_COUNT - 1);
@@ -178,8 +209,7 @@ static void test_filter_and_keys() {
 
     // A part of a name, ASCII letters without case.
     type_text("MA");
-    CHECK(matches_are("ma") && picker()->matches.count == 3 &&
-          selected_row() == row_of(GitRefKind::LocalBranch, "Feature/Main-Menu"));
+    CHECK(matches_are("ma") && picker()->matches.count == 3 && selected_row() == row_of(GitRefKind::LocalBranch, "main"));
     save_frame("project_git_picker_filtered");
     type_text("in-");
     CHECK(matches_are("main-") && picker()->matches.count == 1);
@@ -191,7 +221,7 @@ static void test_filter_and_keys() {
     CHECK(app.projects[project_index].git.base_choice.kind == ProjectGitBaseKind::Head);
     CHECK(run("key Command+A\nwait"));
     type_text("head");
-    CHECK(matches_are("head") && picker()->matches.count == 1 && selected_row() == 0);
+    CHECK(matches_are("head") && picker()->matches.count == 1 && selected_row() == EXPECTED_HEAD_ROW);
     CHECK(run("key Command+A\nwait"));
     type_text("build-12");
     CHECK(matches_are("build-12") && picker()->matches.count == 10);
@@ -280,7 +310,7 @@ static void test_ref_gone_while_open() {
     char topic_revision[128];
     snprintf(topic_revision, sizeof(topic_revision), "%.*s", (int)topic_commit.size, (const char *)topic_commit.data);
 
-    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") != 0);
+    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") != INVALID_INDEX);
     git(directory, "git branch -q -D topic");
     type_text("topic");
     CHECK(selected_row() == row_of(GitRefKind::LocalBranch, "topic"));
@@ -294,7 +324,8 @@ static void test_ref_gone_while_open() {
     CHECK(status_has_item("no diff: the base ref is gone") && status_item_starting_with("+") == nullptr);
 
     // The popup opened again does not list it; made again, the ref is the base.
-    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") == 0 && picker()->ref_count == EXPECTED_REF_COUNT - 1);
+    CHECK(open_picker() && row_of(GitRefKind::LocalBranch, "topic") == INVALID_INDEX);
+    CHECK(picker()->ref_count == EXPECTED_REF_COUNT - 1);
     CHECK(run("key Escape\nwait") && !picker()->is_open);
     git(directory, "git branch -q topic '%s'", topic_revision);
     notice();
@@ -322,11 +353,224 @@ static void test_closed_while_listing() {
     app_end();
 }
 
+// The model of the order: a second list that takes the leading refs as they come, until the limit,
+// and then every ref it did not take.
+static bool model_ref_is_leading(const GitRef *ref) {
+    char name[64];
+    snprintf(name, sizeof(name), "%.*s", (int)ref->name.size, (const char *)ref->name.data);
+    const char *branch = name;
+    if (ref->kind == GitRefKind::RemoteBranch) {
+        branch = strchr(name, '/');
+        if (branch == nullptr) return false;
+        branch += 1;
+    } else if (ref->kind != GitRefKind::LocalBranch) {
+        return false;
+    }
+    return strcmp(branch, "main") == 0 || strcmp(branch, "master") == 0;
+}
+
+static void test_order_against_model() {
+    static const char *const NAMES[] = {"main",
+                                        "master",
+                                        "Main",
+                                        "mainline",
+                                        "master2",
+                                        "topic",
+                                        "feature/main",
+                                        "main/feature",
+                                        "origin/main",
+                                        "origin/master",
+                                        "origin/topic",
+                                        "upstream/main",
+                                        "fork/master",
+                                        "origin/feature/main",
+                                        "a/b/master",
+                                        "origin/main/x",
+                                        "v1",
+                                        "origin",
+                                        "/",
+                                        "x/"};
+    constexpr uint32_t NAME_COUNT = sizeof(NAMES) / sizeof(NAMES[0]);
+    constexpr uint32_t REF_LIMIT = 96;
+    static char numbered_names[REF_LIMIT][16];
+    GitRef refs[REF_LIMIT];
+    GitRef expected[REF_LIMIT];
+    uint64_t seed = 20261224;
+    uint32_t limited_round_count = 0;
+    uint32_t leading_round_count = 0;
+    for (uint32_t round = 0; round < 4000; round += 1) {
+        // Every fourth round is a long list, and every second of those is rich in remote branches
+        // named main and master: more of them than may lead.
+        bool is_long = round % 4 == 1;
+        bool is_rich = round % 8 == 1;
+        uint32_t ref_count = (uint32_t)(random_next(&seed) % (is_long ? REF_LIMIT + 1 : 12));
+        for (uint32_t index = 0; index < ref_count; index += 1) {
+            GitRef *ref = &refs[index];
+            *ref = {};
+            ref->kind = (GitRefKind)(random_next(&seed) % 3);
+            if (is_rich && random_next(&seed) % 2 == 0) {
+                // A tag or a local branch of such a name now and then, which does not lead.
+                if (random_next(&seed) % 8 != 0) ref->kind = GitRefKind::RemoteBranch;
+                snprintf(numbered_names[index], sizeof(numbered_names[index]), "r%02u/%s",
+                         (uint32_t)(random_next(&seed) % 40), random_next(&seed) % 2 == 0 ? "main" : "master");
+                ref->name = string_from_c_string(numbered_names[index]);
+            } else {
+                ref->name = string_from_c_string(NAMES[random_next(&seed) % NAME_COUNT]);
+            }
+            // Which ref of the list it was.
+            ref->commit_id.bytes[0] = (uint8_t)index;
+            ref->commit_id.bytes[1] = (uint8_t)round;
+        }
+        uint32_t expected_count = 0;
+        bool is_taken[REF_LIMIT] = {};
+        for (uint32_t index = 0; index < ref_count && expected_count < PROJECT_GIT_PICKER_LEADING_REF_LIMIT; index += 1) {
+            if (!model_ref_is_leading(&refs[index])) continue;
+            expected[expected_count] = refs[index];
+            expected_count += 1;
+            is_taken[index] = true;
+        }
+        uint32_t expected_leading_count = expected_count;
+        uint32_t leading_named_count = 0;
+        for (uint32_t index = 0; index < ref_count; index += 1) {
+            leading_named_count += model_ref_is_leading(&refs[index]) ? 1 : 0;
+            if (is_taken[index]) continue;
+            expected[expected_count] = refs[index];
+            expected_count += 1;
+        }
+        limited_round_count += leading_named_count > PROJECT_GIT_PICKER_LEADING_REF_LIMIT ? 1 : 0;
+        leading_round_count += expected_leading_count > 0 ? 1 : 0;
+
+        uint32_t leading_count = project_git_picker_order_refs(refs, ref_count);
+        bool is_equal = leading_count == expected_leading_count && expected_count == ref_count;
+        for (uint32_t index = 0; index < ref_count && is_equal; index += 1) {
+            is_equal = refs[index].kind == expected[index].kind && refs[index].name.data == expected[index].name.data &&
+                       refs[index].name.size == expected[index].name.size &&
+                       git_object_id_equals(refs[index].commit_id, expected[index].commit_id);
+        }
+        CHECK(is_equal);
+        if (!is_equal) {
+            fprintf(stderr, "round %u: %u refs, %u lead, the model has %u\n", round, ref_count, leading_count,
+                    expected_leading_count);
+            break;
+        }
+    }
+    CHECK(limited_round_count > 100 && leading_round_count > 1000);
+    CHECK(project_git_picker_order_refs(nullptr, 0) == 0);
+}
+
+// The rows of the open popup, from the top, are what grep makes of git's list: the branches main
+// and master and the remote branches of those names, sixteen of them at most, then HEAD, then
+// every other ref.
+static bool rows_equal_git_list(String directory) {
+    String expected = git(directory,
+                          "git for-each-ref --format='%%(refname)' refs/heads refs/remotes refs/tags | "
+                          "grep -v '^refs/remotes/[^/]*/HEAD$' > ../all-refs; "
+                          "grep -E '^refs/heads/(main|master)$|^refs/remotes/[^/]+/(main|master)$' ../all-refs | "
+                          "head -n %u > ../leading-refs; "
+                          "cat ../leading-refs; echo HEAD; grep -v -x -F -f ../leading-refs ../all-refs; true",
+                          PROJECT_GIT_PICKER_LEADING_REF_LIMIT);
+    const ProjectGitBasePicker *state = picker();
+    uint64_t offset = 0;
+    uint32_t row = 0;
+    bool is_equal = true;
+    while (offset < expected.size && is_equal) {
+        uint64_t end_offset = string_find_byte(expected, '\n', offset);
+        if (end_offset == INVALID_OFFSET) end_offset = expected.size;
+        String line = string_slice(expected, offset, end_offset);
+        offset = end_offset + 1;
+        if (string_equals(line, string_literal("HEAD"))) {
+            is_equal = row == head_row();
+        } else {
+            GitRefKind kind = GitRefKind::Tag;
+            String prefix = string_literal("refs/tags/");
+            if (string_starts_with(line, string_literal("refs/heads/"))) {
+                kind = GitRefKind::LocalBranch;
+                prefix = string_literal("refs/heads/");
+            } else if (string_starts_with(line, string_literal("refs/remotes/"))) {
+                kind = GitRefKind::RemoteBranch;
+                prefix = string_literal("refs/remotes/");
+            }
+            uint32_t ref_index = row < head_row() ? row : row - 1;
+            is_equal = row != head_row() && ref_index < state->ref_count && state->refs[ref_index].kind == kind &&
+                       string_equals(state->refs[ref_index].name, string_slice(line, prefix.size, line.size));
+        }
+        if (!is_equal) fprintf(stderr, "row %u is not %.*s\n", row, (int)line.size, (const char *)line.data);
+        row += 1;
+    }
+    return is_equal && row == state->ref_count + 1;
+}
+
+// main, master and the remote branches of those names stand in front of HEAD, whatever else the
+// repository has, and no more of them than the limit; the rows keep their numbers for the filter,
+// the keys and a press.
+static void test_leading_refs() {
+    String directory = repository_with_refs("leading");
+    git(directory, "git branch master v1 && git branch mainline v1 && git tag main v1 && git tag master-plan v1");
+    git(directory, "git update-ref refs/remotes/origin/master HEAD~1 && git update-ref refs/remotes/upstream/main HEAD");
+    git(directory, "git update-ref refs/remotes/fork/team/main HEAD && git update-ref refs/remotes/main/topic HEAD");
+    app_begin(1400, 900, 2.0f, &directory, 1);
+    uint32_t project_index = project_of(directory);
+    const ProjectGitBaseChoice *choice = &app.projects[project_index].git.base_choice;
+    CHECK(open_picker() && rows_equal_git_list(directory));
+    CHECK(head_row() == 5 && selected_row() == 5);
+    CHECK(row_of(GitRefKind::LocalBranch, "main") == 0 && row_of(GitRefKind::LocalBranch, "master") == 1);
+    CHECK(row_of(GitRefKind::RemoteBranch, "origin/main") == 2 && row_of(GitRefKind::RemoteBranch, "origin/master") == 3);
+    CHECK(row_of(GitRefKind::RemoteBranch, "upstream/main") == 4);
+    // What only looks like them stays where its kind and name put it.
+    CHECK(row_of(GitRefKind::LocalBranch, "Feature/Main-Menu") == 6 && row_of(GitRefKind::LocalBranch, "mainline") == 7);
+    CHECK(row_of(GitRefKind::RemoteBranch, "fork/team/main") == 9 && row_of(GitRefKind::RemoteBranch, "main/topic") == 10);
+    CHECK(row_of(GitRefKind::Tag, "main") == 12 && row_of(GitRefKind::Tag, "master-plan") == 13);
+    save_frame("project_git_picker_leading");
+
+    // Home and Return: main, the first row.
+    CHECK(run("key Home\nkey Return\nwait") && !picker()->is_open);
+    CHECK(choice->kind == ProjectGitBaseKind::MergeBase && choice->ref_kind == GitRefKind::LocalBranch &&
+          string_equals({choice->ref_name, choice->ref_name_size}, string_literal("main")));
+    CHECK(base_commit_is(project_index, directory, "refs/heads/main"));
+    // The filter keeps the order of the rows, and the first of them is the selected one.
+    CHECK(open_picker() && selected_row() == 0);
+    type_text("master");
+    CHECK(matches_are("master") && picker()->matches.count == 3 && selected_row() == 1);
+    CHECK(picker()->matches.items[1] == 3 && picker()->matches.items[2] == 13);
+    press_item(ui_id(string_literal("base picker kind"), 1), PointerButton::Left);
+    press_item(ui_id(string_literal("base picker row"), 3), PointerButton::Left);
+    CHECK(!picker()->is_open && choice->kind == ProjectGitBaseKind::RefTip && choice->ref_kind == GitRefKind::RemoteBranch &&
+          string_equals({choice->ref_name, choice->ref_name_size}, string_literal("origin/master")));
+    CHECK(base_commit_is(project_index, directory, "refs/remotes/origin/master"));
+    CHECK(open_picker() && selected_row() == 3);
+    // The tag named main is a row of its own, behind HEAD.
+    press_item(ui_id(string_literal("base picker row"), 12), PointerButton::Left);
+    CHECK(!picker()->is_open && choice->ref_kind == GitRefKind::Tag &&
+          string_equals({choice->ref_name, choice->ref_name_size}, string_literal("main")));
+    CHECK(base_commit_is(project_index, directory, "refs/tags/main"));
+
+    // Twenty more remotes with both branches: sixteen refs lead, and the others keep their places.
+    git(directory, "for i in $(seq 10 29); do echo \"create refs/remotes/r$i/main $(git rev-parse HEAD)\"; "
+                   "echo \"create refs/remotes/r$i/master $(git rev-parse HEAD~1)\"; done | git update-ref --stdin");
+    CHECK(open_picker() && rows_equal_git_list(directory));
+    CHECK(head_row() == PROJECT_GIT_PICKER_LEADING_REF_LIMIT && picker()->ref_count == 16 + 40);
+    CHECK(row_of(GitRefKind::RemoteBranch, "r15/master") == 15 && row_of(GitRefKind::RemoteBranch, "r16/main") == 23);
+    CHECK(row_of(GitRefKind::RemoteBranch, "upstream/main") == 51 && selected_row() == row_of(GitRefKind::Tag, "main"));
+    save_frame("project_git_picker_leading_limit");
+    CHECK(run("key Escape\nwait") && !picker()->is_open);
+
+    // No main and no master: HEAD is the first row, as it is in a repository without refs.
+    git(directory, "git checkout -q --detach && git branch -q -D main master && "
+                   "git for-each-ref --format='delete %%(refname)' refs/remotes | git update-ref --no-deref --stdin");
+    CHECK(open_picker() && rows_equal_git_list(directory) && head_row() == 0);
+    CHECK(row_of(GitRefKind::Tag, "main") == 4 && selected_row() == 4);
+    CHECK(run("key Home\nkey Return\nwait") && !picker()->is_open && choice->kind == ProjectGitBaseKind::Head);
+    app_end();
+}
+
 int main() {
     project_git_tests_begin();
 
+    test_order_against_model();
     test_refs();
     end_test("refs");
+    test_leading_refs();
+    end_test("leading_refs");
     test_filter_and_keys();
     end_test("filter_and_keys");
     test_without_repository();

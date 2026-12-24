@@ -292,8 +292,10 @@ static void test_controls(const char *theme_name, float scale_factor, String rep
     CHECK(run("key Shift+Command+B\nwait\n"));
     CHECK(app.focus == Focus::BasePicker);
     check_field("base picker field", ui_id(string_literal("base picker field"), 0), true);
-    check_row("selected row of the base picker", ui_id(string_literal("base picker row"), 0), true);
-    check_row("row of the base picker", ui_id(string_literal("base picker row"), 1), false);
+    // The row of HEAD is the selected one: the first row behind the refs that stand in front of it.
+    uint32_t head_row = app.git_tables.base_picker.leading_ref_count;
+    check_row("selected row of the base picker", ui_id(string_literal("base picker row"), head_row), true);
+    check_row("row of the base picker", ui_id(string_literal("base picker row"), head_row == 0 ? 1 : 0), false);
     bool is_merge_base = app.git_tables.base_picker.ref_base_kind == ProjectGitBaseKind::MergeBase;
     check_button("merge base", ui_id(string_literal("base picker kind"), 0), is_merge_base);
     check_button("tip", ui_id(string_literal("base picker kind"), 1), !is_merge_base);

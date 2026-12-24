@@ -242,6 +242,9 @@ static void test_many_refs() {
         "first=$(git rev-parse HEAD~1); for i in $(seq 1 %u); do echo \"create refs/heads/loose/b$i $first\"; "
         "echo \"create refs/remotes/origin/r$i $first\"; done | git update-ref --stdin",
         count / 2);
+    // Twenty remotes with the two branches that stand in front of HEAD: more than may stand there.
+    git(directory, "first=$(git rev-parse HEAD~1); for i in $(seq 10 29); do echo \"create refs/remotes/r$i/main $first\"; "
+                   "echo \"create refs/remotes/r$i/master $first\"; done | git update-ref --stdin");
     change_work_tree(directory, " changed");
     app_begin(900, 500, 2.0f, &directory, 1);
     uint32_t project_index = project_of(directory);
@@ -249,7 +252,7 @@ static void test_many_refs() {
     CHECK(oracle_refs_are_expected(project_index, directory));
     printf("  %u refs listed and compared with git for-each-ref in %.0f ms\n", oracle_listed_ref_count,
            (double)(time_now_nanoseconds() - start_nanoseconds) / 1e6);
-    CHECK(oracle_listed_ref_count == 2 * count + 1);
+    CHECK(oracle_listed_ref_count == 2 * count + 1 + 40);
     CHECK(project_is_expected(directory, oracle_merge_base(GitRefKind::LocalBranch, "topic/5/b5")));
     CHECK(project_is_expected(directory, oracle_tip(GitRefKind::RemoteBranch, "origin/r7")));
     save_picker_frame(project_index, "b12", "picker-many");

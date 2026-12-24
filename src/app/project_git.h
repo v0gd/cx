@@ -224,10 +224,16 @@ struct ProjectGitBaseChoice {
 // The base picker: the popup in which the user chooses what a project is compared with.
 //
 // It lists "HEAD" and every ref git_refs_list gives, which a job reads when the popup opens. The
-// rows are numbered: row 0 is HEAD, row r + 1 is refs[r], so local branches come first, then remote
-// branches, then tags. `matches` holds the rows whose name contains the text of the field, ASCII
-// letters compared without case; every row when the field is empty.
+// refs a project is compared with most stand first: the local branches "main" and "master" and
+// the remote branches of those names ("origin/main", the name of the remote without a "/"), as
+// the list has them and at most PROJECT_GIT_PICKER_LEADING_REF_LIMIT of them; the job moves them
+// to the front of `refs`. Behind them stands HEAD, and behind it every other ref as the list has
+// it: local branches, remote branches, tags. The rows are numbered in that order: row r is
+// refs[r] in front of leading_ref_count, HEAD at it, and refs[r - 1] behind it. `matches` holds
+// the rows whose name contains the text of the field, ASCII letters compared without case; every
+// row when the field is empty.
 constexpr uint32_t PROJECT_GIT_PICKER_ROW_LIMIT = GIT_REF_LIMIT + 1;
+constexpr uint32_t PROJECT_GIT_PICKER_LEADING_REF_LIMIT = 16;
 // Address space for the refs and their names: the list is cut (ArenaFull) when 100000 names
 // average more than 2.5 KB, which no file system lets them.
 constexpr uint64_t PROJECT_GIT_PICKER_ARENA_SIZE = 256ull << 20;
@@ -251,6 +257,7 @@ struct ProjectGitBasePicker {
     Arena arena;
     const GitRef *refs;
     uint32_t ref_count;
+    uint32_t leading_ref_count;   // the refs that stand in front of HEAD
     bool is_listing;              // the job list_job_index runs
     uint32_t list_job_index;
     bool is_list_wanted;          // a job is to be started, when the one that runs was taken
@@ -401,9 +408,11 @@ struct ProjectGitJobResult {
     // when it would equal `previous_list` item for item (is_list_unchanged).
     bool is_list_current;
     bool is_list_unchanged;
-    // RefsList: in `refs_arena`; after LimitExceeded the list is cut and valid.
+    // RefsList: in `refs_arena`; after LimitExceeded the list is cut and valid. The first
+    // leading_ref_count refs are the ones the base picker shows in front of HEAD.
     GitRef *refs;
     uint32_t ref_count;
+    uint32_t leading_ref_count;
 };
 
 enum struct ProjectGitRepositoryState : uint8_t {
@@ -750,6 +759,10 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
 // most, are drawn. A key that moves the selection is O(1).
 bool project_git_open_base_picker(App *app, uint32_t project_index);
 void project_git_close_base_picker(App *app);
+// Moves the refs that the base picker shows in front of HEAD (ProjectGitBasePicker) to the front
+// of `refs` and returns how many they are; they and the others keep the order they had.
+// O(ref_count); the job that lists the refs calls it.
+uint32_t project_git_picker_order_refs(GitRef *refs, uint32_t ref_count);
 
 // A KeyPress, TextInput or TextComposition, before the core looks at it. True when the part took
 // it, which it does only while it has the keyboard focus (App.focus is Focus::BasePicker).

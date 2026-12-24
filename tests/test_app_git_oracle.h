@@ -252,8 +252,23 @@ static inline bool oracle_changed_files_are_expected(uint32_t project_index, Str
 
 static uint32_t oracle_listed_ref_count;
 
+// Whether the base picker shows the ref `name` ("refs/...") in front of HEAD: the local branches
+// main and master, and the branches of those names of a remote whose name has no "/".
+static inline bool oracle_ref_is_leading(String name) {
+    if (string_equals(name, string_literal("refs/heads/main")) || string_equals(name, string_literal("refs/heads/master"))) {
+        return true;
+    }
+    String remotes = string_literal("refs/remotes/");
+    if (!string_starts_with(name, remotes)) return false;
+    uint64_t slash_count = 0;
+    for (uint64_t offset = remotes.size; offset < name.size; offset += 1) slash_count += name.data[offset] == '/' ? 1 : 0;
+    return slash_count == 1 &&
+           (string_ends_with(name, string_literal("/main")) || string_ends_with(name, string_literal("/master")));
+}
+
 // True when the base picker lists the branches, remote branches and tags of `git for-each-ref`
-// that lead to a commit, with those commits and in its order.
+// that lead to a commit, with those commits: the ones it shows in front of HEAD first, then the
+// others, each group in git's order.
 static inline bool oracle_refs_are_expected(uint32_t project_index, String directory) {
     const GitRepository *repository = project_repository(project_index);
     if (repository == nullptr || !project_git_open_base_picker(&app, project_index)) {
@@ -269,43 +284,56 @@ static inline bool oracle_refs_are_expected(uint32_t project_index, String direc
     String names = git_bytes(directory, names_command, 64ull << 20);
     String commits = git_bytes(directory, commits_command, 64ull << 20);
     uint64_t digit_count = 2 * (uint64_t)repository->object_id_size;
-    uint64_t name_offset = 0;
-    uint64_t commit_offset = 0;
     uint32_t ref_index = 0;
+    uint32_t leading_ref_count = 0;
     bool is_equal = !picker->is_listing && picker->list_result == GitResult::Ok;
     if (!is_equal) fprintf(stderr, "the refs were not listed: result %u\n", (uint32_t)picker->list_result);
-    while (name_offset < names.size && is_equal) {
-        uint64_t name_end_offset = string_find_byte(names, '\n', name_offset);
-        uint64_t commit_end_offset = string_find_byte(commits, '\n', commit_offset);
-        ASSERT(name_end_offset != INVALID_OFFSET && commit_end_offset != INVALID_OFFSET);
-        String line = string_slice(names, name_offset, name_end_offset);
-        String commit = string_slice(commits, commit_offset, commit_end_offset);
-        name_offset = name_end_offset + 1;
-        commit_offset = commit_end_offset + 1;
-        uint64_t space_offset = string_find_byte(line, ' ', 0);
-        String name = string_slice(line, 0, space_offset);
-        bool is_symbolic = space_offset + 1 < line.size;
-        GitRefKind kind = GitRefKind::Tag;
-        if (string_starts_with(name, string_literal("refs/heads/"))) kind = GitRefKind::LocalBranch;
-        if (string_starts_with(name, string_literal("refs/remotes/"))) kind = GitRefKind::RemoteBranch;
-        name = string_slice(name, string_from_c_string(oracle_ref_prefix(kind)).size, name.size);
-        bool is_remote_head =
-            kind == GitRefKind::RemoteBranch && is_symbolic && string_ends_with(name, string_literal("/HEAD"));
-        // "<expression> missing" for a ref that leads to no commit.
-        if (is_remote_head || commit.size != digit_count) continue;
-        const GitRef *ref = ref_index < picker->ref_count ? &picker->refs[ref_index] : nullptr;
-        is_equal = ref != nullptr && ref->kind == kind && string_equals(ref->name, name) &&
-                   git_object_id_equals(ref->commit_id, test_git_id(commit, repository->object_id_size));
-        if (!is_equal) {
-            fprintf(stderr, "ref %u: git lists %.*s at %.*s, the base picker %.*s\n", ref_index, (int)line.size,
-                    (const char *)line.data, (int)commit.size, (const char *)commit.data,
-                    ref != nullptr ? (int)ref->name.size : 7, ref != nullptr ? (const char *)ref->name.data : "nothing");
+    for (uint32_t pass = 0; pass < 2 && is_equal; pass += 1) {
+        uint64_t name_offset = 0;
+        uint64_t commit_offset = 0;
+        uint32_t leading_count = 0;
+        while (name_offset < names.size && is_equal) {
+            uint64_t name_end_offset = string_find_byte(names, '\n', name_offset);
+            uint64_t commit_end_offset = string_find_byte(commits, '\n', commit_offset);
+            ASSERT(name_end_offset != INVALID_OFFSET && commit_end_offset != INVALID_OFFSET);
+            String line = string_slice(names, name_offset, name_end_offset);
+            String commit = string_slice(commits, commit_offset, commit_end_offset);
+            name_offset = name_end_offset + 1;
+            commit_offset = commit_end_offset + 1;
+            uint64_t space_offset = string_find_byte(line, ' ', 0);
+            String full_name = string_slice(line, 0, space_offset);
+            bool is_symbolic = space_offset + 1 < line.size;
+            GitRefKind kind = GitRefKind::Tag;
+            if (string_starts_with(full_name, string_literal("refs/heads/"))) kind = GitRefKind::LocalBranch;
+            if (string_starts_with(full_name, string_literal("refs/remotes/"))) kind = GitRefKind::RemoteBranch;
+            String name = string_slice(full_name, string_from_c_string(oracle_ref_prefix(kind)).size, full_name.size);
+            bool is_remote_head =
+                kind == GitRefKind::RemoteBranch && is_symbolic && string_ends_with(name, string_literal("/HEAD"));
+            // "<expression> missing" for a ref that leads to no commit.
+            if (is_remote_head || commit.size != digit_count) continue;
+            bool is_leading = oracle_ref_is_leading(full_name) && leading_count < PROJECT_GIT_PICKER_LEADING_REF_LIMIT;
+            if (is_leading) leading_count += 1;
+            if (is_leading != (pass == 0)) continue;
+            const GitRef *ref = ref_index < picker->ref_count ? &picker->refs[ref_index] : nullptr;
+            is_equal = ref != nullptr && ref->kind == kind && string_equals(ref->name, name) &&
+                       git_object_id_equals(ref->commit_id, test_git_id(commit, repository->object_id_size));
+            if (!is_equal) {
+                fprintf(stderr, "ref %u: git lists %.*s at %.*s, the base picker %.*s\n", ref_index, (int)line.size,
+                        (const char *)line.data, (int)commit.size, (const char *)commit.data,
+                        ref != nullptr ? (int)ref->name.size : 7, ref != nullptr ? (const char *)ref->name.data : "nothing");
+            }
+            ref_index += 1;
         }
-        ref_index += 1;
+        if (pass == 0) leading_ref_count = ref_index;
     }
     if (is_equal && ref_index != picker->ref_count) {
         fprintf(stderr, "git lists %u refs, the base picker %u; its first beyond: %.*s\n", ref_index, picker->ref_count,
                 (int)picker->refs[ref_index].name.size, (const char *)picker->refs[ref_index].name.data);
+        is_equal = false;
+    }
+    if (is_equal && leading_ref_count != picker->leading_ref_count) {
+        fprintf(stderr, "%u refs stand in front of HEAD, the base picker has %u there\n", leading_ref_count,
+                picker->leading_ref_count);
         is_equal = false;
     }
     oracle_listed_ref_count = picker->ref_count;
