@@ -703,14 +703,6 @@ void side_panel_destroy(App *app, uint32_t project_index) {
     *panel = {};
 }
 
-void side_panel_follow_pointer(App *app) {
-    if (app->focus != Focus::SidePanel || !app->is_side_panel_focus_from_press || app->ui.pressed_item_id != 0) return;
-    const Ui *ui = &app->ui;
-    if (ui->is_pointer_inside && rectangle_contains(app->layout.side_panel, ui->pointer_x, ui->pointer_y)) return;
-    app->focus = Focus::EditorArea;
-    app->is_draw_needed = true;
-}
-
 static void panel_show_selected_file(App *app, uint32_t project_index);
 
 void side_panel_update(App *app) {
@@ -1001,8 +993,7 @@ static void panel_show_selected_file(App *app, uint32_t project_index) {
     if (is_shown && is_files) files_keep_selected_row(app, project_index);
 }
 
-static void panel_take_focus(App *app, bool is_from_press) {
-    app->is_side_panel_focus_from_press = is_from_press;
+static void panel_take_focus(App *app) {
     if (app->focus == Focus::SidePanel) return;
     editing_end_composition(app);
     app->focus = Focus::SidePanel;
@@ -1019,7 +1010,7 @@ bool side_panel_handle_command(App *app, Command command) {
     SidePanel *panel = &app->projects[app->active_project_index].side_panel;
     panel->shown_tree = command == Command::ShowFiles ? SidePanelTreeKind::Files : SidePanelTreeKind::Changes;
     app->is_side_panel_visible = true;
-    panel_take_focus(app, false);
+    panel_take_focus(app);
     // The update of this frame selects the first row when the tree has none selected.
     panel->trees[(uint32_t)panel->shown_tree].should_show_selected_row = true;
     app->is_draw_needed = true;
@@ -1282,7 +1273,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
 
     uint64_t list_id = ui_id(string_literal("side panel list"), (uint64_t)project_index * TREE_COUNT + (uint64_t)kind);
     UiItemState list_state = ui_item(ui, list_id, list, true);
-    if (list_state.was_pressed) panel_take_focus(app, true);
+    if (list_state.was_pressed) panel_take_focus(app);
     float delta_x = 0.0f;
     float delta_y = 0.0f;
     if (ui_item_scroll(ui, list_id, &delta_x, &delta_y) && delta_y != 0.0f) {
@@ -1386,7 +1377,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         status_line_dismiss_problem(app);
         panel->should_show_active_file = false;
         tree_select_row(tree, kind, pressed_row);
-        panel_take_focus(app, true);
+        panel_take_focus(app);
         panel->key_rest_time_nanoseconds = 0;
         bool is_shown = panel_activate_row(app, project_index, pressed_row, pressed_press_count < 2);
         if (is_shown && kind == SidePanelTreeKind::Files) files_keep_selected_row(app, project_index);

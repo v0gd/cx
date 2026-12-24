@@ -245,8 +245,7 @@ static void test_scrolling() {
     CHECK(files_tree()->selected_row == 1 && row_is_in_view(&view, 1));
 
     // Dragging the thumb of the scrollbar to the end of the track scrolls to the end. The pointer
-    // is below the panel by then: the panel, which has the focus from a press, keeps it while the
-    // button is held and gives it back with the release.
+    // is below the panel by then, and the panel keeps the focus it has from a press.
     float track_x = track.x + track.width / 2.0f;
     float below_y = track.y + track.height + 50.0f;
     send_pointer(PlatformEventKind::PointerMove, track_x, track.y + 2.0f);
@@ -256,7 +255,7 @@ static void test_scrolling() {
     CHECK(app.focus == Focus::SidePanel && !rectangle_contains(app.layout.side_panel, track_x, below_y));
     send_pointer(PlatformEventKind::PointerRelease, track_x, below_y);
     app_run_until_idle(&app);
-    CHECK(files_tree()->scroll_y == scroll_limit && panel_equals_model() && app.focus == Focus::EditorArea);
+    CHECK(files_tree()->scroll_y == scroll_limit && panel_equals_model() && app.focus == Focus::SidePanel);
 
     // Collapsing takes the rows away, and the list is back at its start.
     press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);

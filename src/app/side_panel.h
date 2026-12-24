@@ -39,18 +39,18 @@ struct Job;
 // inside the rectangle it gets.
 //
 // State: SidePanel, one per project (Project.side_panel). Only this part writes it. Of the core's
-// state it writes App.focus (to Focus::SidePanel and back to Focus::EditorArea) and
-// App.is_side_panel_focus_from_press, sets App.is_side_panel_visible when ShowFiles or ShowChanges
-// find the panel hidden, writes the path under the pointer to the status line, and opens files
-// through tab_open and changed files through project_git_open_changed_file. It requests ignored
-// directories from project_files when the user expands them, defers Command::ChooseBase when the
-// base button is pressed, and calls session_request_write when what the session keeps of it
-// changed without an event of the user: when it went to the active tab's file, and when rows of
-// another source took the place of the shown ones and the text it keeps is not the one of the last
-// such time (told by a hash of the text, at the cost of side_panel_append_session_text), so that
-// an index that changes many times a second does not push the write of the session off. Of the
-// session it reads nothing but session_restored_active_tab, to tell the tab the session left
-// active from one that the command line or the user chose.
+// state it writes App.focus (to Focus::SidePanel and back to Focus::EditorArea), sets
+// App.is_side_panel_visible when ShowFiles or ShowChanges find the panel hidden, writes the path
+// under the pointer to the status line, and opens files through tab_open and tab_open_preview and
+// changed files through project_git_open_changed_file. It requests ignored directories from
+// project_files when the user expands them, defers Command::ChooseBase when the base button is
+// pressed, and calls session_request_write when what the session keeps of it changed without an
+// event of the user: when it went to the active tab's file, and when rows of another source took
+// the place of the shown ones and the text it keeps is not the one of the last such time (told by
+// a hash of the text, at the cost of side_panel_append_session_text), so that an index that
+// changes many times a second does not push the write of the session off. Of the session it
+// reads nothing but session_restored_active_tab, to tell the tab the session left active from one
+// that the command line or the user chose.
 //
 // Pointer. A press on a row selects it and gives the panel the keyboard focus, so that Up and Down
 // go on from that row: on a directory row it expands or collapses the directory, on a file row it
@@ -58,13 +58,12 @@ struct Job;
 // (app/project.h), and a double press opens the file, which keeps that tab. A changed file that
 // is removed opens as project_git opens it, as ghost rows; an untracked directory that the list
 // holds as a whole is no file, and the status line says so. The focus that a press gave the
-// panel follows the pointer: it goes back to the editor area as soon as the pointer is not over
-// the panel (AppLayout.side_panel) while the left button is not held, so when the pointer leaves
-// the panel or the window, and at once when it has left by the time the press is applied. The
-// focus that ShowFiles or ShowChanges gave the panel stays wherever the pointer is, until a press
-// in the panel. While the pointer is over a row the status line shows the path of the row,
-// relative to the project directory, and for a changed file what its marker means, unless it
-// shows a warning or an error.
+// panel stays with it wherever the pointer goes, as the focus of ShowFiles and ShowChanges does:
+// a pointer that moves or scrolls takes no focus, so the document in the editor area is scrolled
+// under the pointer while Up and Down go on showing files. A press on a part that takes the
+// focus, Return on a file and Escape end it. While the pointer is over a row the status line
+// shows the path of the row, relative to the project directory, and for a changed file what its
+// marker means, unless it shows a warning or an error.
 //
 // Keys, while the panel has the focus (Focus::SidePanel), each without a modifier: Up and Down
 // move the selected row, PageUp and PageDown by one row less than fit, Home and End to the ends; Right
@@ -596,7 +595,3 @@ bool side_panel_handle_command(App *app, Command command);
 // set to it. Not called while the panel is hidden or no project is open. Controls are made with
 // the functions of app/ui.h and App.ui; what a press does is done here, during the draw.
 void side_panel_draw(App *app, Rectangle rectangle);
-// Gives the focus that a press gave the panel back to the editor area when the pointer is over
-// the panel no more (Pointer, above). The core calls it while a frame is drawn, behind
-// side_panel_draw and only when AppLayout.side_panel is where that frame leaves the panel.
-void side_panel_follow_pointer(App *app);

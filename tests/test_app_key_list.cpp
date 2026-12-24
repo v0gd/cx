@@ -1034,24 +1034,22 @@ static void test_hints_of_the_side_panel() {
     CHECK(app.focus == Focus::EditorArea && app.is_side_panel_visible);
     hint_done(KeyListGroup::SidePanel, "Escape");
 
-    // A press on the row of a file shows it and leaves the keys with the panel, until the pointer
-    // is over the panel no more.
+    // A press on the row of a file shows it and leaves the keys with the panel, wherever the
+    // pointer goes from there.
     uint32_t main_row = panel_row_of("main.cpp");
     CHECK(main_row != INVALID_INDEX && main_row + 1 == notes_row);
     press_row(main_row);
     CHECK(active_file_is("main.cpp") && app.focus == Focus::SidePanel && shown_tree()->selected_row == main_row);
     press_key(Key::Down, 0);
     CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt") && selection_is(0, 0));
-    hint_done(KeyListGroup::Pointer, "press in the side panel");
     Rectangle editor_area = app.layout.editor_area;
     send_pointer(PlatformEventKind::PointerMove, editor_area.x + editor_area.width / 2.0f,
                  editor_area.y + editor_area.height / 2.0f);
     app_run_until_idle(&app);
-    CHECK(app.focus == Focus::EditorArea);
-    press_key(Key::Down, 0);
-    CHECK(shown_tree()->selected_row == notes_row && active_file_is("notes.txt"));
-    CHECK(line_start(1) > 0 && selection_is(line_start(1), line_start(1)));
-    hint_done(KeyListGroup::Pointer, "pointer out of the side panel");
+    CHECK(app.focus == Focus::SidePanel);
+    press_key(Key::Up, 0);
+    CHECK(shown_tree()->selected_row == main_row && active_file_is("main.cpp") && app.focus == Focus::SidePanel);
+    hint_done(KeyListGroup::Pointer, "press in the side panel");
 
     // A file that a press only showed is in the preview tab, and the next one takes its place. A
     // double press on the row opens the file, which keeps the tab, and so does one on the tab.
@@ -1085,9 +1083,7 @@ static void test_hints_of_the_side_panel() {
     CHECK(app_active_tab(&app) == first_tab && !app.tabs[first_tab].is_preview && app.focus == Focus::SidePanel);
     CHECK(app.projects[app.active_project_index].tab_count == tab_count + 2);
     hint_done(KeyListGroup::Pointer, "double press in the side panel");
-    send_pointer(PlatformEventKind::PointerMove, editor_area.x + editor_area.width / 2.0f,
-                 editor_area.y + editor_area.height / 2.0f);
-    app_run_until_idle(&app);
+    press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea);
 
     // The base picker.

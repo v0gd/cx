@@ -158,7 +158,6 @@ static const KeyListEntry KEY_LIST_ENTRIES[] = {
     {POINTER,        Command::None,              "press in the side panel", "show the file; Up and Down go on from its row"},
     {POINTER,        Command::None,              "double press in the side panel", "open the file: its tab is kept"},
     {POINTER,        Command::None,              "double press on a tab", "keep the preview tab (the name in italics)"},
-    {POINTER,        Command::None,              "pointer out of the side panel", "give the focus of a press back to the editor"},
 };
 // clang-format on
 

@@ -5,10 +5,11 @@
 #include "test_app_side_panel_fixture.h"
 
 // Who has the keyboard after a press in the side panel: the panel, so that Up and Down go on from
-// the pressed row, and the editor area again as soon as the pointer is over the panel no more
-// while the left button is not held. The focus that ShowFiles or ShowChanges gave the panel stays
-// wherever the pointer is. A key that moves the selected row to the row of a file shows the file;
-// a held key shows the file at which it comes to rest.
+// the pressed row, and it keeps it wherever the pointer goes. A pointer that moves or scrolls
+// takes no focus: the document in the editor area is scrolled under the pointer while the keys go
+// on showing files. A press in the editor area, Return on a file and Escape give the editor area
+// the focus. A key that moves the selected row to the row of a file shows the file; a held key
+// shows the file at which it comes to rest.
 
 // A place in the window, in pixels.
 struct Place {
@@ -194,7 +195,7 @@ static void test_keys_show_files() {
 
 // While a key is held the rows only move. The file of the row at which the key comes to rest is
 // shown, once, when the row has rested; a key that is pressed anew, a press and the focus going
-// away each end the wait.
+// away each end the wait, and the pointer going away does not.
 static void test_held_key(SidePanelTreeKind kind) {
     bool is_files = kind == SidePanelTreeKind::Files;
     begin_focus_project(is_files ? "held-key-files" : "held-key-changes", kind);
@@ -245,8 +246,7 @@ static void test_held_key(SidePanelTreeKind kind) {
     app_run_until_idle(&app);
     CHECK(active_file_is("alpha.txt") && tab_count() == 1);
 
-    // Escape, a press on a row and the pointer leaving end the wait: the row at which the held
-    // key stood is not shown.
+    // Escape and a press on a row end the wait: the row at which the held key stood is not shown.
     send_key(Key::Down, true);
     send_key(Key::Down, true);
     send_key(Key::Escape, false);
@@ -262,17 +262,19 @@ static void test_held_key(SidePanelTreeKind kind) {
     CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && panel()->key_rest_time_nanoseconds == 0);
     app_run_until_idle(&app);
     CHECK(selected_is("beta.txt") && active_file_is("beta.txt") && tab_count() == 1 && app.focus == Focus::SidePanel);
+    // The pointer that leaves the panel ends nothing: the file at which the key rests is shown.
     send_key(Key::Down, true);
     send_at(PlatformEventKind::PointerMove, center_of(app.layout.editor_area));
+    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt") && panel()->key_rest_time_nanoseconds != 0);
     app_run_until_idle(&app);
-    CHECK(selected_is("gamma.txt") && active_file_is("beta.txt") && tab_count() == 1 && app.focus == Focus::EditorArea);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && tab_count() == 1 && app.focus == Focus::SidePanel);
     app_end();
 }
 
-// The pointer inside the panel changes nothing. Over any other part of the window, or out of the
-// window, the keys are the document's again, and coming back without a press gives the panel
-// nothing.
-static void test_pointer_gives_the_focus_back(SidePanelTreeKind kind) {
+// The pointer takes no focus by moving: inside the panel, over every other part of the window and
+// out of the window the keys stay with the panel. A press in the editor area gives it the keys,
+// and the pointer that comes back over the panel without a press gives the panel nothing.
+static void test_pointer_takes_no_focus(SidePanelTreeKind kind) {
     bool is_files = kind == SidePanelTreeKind::Files;
     begin_focus_project(is_files ? "pointer-files" : "pointer-changes", kind);
     Place editor = center_of(app.layout.editor_area);
@@ -280,50 +282,49 @@ static void test_pointer_gives_the_focus_back(SidePanelTreeKind kind) {
     CHECK(app.focus == Focus::SidePanel);
     Rectangle side = app.layout.side_panel;
     Rectangle list = list_rectangle();
-    const Place inside[] = {row_place("alpha.txt"),
+    const Place places[] = {row_place("alpha.txt"),
                             {side.x + 4.0f, side.y + 4.0f},
                             center_of(app.layout.side_panel_divider),
-                            {side.x + side.width - 1.0f, side.y + side.height - 1.0f},
-                            {list.x + list.width / 2.0f, list.y + list.height - 3.0f}};
-    for (uint32_t index = 0; index < sizeof(inside) / sizeof(inside[0]); index += 1) {
-        move_pointer(inside[index]);
-        CHECK(app.focus == Focus::SidePanel && rectangle_contains(side, inside[index].x, inside[index].y));
+                            {list.x + list.width / 2.0f, list.y + list.height - 3.0f},
+                            center_of(app.layout.title_strip),
+                            center_of(app.layout.tab_strip),
+                            center_of(app.layout.status_line),
+                            {side.x + side.width, side.y + side.height / 2.0f},
+                            {side.x + side.width / 2.0f, side.y - 1.0f},
+                            editor};
+    for (uint32_t index = 0; index < sizeof(places) / sizeof(places[0]); index += 1) {
+        move_pointer(places[index]);
+        CHECK(app.focus == Focus::SidePanel && selected_is("beta.txt") && active_file_is("beta.txt"));
     }
-    press_key(Key::Down, 0);
-    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt"));
+    send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::SidePanel);
 
+    // With the pointer over the document the keys go on from the pressed row, and text is nobody's.
     move_pointer(editor);
-    CHECK(app.focus == Focus::EditorArea);
-    uint64_t caret = caret_offset();
     press_key(Key::Down, 0);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt") && caret_offset() == 0 && app.focus == Focus::SidePanel);
+    PlatformEvent text = {};
+    text.kind = PlatformEventKind::TextInput;
+    text.text = string_literal("dropped ");
+    app_run_frame(&app, &text, 1);
+    app_run_until_idle(&app);
+    CHECK(!app_document_is_unsaved(&app, active_document()) && app.focus == Focus::SidePanel);
+
+    // A press in the editor area: keys and text are the document's.
+    send_at(PlatformEventKind::PointerMove, editor);
+    send_at(PlatformEventKind::PointerPress, editor);
+    send_at(PlatformEventKind::PointerRelease, editor);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::EditorArea && selected_is("gamma.txt") && active_file_is("gamma.txt"));
+    uint64_t caret = caret_offset();
+    press_key(Key::Up, 0);
     CHECK(caret_offset() != caret && selected_is("gamma.txt"));
     move_pointer(row_place("alpha.txt"));
     CHECK(app.focus == Focus::EditorArea);
     caret = caret_offset();
-    press_key(Key::Down, 0);
-    CHECK(caret_offset() != caret && selected_is("gamma.txt"));
-
-    // One pixel beside the panel is not over it.
-    const Place outside[] = {center_of(app.layout.title_strip),
-                             center_of(app.layout.tab_strip),
-                             center_of(app.layout.status_line),
-                             {side.x + side.width, side.y + side.height / 2.0f},
-                             {side.x + side.width / 2.0f, side.y + side.height},
-                             {side.x + side.width / 2.0f, side.y - 1.0f}};
-    for (uint32_t index = 0; index < sizeof(outside) / sizeof(outside[0]); index += 1) {
-        press_row(row_of("beta.txt"));
-        CHECK(app.focus == Focus::SidePanel);
-        move_pointer(outside[index]);
-        CHECK(app.focus == Focus::EditorArea && !rectangle_contains(side, outside[index].x, outside[index].y));
-    }
-    press_row(row_of("beta.txt"));
-    CHECK(app.focus == Focus::SidePanel);
-    send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
-    app_run_until_idle(&app);
-    CHECK(app.focus == Focus::EditorArea && active_file_is("beta.txt"));
-    // Text is the document's too.
-    PlatformEvent text = {};
-    text.kind = PlatformEventKind::TextInput;
+    press_key(Key::Up, 0);
+    CHECK(caret_offset() != caret && selected_is("gamma.txt") && active_file_is("gamma.txt"));
     text.text = string_literal("typed ");
     app_run_frame(&app, &text, 1);
     app_run_until_idle(&app);
@@ -332,9 +333,65 @@ static void test_pointer_gives_the_focus_back(SidePanelTreeKind kind) {
     app_end();
 }
 
-// While the left button is held the focus waits. A press, its release and the pointer leaving
-// may all arrive in one frame.
-static void test_held_button() {
+// The wheel and the trackpad scroll what is under the pointer and take no focus: the document
+// that a key showed is scrolled while the keys stay with the panel, and the next key shows the
+// next file.
+static void test_scrolling_the_document_keeps_the_focus() {
+    project_directory = test_path(&files, "scrolling");
+    CHECK(mkdir(test_c_string(project_directory), 0755) == 0);
+    StringBuilder lines = string_builder_create(16384, &files.arena);
+    for (uint32_t line = 0; line < 400; line += 1) {
+        char bytes[32];
+        snprintf(bytes, sizeof(bytes), "line %03u of many\n", line);
+        string_builder_append(&lines, string_from_c_string(bytes));
+    }
+    CHECK(test_file_write(join(project_directory, "first.txt"), string_builder_string(&lines)));
+    CHECK(test_file_write(join(project_directory, "second.txt"), string_builder_string(&lines)));
+    app_begin(1200, 700, 1.0f, &project_directory, 1);
+    app_run_until_idle(&app);
+    run_idle();
+    press_row(row_of("first.txt"));
+    CHECK(app.focus == Focus::SidePanel && active_file_is("first.txt") && tab_count() == 1);
+
+    Place editor = center_of(app.layout.editor_area);
+    PlatformEvent scroll = {};
+    scroll.kind = PlatformEventKind::Scroll;
+    scroll.x = editor.x;
+    scroll.y = editor.y;
+    scroll.delta_y = -12.0f * app.ui.metrics.row_height;
+    for (uint32_t round = 0; round < 2; round += 1) {
+        const char *name = round == 0 ? "first.txt" : "second.txt";
+        move_pointer(editor);
+        const View *view = &app.tabs[app_active_tab(&app)].view;
+        CHECK(app.focus == Focus::SidePanel && active_file_is(name) && view->scroll.top_offset == 0);
+        app_run_frame(&app, &scroll, 1);
+        app_run_until_idle(&app);
+        uint64_t top_offset = view->scroll.top_offset;
+        CHECK(top_offset > 0 && app.focus == Focus::SidePanel && files_tree()->scroll_y == 0.0);
+        app_run_frame(&app, &scroll, 1);
+        app_run_until_idle(&app);
+        CHECK(view->scroll.top_offset > top_offset && app.focus == Focus::SidePanel && caret_offset() == 0);
+        CHECK(selected_is(name) && active_file_is(name) && tab_count() == 1);
+        // The key is the panel's, with the pointer where it scrolled.
+        if (round == 0) press_key(Key::Down, 0);
+    }
+    CHECK(selected_is("second.txt") && !app_document_is_unsaved(&app, active_document()));
+    // A press where it scrolled is the document's, and so are the keys from then on.
+    send_at(PlatformEventKind::PointerMove, editor);
+    send_at(PlatformEventKind::PointerPress, editor);
+    send_at(PlatformEventKind::PointerRelease, editor);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::EditorArea && caret_offset() > 0);
+    uint64_t caret = caret_offset();
+    press_key(Key::Down, 0);
+    CHECK(caret_offset() > caret && selected_is("second.txt") && active_file_is("second.txt"));
+    app_end();
+}
+
+// A press on a row gives the panel the focus wherever the button is released and wherever the
+// pointer is by the time the press is applied: a press, its release and the pointer leaving may
+// all arrive in one frame.
+static void test_press_and_pointer_in_one_frame() {
     begin_focus_project("held", SidePanelTreeKind::Files);
     Place editor = center_of(app.layout.editor_area);
     Place beta = row_place("beta.txt");
@@ -347,30 +404,20 @@ static void test_held_button() {
     send_at(PlatformEventKind::PointerMove, editor);
     app_run_until_idle(&app);
     CHECK(app.focus == Focus::SidePanel);
+    // A release over the editor area is no press there.
     send_at(PlatformEventKind::PointerRelease, editor);
     app_run_until_idle(&app);
-    CHECK(app.focus == Focus::EditorArea);
-
-    // Out and back with the button held, and released over the panel.
-    send_at(PlatformEventKind::PointerMove, beta);
-    send_at(PlatformEventKind::PointerPress, beta);
-    send_at(PlatformEventKind::PointerMove, editor);
-    send_at(PlatformEventKind::PointerMove, alpha);
-    send_at(PlatformEventKind::PointerRelease, alpha);
-    app_run_until_idle(&app);
-    CHECK(app.focus == Focus::SidePanel && selected_is("beta.txt"));
+    CHECK(app.focus == Focus::SidePanel && caret_offset() == 0);
     press_key(Key::Down, 0);
-    CHECK(selected_is("gamma.txt"));
-    move_pointer(editor);
-    CHECK(app.focus == Focus::EditorArea);
+    CHECK(selected_is("gamma.txt") && active_file_is("gamma.txt"));
 
-    // All of it in one frame: the file is open, and the keys never stay with the panel.
+    // All of it in one frame.
     PlatformEvent events[4] = {
         pointer_event(PlatformEventKind::PointerMove, alpha), pointer_event(PlatformEventKind::PointerPress, alpha),
         pointer_event(PlatformEventKind::PointerRelease, alpha), pointer_event(PlatformEventKind::PointerMove, editor)};
     app_run_frame(&app, events, 4);
     app_run_until_idle(&app);
-    CHECK(active_file_is("alpha.txt") && selected_is("alpha.txt") && app.focus == Focus::EditorArea);
+    CHECK(active_file_is("alpha.txt") && selected_is("alpha.txt") && app.focus == Focus::SidePanel);
     // And with the pointer leaving the window instead.
     events[0] = pointer_event(PlatformEventKind::PointerMove, beta);
     events[1] = pointer_event(PlatformEventKind::PointerPress, beta);
@@ -378,7 +425,7 @@ static void test_held_button() {
     events[3] = pointer_event(PlatformEventKind::PointerLeave, {});
     app_run_frame(&app, events, 4);
     app_run_until_idle(&app);
-    CHECK(active_file_is("beta.txt") && selected_is("beta.txt") && app.focus == Focus::EditorArea);
+    CHECK(active_file_is("beta.txt") && selected_is("beta.txt") && app.focus == Focus::SidePanel);
     // A key behind a press of the same frame is the panel's: it waits for the frame after the press.
     events[0] = pointer_event(PlatformEventKind::PointerMove, alpha);
     events[1] = pointer_event(PlatformEventKind::PointerPress, alpha);
@@ -390,12 +437,20 @@ static void test_held_button() {
     CHECK(caret_offset() == 0);
     press_key(Key::Up, 0);
     CHECK(active_file_is("alpha.txt") && caret_offset() == 0);
+    // A press in the editor area and a move back over the panel in one frame: the press counts.
+    events[0] = pointer_event(PlatformEventKind::PointerMove, editor);
+    events[1] = pointer_event(PlatformEventKind::PointerPress, editor);
+    events[2] = pointer_event(PlatformEventKind::PointerRelease, editor);
+    events[3] = pointer_event(PlatformEventKind::PointerMove, alpha);
+    app_run_frame(&app, events, 4);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::EditorArea && active_file_is("alpha.txt"));
     app_end();
 }
 
-// The divider is the panel's edge: dragged, it stays under the pointer, and the panel keeps the
-// focus a press gave it, also when the last move and the release arrive in one frame. Past the
-// widest the panel gets, the pointer ends beside the panel.
+// The divider is the panel's edge: dragged, it stays under the pointer, also when the last move
+// and the release arrive in one frame, and the panel keeps the focus it has wherever the drag
+// ends: past the widest the panel gets, the pointer ends beside the panel.
 static void test_divider_drag() {
     begin_focus_project("divider", SidePanelTreeKind::Files);
     float cell_width = app.ui.metrics.cell_width;
@@ -447,13 +502,15 @@ static void test_divider_drag() {
     CHECK(app.focus == Focus::SidePanel);
     send_at(PlatformEventKind::PointerRelease, widest);
     app_run_until_idle(&app);
-    CHECK(!rectangle_contains(app.layout.side_panel, widest.x, widest.y) && app.focus == Focus::EditorArea);
+    CHECK(!rectangle_contains(app.layout.side_panel, widest.x, widest.y) && app.focus == Focus::SidePanel);
     CHECK(app.layout.side_panel.width <= app.layout.window.width / 2.0f);
+    press_key(Key::Up, 0);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt"));
     app_end();
 }
 
-// ShowFiles and ShowChanges give a focus that stays wherever the pointer is, until a press in
-// the panel; the command after a press makes it stay again.
+// ShowFiles and ShowChanges give the same focus as a press: it stays wherever the pointer is,
+// until Escape.
 static void test_focus_from_a_command_stays() {
     begin_focus_project("command", SidePanelTreeKind::Files);
     Place editor = center_of(app.layout.editor_area);
@@ -476,7 +533,7 @@ static void test_focus_from_a_command_stays() {
     press_row(row_of("gamma.txt"));
     CHECK(app.focus == Focus::SidePanel && active_file_is("gamma.txt"));
     move_pointer(editor);
-    CHECK(app.focus == Focus::EditorArea);
+    CHECK(app.focus == Focus::SidePanel);
 
     press_row(row_of("beta.txt"));
     press_key(Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
@@ -505,6 +562,8 @@ static void test_presses_that_open_nothing() {
     press_key(Key::Left, 0);
     CHECK(selected_is("src") && row_of("src/inner.txt") == INVALID_INDEX && tab_count() == 0);
     move_pointer(editor);
+    CHECK(app.focus == Focus::SidePanel);
+    press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea);
 
     Rectangle list = list_rectangle();
@@ -516,7 +575,7 @@ static void test_presses_that_open_nothing() {
     CHECK(app.focus == Focus::SidePanel && selected_is("src"));
     press_key(Key::Right, 0);
     CHECK(selected_is("src") && row_of("src/inner.txt") != INVALID_INDEX && tab_count() == 0);
-    move_pointer(editor);
+    press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea && tab_count() == 0);
 
     static const PointerButton OTHER_BUTTONS[] = {PointerButton::Right, PointerButton::Middle};
@@ -531,9 +590,9 @@ static void test_presses_that_open_nothing() {
     app_end();
 }
 
-// A popup that was opened from the panel gives the focus back to it when it closes: the panel
-// keeps it while the pointer is still over it, and the editor area has it otherwise.
-static void test_popup_closed_with_the_pointer_elsewhere() {
+// A popup that was opened from the panel gives the focus back to it when it closes, wherever the
+// pointer is by then.
+static void test_popup_gives_the_focus_back() {
     begin_focus_project("popup", SidePanelTreeKind::Files);
     Place editor = center_of(app.layout.editor_area);
     press_row(row_of("beta.txt"));
@@ -550,16 +609,19 @@ static void test_popup_closed_with_the_pointer_elsewhere() {
     move_pointer(editor);
     CHECK(app.focus == Focus::QuickOpen && app.quick_open.is_open);
     press_key(Key::Escape, 0);
-    CHECK(app.focus == Focus::EditorArea && !app.quick_open.is_open);
+    CHECK(app.focus == Focus::SidePanel && !app.quick_open.is_open);
+    press_key(Key::Up, 0);
+    CHECK(selected_is("beta.txt") && active_file_is("beta.txt"));
 
-    // The focus of a command stays through a popup, wherever the pointer is.
+    // The focus of a command, likewise.
+    press_key(Key::Escape, 0);
     press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
     press_key(Key::P, MODIFIER_COMMAND);
     run_idle();
     press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::SidePanel);
-    // The panel hidden while it has the focus of a press, and shown again under the pointer: the
-    // editor area has the keys.
+    // The panel hidden while it has the focus, and shown again under the pointer: the editor
+    // area has the keys.
     press_row(row_of("beta.txt"));
     CHECK(app.focus == Focus::SidePanel);
     press_key(Key::B, MODIFIER_COMMAND);
@@ -579,13 +641,14 @@ int main() {
     test_keys_show_files();
     test_held_key(SidePanelTreeKind::Files);
     test_held_key(SidePanelTreeKind::Changes);
-    test_pointer_gives_the_focus_back(SidePanelTreeKind::Files);
-    test_pointer_gives_the_focus_back(SidePanelTreeKind::Changes);
-    test_held_button();
+    test_pointer_takes_no_focus(SidePanelTreeKind::Files);
+    test_pointer_takes_no_focus(SidePanelTreeKind::Changes);
+    test_scrolling_the_document_keeps_the_focus();
+    test_press_and_pointer_in_one_frame();
     test_divider_drag();
     test_focus_from_a_command_stays();
     test_presses_that_open_nothing();
-    test_popup_closed_with_the_pointer_elsewhere();
+    test_popup_gives_the_focus_back();
     test_files_end(&files);
     return test_finish("app_side_panel_focus");
 }

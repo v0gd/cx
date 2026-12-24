@@ -524,9 +524,9 @@ static bool selection_equals_expected() {
     return is_equal;
 }
 
+// A press, ShowFiles and ShowChanges give the panel the focus; Escape and Return on a file end it,
+// and the pointer, wherever it goes, does not.
 static bool is_panel_focused;
-// A press gave the panel the focus it has: it goes back once the pointer is over the panel no more.
-static bool is_focus_from_press;
 // What the files tree saw as the active tab's file last, and whether it still has to go there.
 static uint8_t seen_active_bytes[TOGGLED_PATH_SIZE];
 static String seen_active_path;
@@ -611,7 +611,6 @@ static void model_press(uint32_t row_index) {
     SidePanelTreeKind kind = shown_kind();
     selection_set(kind, row_index);
     is_panel_focused = true;
-    is_focus_from_press = true;
     is_reveal_pending = false;
     model_activate(kind, row_index, false);
 }
@@ -677,10 +676,6 @@ static String active_relative_file() {
 // Everything the model knows is what the panel shows.
 static bool state_equals_expected() {
     run_idle();
-    // Where the platform reported the pointer last, against where the panel lies now.
-    bool is_pointer_over_panel =
-        app.ui.is_pointer_inside && rectangle_contains(app.layout.side_panel, app.ui.pointer_x, app.ui.pointer_y);
-    if (is_focus_from_press && !is_pointer_over_panel) is_panel_focused = false;
     model_follow_active_file();
     SidePanelTreeKind kind = shown_kind();
     expect_rows(kind);
@@ -731,7 +726,6 @@ static void model_begin() {
     seen_active_path = {};
     is_reveal_pending = false;
     is_panel_focused = false;
-    is_focus_from_press = false;
     model_change_count = 0;
     expected_row_count = 0;
 }
@@ -789,7 +783,6 @@ static void send_key(Key key, uint8_t modifiers, bool is_repeat = false) {
 static void show_tree(SidePanelTreeKind kind) {
     send_key(kind == SidePanelTreeKind::Files ? Key::E : Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     is_panel_focused = true;
-    is_focus_from_press = false;
 }
 
 static void drag_divider(uint32_t cell_count) {

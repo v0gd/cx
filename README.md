@@ -108,7 +108,6 @@ CX_TEST_WINDOW=1 build/test_platform_window_keys
 | press in the gutter | select the line; a drag selects lines |
 | press in the side panel | show the file, in the preview tab unless it has a tab; Up and Down go on from its row |
 | double press in the side panel, double press on a tab | open the file; keep the preview tab |
-| pointer out of the side panel | give the focus of a press back to the editor |
 
 In a popup (quick open, base picker, key list, go to line), Up, Down, PageUp, PageDown, Command+Up
 and Command+Down move the selected row, Return takes it, and Escape or the key of the popup's
@@ -117,11 +116,11 @@ press on the row does, while the focus stays in the side panel; a held key only 
 and shows the file of the row at which it comes to rest. Left and Right collapse and expand a
 directory, Return gives the focus to the editor with the file of the selected row, and Escape
 gives the focus back to the editor. A press in the side panel gives it the focus: the file of
-the pressed row is shown, and Up and Down go on from that row. That focus follows the pointer:
-it goes back to the editor as soon as the pointer is out of the side panel, without a press.
-The focus that Shift+Command+E or Shift+Command+K gave stays wherever the pointer is. A question
-is answered with Return (the default button), Escape (the last button) or the first letter of a
-label.
+the pressed row is shown, and Up and Down go on from that row. The focus stays in the side panel
+wherever the pointer goes: the wheel or the trackpad scrolls the file under the pointer, and Up
+and Down go on to the next file. A press in the editor, Return or Escape gives the focus to the
+editor. A question is answered with Return (the default button), Escape (the last button) or
+the first letter of a label.
 
 A file that the side panel only shows, by a press on its row or by Up and Down, gets no tab of
 its own: it is shown in the preview tab, whose name the tab strip writes in italics, and the

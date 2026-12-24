@@ -104,13 +104,6 @@ static void press_tab(const char *name, uint8_t press_count) {
     press_at(x, y, press_count);
 }
 
-// The pointer leaves the side panel: the focus that a press gave the panel goes to the editor area.
-static void move_to_editor_area() {
-    Rectangle area = app.layout.editor_area;
-    send_pointer(PlatformEventKind::PointerMove, area.x + area.width / 2.0f, area.y + area.height / 2.0f);
-    app_run_until_idle(&app);
-}
-
 static String project_file(const char *name) {
     return join(project_directory, name);
 }
@@ -231,7 +224,7 @@ static void test_double_press_on_a_row() {
 static void test_edit_keeps() {
     begin_preview_project("edit", SidePanelTreeKind::Files);
     press_row(row_of("alpha.txt"));
-    move_to_editor_area();
+    press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea && tabs_are("[alpha.txt]*"));
     // A caret that moves, a selection and a search are no edit.
     press_key(Key::Down, 0);
@@ -245,8 +238,8 @@ static void test_edit_keeps() {
     CHECK(tabs_are("alpha.txt [beta.txt]*"));
 
     // An edit and the key that shows the next file in one frame: the edited tab is not closed.
-    move_to_editor_area();
-    CHECK(app.focus == Focus::EditorArea);
+    press_key(Key::Escape, 0);
+    CHECK(app.focus == Focus::EditorArea && tabs_are("alpha.txt [beta.txt]*"));
     PlatformEvent events[3] = {};
     events[0].kind = PlatformEventKind::TextInput;
     events[0].text = string_literal("y");

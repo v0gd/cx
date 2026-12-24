@@ -268,7 +268,6 @@ static void app_draw_side_panel(App *app) {
     UiItemState state = ui_item(ui, divider_id, divider, false);
     UiPointerEvent events[UI_POINTER_EVENT_LIMIT];
     uint32_t event_count = ui_item_pointer_events(ui, divider_id, events, UI_POINTER_EVENT_LIMIT);
-    uint32_t cell_count_before = app->side_panel_cell_count;
     // Whether the button is held as each event finds it: a move in front of the release of the
     // same frame still drags.
     bool is_held = state.is_pressed;
@@ -301,8 +300,6 @@ static void app_draw_side_panel(App *app) {
     ThemeColor color =
         state.is_pressed ? ThemeColor::Accent : (state.is_hovered ? ThemeColor::ControlBorder : ThemeColor::Border);
     draw_list_add_rectangle(ui->draw_list, divider, app->theme.colors[(uint32_t)color]);
-    // After a drag that resized the panel in this frame the pointer is judged by the layout of the next one.
-    if (app->side_panel_cell_count == cell_count_before) side_panel_follow_pointer(app);
 }
 
 // What the place of the editor area shows while there is nothing to edit.
