@@ -134,7 +134,10 @@ static bool git_path_is_git_directory(String path) {
 
 // The common directory of the git directory at `git_directory_path`: named in its "commondir" file,
 // relative to it, or else the git directory itself. Not Ok when it has no "objects" and "refs".
-static GitResult git_common_directory_find(String git_directory_path, GitPathBuffer *common_directory_path) {
+// `is_linked_work_tree` says whether the file is there, which is what makes a git directory that
+// of a linked work tree.
+static GitResult git_common_directory_find(String git_directory_path, GitPathBuffer *common_directory_path,
+                                           bool *is_linked_work_tree) {
     GitPathBuffer path;
     git_path_buffer_set(&path, git_directory_path);
     git_path_buffer_append(&path, string_literal("/commondir"));
@@ -142,6 +145,7 @@ static GitResult git_common_directory_find(String git_directory_path, GitPathBuf
     uint64_t line_size = 0;
     bool is_symbolic_link = false;
     GitResult result = git_file_read_first_line(&path, true, line, sizeof(line), &line_size, &is_symbolic_link);
+    *is_linked_work_tree = result != GitResult::NotFound;
     if (result == GitResult::NotFound) {
         git_path_buffer_set(common_directory_path, git_directory_path);
     } else if (result == GitResult::Ok) {
@@ -162,6 +166,7 @@ struct GitDiscovery {
     GitPathBuffer work_tree_path;
     GitPathBuffer git_directory_path;
     GitPathBuffer common_directory_path;
+    bool is_linked_work_tree;
 };
 
 // Reads the ".git" file of a linked work tree or submodule: "gitdir: <path>", relative to the
@@ -188,7 +193,7 @@ static GitResult git_discovery_read_git_file(String directory, GitDiscovery *dis
     if (result != GitResult::Ok) return GitResult::NotARepository;
     String git_directory_path = git_path_buffer_string(&discovery->git_directory_path);
     if (!git_path_exists(git_directory_path, string_literal("HEAD"))) return GitResult::NotARepository;
-    return git_common_directory_find(git_directory_path, &discovery->common_directory_path);
+    return git_common_directory_find(git_directory_path, &discovery->common_directory_path, &discovery->is_linked_work_tree);
 }
 
 // Walks up from `path` to the work tree it lies in, as git_repository_open describes.
@@ -214,7 +219,7 @@ static GitResult git_discovery_run(String path, GitDiscovery *discovery) {
             if (result == GitResult::SystemError) return result;
             if (result == GitResult::Ok) {
                 result = git_common_directory_find(git_path_buffer_string(&discovery->git_directory_path),
-                                                   &discovery->common_directory_path);
+                                                   &discovery->common_directory_path, &discovery->is_linked_work_tree);
                 if (result == GitResult::SystemError) return result;
             }
             if (result == GitResult::Ok) {
@@ -502,7 +507,7 @@ static GitResult git_repository_set_unsupported_reason(GitRepository *repository
 
 // Reads the configuration files in the order git_repository_open states and fills the members they
 // decide. The path members are set already.
-static GitResult git_repository_read_configuration(GitRepository *repository) {
+static GitResult git_repository_read_configuration(GitRepository *repository, bool is_linked_work_tree) {
     Arena *scratch = &repository->scratch;
     uint64_t scratch_mark = scratch->used_size;
     GitConfigValues *values = (GitConfigValues *)arena_allocate(scratch, sizeof(GitConfigValues), alignof(GitConfigValues));
@@ -560,7 +565,8 @@ static GitResult git_repository_read_configuration(GitRepository *repository) {
             if (repository->global_excludes_path.data == nullptr) result = GitResult::LimitExceeded;
         }
     }
-    if (result == GitResult::Ok && values->is_bare) result = GitResult::NotARepository;
+    // core.bare of a common directory speaks of the main work tree, as git reads it.
+    if (result == GitResult::Ok && values->is_bare && !is_linked_work_tree) result = GitResult::NotARepository;
     if (result == GitResult::Ok && values->format_version > 1) {
         uint8_t digits[24];
         StringBuilder version = {digits, 0, sizeof(digits), false};
@@ -718,7 +724,9 @@ GitResult git_repository_open(GitRepository *repository, String path) {
         (GitDiscovery *)arena_allocate(&repository->scratch, sizeof(GitDiscovery), alignof(GitDiscovery));
     if (discovery == nullptr) return GitResult::LimitExceeded;
     GitResult result = git_discovery_run(path, discovery);
+    bool is_linked_work_tree = false;
     if (result == GitResult::Ok) {
+        is_linked_work_tree = discovery->is_linked_work_tree;
         GitPathBuffer info_exclude_path = discovery->common_directory_path;
         git_path_buffer_append(&info_exclude_path, string_literal("/info/exclude"));
         repository->work_tree_path = git_repository_copy_path(repository, &discovery->work_tree_path);
@@ -728,7 +736,7 @@ GitResult git_repository_open(GitRepository *repository, String path) {
         if (info_exclude_path.is_invalid) result = GitResult::LimitExceeded;
     }
     arena_rewind(&repository->scratch, 0);
-    if (result == GitResult::Ok) result = git_repository_read_configuration(repository);
+    if (result == GitResult::Ok) result = git_repository_read_configuration(repository, is_linked_work_tree);
     if (result == GitResult::Ok) result = git_repository_find_object_directories(repository);
     if (result == GitResult::Ok) {
         bool has_dropped_pack = false;

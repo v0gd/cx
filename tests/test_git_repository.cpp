@@ -272,6 +272,33 @@ static void test_linked_work_tree_and_submodule() {
           GitResult::Ok);
     CHECK(string_equals(work_tree_path, super_path));
 
+    // A bare repository has no work tree of its own, and a work tree linked to it is one like any
+    // other: core.bare of the common directory is not about it, which the git program says too.
+    test_git_run(&test_arena, test_root, "git clone -q --bare main-tree bare-common.git");
+    String bare_path = test_git_path(&test_arena, test_root, "bare-common.git");
+    test_git_run(&test_arena, bare_path, "git worktree add -q -b of-bare ../tree-of-bare main");
+    String of_bare_path = test_git_path(&test_arena, test_root, "tree-of-bare");
+    CHECK(string_equals(test_git_run(&test_arena, bare_path, "git config core.bare"), string_literal("true")));
+    CHECK(string_equals(test_git_run(&test_arena, of_bare_path, "git rev-parse --is-bare-repository"),
+                        string_literal("false")));
+    CHECK(git_repository_open(&repository, bare_path) == GitResult::NotARepository);
+    git_repository_close(&repository);
+    CHECK(git_repository_open(&repository, test_git_path(&test_arena, of_bare_path, "directory/deeper")) == GitResult::Ok);
+    CHECK(string_equals(repository.work_tree_path, of_bare_path));
+    CHECK(string_equals(repository.git_directory_path, test_git_path(&test_arena, bare_path, "worktrees/tree-of-bare")));
+    CHECK(string_equals(repository.common_directory_path, bare_path));
+    CHECK(string_equals(repository.info_exclude_path, test_git_path(&test_arena, bare_path, "info/exclude")));
+    CHECK(git_head_read(&repository, &test_arena, &head) == GitResult::Ok);
+    CHECK(string_equals(head.branch_name, string_literal("of-bare")));
+    CHECK(git_object_id_equals(head.commit_id, test_git_rev_parse(&test_arena, of_bare_path, GIT_SHA1_SIZE, "HEAD")));
+    CHECK(git_ref_read(&repository, GitRefKind::LocalBranch, string_literal("linked-branch"), &commit_id) == GitResult::Ok);
+    CHECK(git_object_id_equals(commit_id, test_git_rev_parse(&test_arena, bare_path, GIT_SHA1_SIZE, "linked-branch")));
+    CHECK(git_index_fingerprint(&repository) != 0);
+    git_repository_close(&repository);
+    CHECK(git_work_tree_find(test_git_path(&test_arena, of_bare_path, "one.txt"), &test_arena, &work_tree_path) ==
+          GitResult::Ok);
+    CHECK(string_equals(work_tree_path, of_bare_path));
+
     // A linked work tree whose git directory was removed is no repository.
     test_git_run(&test_arena, main_path, "rm -rf .git/worktrees/linked-tree");
     CHECK(git_repository_open(&repository, linked_path) == GitResult::NotARepository);

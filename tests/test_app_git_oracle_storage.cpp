@@ -178,6 +178,18 @@ static void test_git_directory_elsewhere() {
     CHECK(project_is_expected(directory, ORACLE_HEAD));
     app_end();
 
+    // A work tree linked to a bare repository, which has none of its own.
+    git(files.directory, "git clone -q --bare main-tree bare-common.git && "
+                         "git -C bare-common.git worktree add -q -b of-bare ../tree-of-bare main");
+    String of_bare = {};
+    CHECK(file_path_resolve(test_path(&files, "tree-of-bare"), &git_arena, &of_bare) == FileResult::Ok);
+    CHECK(string_equals(git(of_bare, "git rev-parse --is-bare-repository"), string_literal("false")));
+    change_work_tree(of_bare, " of bare");
+    app_begin(900, 500, 2.0f, &of_bare, 1);
+    CHECK(bases_are_expected(of_bare));
+    CHECK(project_is_expected(of_bare, oracle_merge_base(GitRefKind::LocalBranch, "linked-branch")));
+    app_end();
+
     git(files.directory, "git init -q -b main --separate-git-dir elsewhere.git separate && test -f separate/.git");
     String separate = {};
     CHECK(file_path_resolve(test_path(&files, "separate"), &git_arena, &separate) == FileResult::Ok);

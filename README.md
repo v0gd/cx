@@ -175,6 +175,8 @@ checkout or a fetch made elsewhere shows up by itself.
 - The gutter and the scrollbar mark hunks: added, modified, removed.
 - A project inside a repository compares against `HEAD` until a base is chosen; the choice is kept
   per project across runs.
+- The project may be in the main work tree of a repository, in a work tree that `git worktree add`
+  made (also one of a bare repository), or in a submodule.
 - Repositories it cannot read (the reftable format, for example) are refused with a message in the
   status line instead of a wrong diff. Renames are shown as a removed and an added file.
 - Lines are counted and compared as git does it, with one exception: without their line

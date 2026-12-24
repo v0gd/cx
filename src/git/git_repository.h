@@ -180,7 +180,8 @@ struct GitRepository {
 
 // Opens the repository whose work tree `path` (absolute; a file or directory that need not exist)
 // lies in: the nearest directory at or above it that holds a ".git" directory, or a ".git" file of
-// a linked work tree or submodule. A bare repository gives NotARepository.
+// a linked work tree or submodule. A bare repository gives NotARepository; a work tree linked to
+// one is opened like any other linked work tree.
 //
 // Format versions 0 and 1 are read. Extensions understood: objectFormat (sha1, sha256), refStorage
 // (files only: reftable gives UnsupportedFormat), worktreeConfig, partialClone, preciousObjects,
