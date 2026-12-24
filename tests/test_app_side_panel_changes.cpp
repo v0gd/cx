@@ -241,7 +241,7 @@ static void test_changes_tree() {
     press_key(Key::Return, 0);
     CHECK(active_file_is("README.md") && app.focus == Focus::EditorArea && changes_equal_model());
     press_row(changes_row("src/main.cpp"));
-    CHECK(active_file_is("main.cpp") && app.focus == Focus::EditorArea && changes_selected_is("src/main.cpp"));
+    CHECK(active_file_is("main.cpp") && app.focus == Focus::SidePanel && changes_selected_is("src/main.cpp"));
     CHECK(changes_equal_model());
     uint32_t tab_count = app.projects[app.active_project_index].tab_count;
     press_row(changes_row("README.md"));
@@ -254,7 +254,7 @@ static void test_changes_tree() {
     CHECK(active_file_is("test_app.cpp") && app.documents[active_document()].is_removed_file);
     CHECK(app.documents[active_document()].document.size == 0 && app.tabs[removed_tab].diff.has_hunks);
     CHECK(app.tabs[removed_tab].diff.hunks.count == 1 && app.tabs[removed_tab].diff.hunks.items[0].base_line_count == 1);
-    CHECK(changes_equal_model() && app.focus == Focus::EditorArea);
+    CHECK(changes_equal_model() && app.focus == Focus::SidePanel);
     // An untracked directory that is listed as a whole is no file to open.
     press_row(changes_row("generated/"));
     CHECK(message_starts_with("generated/ is a directory of untracked files") && app.focus == Focus::SidePanel);

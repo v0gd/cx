@@ -365,7 +365,7 @@ static void test_presses_on_the_parts_of_a_row() {
         press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
         press_at(xs[part], file_y, PointerButton::Left, 1, 0);
         app_run_until_idle(&app);
-        CHECK(active_file_is("one.txt") && app.focus == Focus::EditorArea && selected_is("src/one.txt"));
+        CHECK(active_file_is("one.txt") && app.focus == Focus::SidePanel && selected_is("src/one.txt"));
         CHECK(app.projects[app.active_project_index].tab_count == 1);
     }
     // Below the last row the list is empty: a press there takes the focus and opens nothing.

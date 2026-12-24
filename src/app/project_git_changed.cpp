@@ -419,6 +419,5 @@ bool project_git_open_changed_file(App *app, uint32_t project_index, uint32_t ch
         status_line_end_message(app, &message);
     }
     arena_rewind(arena, used_size);
-    if (is_opened) app->focus = Focus::EditorArea;
     return is_opened;
 }

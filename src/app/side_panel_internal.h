@@ -56,8 +56,8 @@ uint32_t side_panel_changes_find_reference(const SidePanelTree *tree, const Side
 // tree); empty when it has none there.
 SidePanelRowContent side_panel_changes_row_content(const SidePanelTree *tree, uint32_t row_index, String active_path);
 // What a press or Return does to a shown row: a directory is collapsed or expanded, a file is
-// opened through project_git_open_changed_file.
-void side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index);
+// opened through project_git_open_changed_file. True when a tab shows the file of the row.
+bool side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index);
 // What the status line shows while the pointer is over a shown row: its path, and for a file what
 // kind of change it is. False when the row has nothing to say.
 bool side_panel_changes_append_hover_text(const SidePanelTree *tree, uint32_t row_index, StringBuilder *text);

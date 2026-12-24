@@ -69,9 +69,9 @@ static void test_tree_and_presses() {
     model_expand(string_literal("empty"));
     CHECK(panel_equals_model() && model.row_count == 11);
 
-    // A press on a file opens it, marks its row and gives the focus to the editor area.
+    // A press on a file opens it and marks its row; the panel keeps the focus.
     press_row(row_of("src/app/app.h"));
-    CHECK(active_file_is("app.h") && app.focus == Focus::EditorArea && selected_is("src/app/app.h"));
+    CHECK(active_file_is("app.h") && app.focus == Focus::SidePanel && selected_is("src/app/app.h"));
     CHECK(panel_equals_model());
     CHECK(panel()->active_item == files_tree()->rows[files_tree()->shown_list].items[row_of("src/app/app.h")].item_index);
     uint32_t tab_count = app.projects[app.active_project_index].tab_count;
@@ -243,16 +243,22 @@ static void test_scrolling() {
     view = list_view(model.row_count);
     CHECK(files_tree()->selected_row == 1 && row_is_in_view(&view, 1));
 
-    // Dragging the thumb of the scrollbar to the end of the track scrolls to the end.
+    // Dragging the thumb of the scrollbar to the end of the track scrolls to the end. The pointer
+    // is below the panel by then: the panel, which has the focus from a press, keeps it while the
+    // button is held and gives it back with the release.
     float track_x = track.x + track.width / 2.0f;
+    float below_y = track.y + track.height + 50.0f;
     send_pointer(PlatformEventKind::PointerMove, track_x, track.y + 2.0f);
     send_pointer(PlatformEventKind::PointerPress, track_x, track.y + 2.0f);
-    send_pointer(PlatformEventKind::PointerMove, track_x, track.y + track.height + 50.0f);
-    send_pointer(PlatformEventKind::PointerRelease, track_x, track.y + track.height + 50.0f);
+    send_pointer(PlatformEventKind::PointerMove, track_x, below_y);
     app_run_until_idle(&app);
-    CHECK(files_tree()->scroll_y == scroll_limit && panel_equals_model());
+    CHECK(app.focus == Focus::SidePanel && !rectangle_contains(app.layout.side_panel, track_x, below_y));
+    send_pointer(PlatformEventKind::PointerRelease, track_x, below_y);
+    app_run_until_idle(&app);
+    CHECK(files_tree()->scroll_y == scroll_limit && panel_equals_model() && app.focus == Focus::EditorArea);
 
     // Collapsing takes the rows away, and the list is back at its start.
+    press_key(Key::E, MODIFIER_SHIFT | MODIFIER_COMMAND);
     press_key(Key::Left, 0);
     press_key(Key::Left, 0);
     model_collapse(string_literal("many"));

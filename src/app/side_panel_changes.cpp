@@ -605,16 +605,16 @@ static void changes_toggle_row(App *app, SidePanelTree *tree, const SidePanelRow
     }
 }
 
-void side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
+bool side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
     SidePanelTree *tree = &app->projects[project_index].side_panel.trees[(uint32_t)SidePanelTreeKind::Changes];
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(tree);
     const ProjectGitChangedList *list = tree->shown_changes;
-    if (row_index >= rows->count || list == nullptr || rows->items[row_index].kind != SidePanelRowKind::Item) return;
+    if (row_index >= rows->count || list == nullptr || rows->items[row_index].kind != SidePanelRowKind::Item) return false;
     const SidePanelRow *row = &rows->items[row_index];
     app->is_draw_needed = true;
     if (row->is_directory) {
         changes_toggle_row(app, tree, row);
-        return;
+        return false;
     }
     // The rows may be those of an older list than the one project_git opens a file of.
     ProjectGitChangedFiles shown = project_git_changed_files(app, project_index);
@@ -638,7 +638,7 @@ void side_panel_changes_activate_row(App *app, uint32_t project_index, uint32_t 
         status_line_append_path(&message, changes_item_path(list, row->item_index));
         string_builder_append(&message, string_literal(" is not a changed file any more"));
         status_line_end_message(app, &message);
-        return;
+        return false;
     }
-    project_git_open_changed_file(app, project_index, item_index);
+    return project_git_open_changed_file(app, project_index, item_index);
 }

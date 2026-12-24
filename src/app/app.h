@@ -173,6 +173,8 @@ struct App {
     bool should_show_active_project;      // the title strip scrolls the active project into view when it is drawn next
 
     Focus focus;
+    // A press gave the side panel the focus it has, which follows the pointer (app/side_panel.h).
+    bool is_side_panel_focus_from_press;
     bool is_side_panel_visible;
     // The width the user gave the side panel; it is shown with at most half of the window.
     uint32_t side_panel_cell_count;
@@ -276,8 +278,8 @@ struct App {
 //   project_git    Project.git, Tab.git, App.git_tables, and the base and hunks of Tab.diff
 //                  (document_diff_set_base, document_diff_take_hunks); the core only lets Tab.diff
 //                  follow the document and refines it before drawing
-//   side_panel     Project.side_panel; what is drawn inside AppLayout.side_panel. The core owns
-//                  the panel's width, visibility and divider.
+//   side_panel     Project.side_panel; App.is_side_panel_focus_from_press; what is drawn inside
+//                  AppLayout.side_panel. The core owns the panel's width, visibility and divider.
 //   find_strip     App.find_strip; the height of AppLayout.find_strip (find_strip_height)
 //   quick_open     App.quick_open
 //   key_list       App.key_list

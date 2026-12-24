@@ -69,7 +69,7 @@ static const KeyListEntry KEY_LIST_ENTRIES[] = {
     {FILES_AND_TABS, Command::ShowChanges,       nullptr, nullptr},
     {SIDE_PANEL,     Command::None,              "Up, Down", "move the selected row"},
     {SIDE_PANEL,     Command::None,              "Left, Right", "collapse or expand a directory"},
-    {SIDE_PANEL,     Command::None,              "Return", "open the file"},
+    {SIDE_PANEL,     Command::None,              "Return", "open the file; the focus goes to the editor"},
     {SIDE_PANEL,     Command::None,              "Escape", "give the focus back to the editor"},
 
     {DIFF,           Command::ChooseBase,        nullptr, nullptr},
@@ -155,6 +155,8 @@ static const KeyListEntry KEY_LIST_ENTRIES[] = {
     {POINTER,        Command::None,              "triple press", "select the line"},
     {POINTER,        Command::None,              "drag", "select from the place of the press"},
     {POINTER,        Command::None,              "press in the gutter", "select the line; a drag selects lines"},
+    {POINTER,        Command::None,              "press in the side panel", "open the file; Up and Down go on from its row"},
+    {POINTER,        Command::None,              "pointer out of the side panel", "give the focus of a press back to the editor"},
 };
 // clang-format on
 

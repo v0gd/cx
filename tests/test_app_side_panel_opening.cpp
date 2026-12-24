@@ -86,9 +86,9 @@ static void test_opening_files() {
     uint32_t project_index = app.active_project_index;
     CHECK(row_of("a.txt") != INVALID_INDEX && used_tab_count() == 0);
 
-    // A file, and the same file again: one tab, and the keyboard goes to the editor area.
+    // A file, and the same file again: one tab, and the panel keeps the keyboard.
     press_row(row_of("a.txt"));
-    CHECK(active_file_is("a.txt") && used_tab_count() == 1 && app.focus == Focus::EditorArea);
+    CHECK(active_file_is("a.txt") && used_tab_count() == 1 && app.focus == Focus::SidePanel);
     uint32_t first_tab = app_active_tab(&app);
     press_row(row_of("a.txt"));
     CHECK(app_active_tab(&app) == first_tab && used_tab_count() == 1 && used_document_count() == 1);
@@ -166,13 +166,13 @@ static void test_opening_files() {
     CHECK(unlink(test_c_string(join(path_directory(project_directory), "outside/target.txt"))) == 0);
     uint32_t tab_count = used_tab_count();
     press_row(row_of("gone.txt"));
-    CHECK(active_file_is("gone.txt") && used_tab_count() == tab_count && app.focus == Focus::EditorArea);
+    CHECK(active_file_is("gone.txt") && used_tab_count() == tab_count && app.focus == Focus::SidePanel);
     press_row(row_of("a.txt"));
-    CHECK(app_active_tab(&app) == first_tab && app.focus == Focus::EditorArea);
+    CHECK(app_active_tab(&app) == first_tab && app.focus == Focus::SidePanel);
     press_row(row_of("gone.txt"));
     press_row(row_of("link-file"));
     CHECK(app_active_tab(&app) == first_tab && app.status_line.message_kind == MessageKind::Information &&
-          app.focus == Focus::EditorArea);
+          app.focus == Focus::SidePanel);
     press_row(row_of("link-out"));
     CHECK(app_active_tab(&app) == outside_tab && app.status_line.message_kind == MessageKind::Information &&
           used_tab_count() == tab_count);
@@ -204,7 +204,7 @@ static void test_file_open_in_another_project() {
     uint32_t tab_index = app_active_tab(&app);
     CHECK(tab_index != second_tab && app.tabs[tab_index].project_index == first_project && used_tab_count() == 2);
     CHECK(app.tabs[tab_index].document_index == app.tabs[second_tab].document_index && used_document_count() == 1);
-    CHECK(app.focus == Focus::EditorArea);
+    CHECK(app.focus == Focus::SidePanel);
     app_end();
 }
 
@@ -235,7 +235,7 @@ static void test_no_room_for_a_tab() {
     CHECK(app.focus == Focus::SidePanel && files_tree()->selected_row == row_of("two.txt"));
     // The file that has a tab is still shown by a press.
     press_row(row_of("one.txt"));
-    CHECK(active_file_is("one.txt") && used_tab_count() == PROJECT_TAB_LIMIT && app.focus == Focus::EditorArea);
+    CHECK(active_file_is("one.txt") && used_tab_count() == PROJECT_TAB_LIMIT && app.focus == Focus::SidePanel);
     app_end();
 }
 

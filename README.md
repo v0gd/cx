@@ -106,11 +106,17 @@ CX_TEST_WINDOW=1 build/test_platform_window_keys
 | press, Shift+press, Option+press | place the caret; extend the selection; add a caret |
 | double press, triple press, drag | select the word; select the line; select from the place of the press |
 | press in the gutter | select the line; a drag selects lines |
+| press in the side panel | open the file; Up and Down go on from its row |
+| pointer out of the side panel | give the focus of a press back to the editor |
 
 In a popup (quick open, base picker, key list, go to line), Up, Down, PageUp, PageDown, Command+Up
 and Command+Down move the selected row, Return takes it, and Escape or the key of the popup's
 command closes it. In the side panel, Up and Down move the selected row, Left and Right collapse
-and expand a directory, Return opens a file, and Escape gives the focus back to the editor. A
+and expand a directory, Return opens a file and gives the focus to the editor, and Escape gives
+the focus back to the editor. A press in the side panel gives it the focus: the file of the
+pressed row is shown, and Up and Down go on from that row. That focus follows the pointer: it
+goes back to the editor as soon as the pointer is out of the side panel, without a press. The
+focus that Shift+Command+E or Shift+Command+K gave stays wherever the pointer is. A
 question is answered with Return (the default button), Escape (the last button) or the
 first letter of a label.
 

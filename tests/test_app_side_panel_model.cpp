@@ -525,6 +525,8 @@ static bool selection_equals_expected() {
 }
 
 static bool is_panel_focused;
+// A press gave the panel the focus it has: it goes back once the pointer is over the panel no more.
+static bool is_focus_from_press;
 // What the files tree saw as the active tab's file last, and whether it still has to go there.
 static uint8_t seen_active_bytes[TOGGLED_PATH_SIZE];
 static String seen_active_path;
@@ -593,15 +595,15 @@ static void model_toggle(SidePanelTreeKind kind, uint32_t row_index) {
     }
 }
 
-// What a press or Return does to a row.
-static void model_activate(SidePanelTreeKind kind, uint32_t row_index) {
+// What a press or Return does to a row. The file that Return opens gets the focus with it.
+static void model_activate(SidePanelTreeKind kind, uint32_t row_index, bool is_return) {
     const ExpectedRow *row = &expected_rows[row_index];
     if (row->is_note) return;
     if (row->is_directory) {
         model_toggle(kind, row_index);
     } else if (!row->is_whole_directory) {
         active_path_set(row->path);
-        is_panel_focused = false;
+        if (is_return) is_panel_focused = false;
     }
 }
 
@@ -609,8 +611,9 @@ static void model_press(uint32_t row_index) {
     SidePanelTreeKind kind = shown_kind();
     selection_set(kind, row_index);
     is_panel_focused = true;
+    is_focus_from_press = true;
     is_reveal_pending = false;
-    model_activate(kind, row_index);
+    model_activate(kind, row_index, false);
 }
 
 static uint32_t page_row_count() {
@@ -652,7 +655,7 @@ static void model_key(Key key) {
             wanted = row->parent_row;
         }
     }
-    if (key == Key::Return && row != nullptr) model_activate(kind, (uint32_t)selected);
+    if (key == Key::Return && row != nullptr) model_activate(kind, (uint32_t)selected, true);
     if (row_count == 0) return;
     wanted = clamp<int64_t>(wanted, 0, row_count - 1);
     if (wanted != selected) selection_set(kind, (uint32_t)wanted);
@@ -669,6 +672,10 @@ static String active_relative_file() {
 // Everything the model knows is what the panel shows.
 static bool state_equals_expected() {
     run_idle();
+    // Where the platform reported the pointer last, against where the panel lies now.
+    bool is_pointer_over_panel =
+        app.ui.is_pointer_inside && rectangle_contains(app.layout.side_panel, app.ui.pointer_x, app.ui.pointer_y);
+    if (is_focus_from_press && !is_pointer_over_panel) is_panel_focused = false;
     model_follow_active_file();
     SidePanelTreeKind kind = shown_kind();
     expect_rows(kind);
@@ -719,6 +726,7 @@ static void model_begin() {
     seen_active_path = {};
     is_reveal_pending = false;
     is_panel_focused = false;
+    is_focus_from_press = false;
     model_change_count = 0;
     expected_row_count = 0;
 }
@@ -775,6 +783,7 @@ static void send_key(Key key, uint8_t modifiers) {
 static void show_tree(SidePanelTreeKind kind) {
     send_key(kind == SidePanelTreeKind::Files ? Key::E : Key::K, MODIFIER_SHIFT | MODIFIER_COMMAND);
     is_panel_focused = true;
+    is_focus_from_press = false;
 }
 
 static void drag_divider(uint32_t cell_count) {
@@ -845,7 +854,7 @@ static void random_change_on_disk() {
 
 static void random_step() {
     SidePanelTreeKind kind = shown_kind();
-    uint32_t choice = random_below(24);
+    uint32_t choice = random_below(27);
     static const Key KEYS[] = {Key::Up,  Key::Down, Key::Down,  Key::PageUp, Key::PageDown, Key::Home,
                                Key::End, Key::Left, Key::Right, Key::Right,  Key::Return,   Key::Escape};
     if (choice < 5) {
@@ -879,8 +888,17 @@ static void random_step() {
         uint32_t size = random_below(4);
         resize_window(SIZES[size][0], SIZES[size][1], random_below(2) == 0 ? 1.0f : 2.0f);
         CHECK(state_equals_expected());
-    } else {
+    } else if (choice < 24) {
         random_change_on_disk();
+        CHECK(state_equals_expected());
+    } else if (choice < 26) {
+        // The pointer goes anywhere in the window, also to where no control is.
+        Rectangle window = app.layout.window;
+        send_pointer(PlatformEventKind::PointerMove, (float)random_below((uint32_t)window.width),
+                     (float)random_below((uint32_t)window.height));
+        CHECK(state_equals_expected());
+    } else {
+        send_pointer(PlatformEventKind::PointerLeave, 0.0f, 0.0f);
         CHECK(state_equals_expected());
     }
 }

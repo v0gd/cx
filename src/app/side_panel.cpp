@@ -606,17 +606,15 @@ static bool panel_is_argument_file(App *app, String resolved_path) {
     return is_named;
 }
 
-// Follows the active tab: finds the entry of its file and, when another file became active,
-// expands the directories above it and asks the draw to bring its row into view.
-static void files_update_active_file(App *app, uint32_t project_index) {
+// Takes note of the active tab's file. When it is another one than at the last call, the files
+// tree is to go to its row (should_show_active_file), and its entry is looked up again.
+static void files_note_active_file(App *app, uint32_t project_index) {
     SidePanel *panel = &app->projects[project_index].side_panel;
-    SidePanelTree *tree = panel_files_tree(panel);
     uint32_t tab_index = app_active_tab(app);
     String path = {};
     if (tab_index != INVALID_INDEX) path = app_document_path(app, app->tabs[tab_index].document_index);
     String directory = project_path(app, project_index);
     bool is_inside = path.size > directory.size && path_is_inside(directory, path);
-    String relative_path = is_inside ? path_relative_to(directory, path) : String{};
     String active_path = is_inside ? path : String{};
     bool is_restore_running = false;
     uint32_t restored_tab = session_restored_active_tab(app, project_index, &is_restore_running);
@@ -632,6 +630,17 @@ static void files_update_active_file(App *app, uint32_t project_index) {
     }
     panel->is_view_restored = false;
     panel->was_session_restoring = is_restore_running;
+}
+
+// Follows the active tab: finds the entry of its file and, when another file became active,
+// expands the directories above it and asks the draw to bring its row into view.
+static void files_update_active_file(App *app, uint32_t project_index) {
+    files_note_active_file(app, project_index);
+    SidePanel *panel = &app->projects[project_index].side_panel;
+    SidePanelTree *tree = panel_files_tree(panel);
+    String active_path = {panel->active_path, panel->active_path_size};
+    bool is_inside = active_path.size > 0;
+    String relative_path = is_inside ? path_relative_to(project_path(app, project_index), active_path) : String{};
     if (!tree->has_shown_rows) return;
     if (panel->active_item_generation != tree->shown_generation) {
         panel->active_item_generation = tree->shown_generation;
@@ -692,6 +701,14 @@ void side_panel_destroy(App *app, uint32_t project_index) {
         if (panel->trees[kind].is_created) tree_destroy(app, &panel->trees[kind]);
     }
     *panel = {};
+}
+
+void side_panel_follow_pointer(App *app) {
+    if (app->focus != Focus::SidePanel || !app->is_side_panel_focus_from_press || app->ui.pressed_item_id != 0) return;
+    const Ui *ui = &app->ui;
+    if (ui->is_pointer_inside && rectangle_contains(app->layout.side_panel, ui->pointer_x, ui->pointer_y)) return;
+    app->focus = Focus::EditorArea;
+    app->is_draw_needed = true;
 }
 
 void side_panel_update(App *app) {
@@ -875,15 +892,15 @@ static bool files_link_target_path(String path, Arena *arena, String *target_pat
     return target_path->data != nullptr;
 }
 
-// Opens the file of a row in a tab of the project. A few system calls on the calling thread,
-// whatever the size of the file.
-static void files_open_row(App *app, uint32_t project_index, uint32_t row_index) {
+// Opens the file of a row in a tab of the project: true when a tab shows it. A few system calls
+// on the calling thread, whatever the size of the file.
+static bool files_open_row(App *app, uint32_t project_index, uint32_t row_index) {
     SidePanelTree *tree = panel_files_tree(&app->projects[project_index].side_panel);
     uint8_t path_bytes[PROJECT_FILE_PATH_SIZE_LIMIT];
     uint64_t path_size = 0;
     if (!files_row_path(tree, row_index, path_bytes, sizeof(path_bytes), &path_size)) {
         files_report_long_path(app, tree, row_index, string_literal("cannot open "));
-        return;
+        return false;
     }
     String relative_path = {path_bytes, path_size};
     Arena *arena = &app->frame_arena;
@@ -909,6 +926,7 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
             is_directory = false;
         }
     }
+    bool is_opened = false;
     if (result != FileResult::Ok) {
         StringBuilder message = status_line_begin_message(app, MessageKind::Error);
         string_builder_append(&message, string_literal("cannot open "));
@@ -922,31 +940,31 @@ static void files_open_row(App *app, uint32_t project_index, uint32_t row_index)
         side_panel_report_path(app, string_literal("cannot open "), relative_path,
                                is_link ? string_literal(": it is a symbolic link to a directory")
                                        : string_literal(": it is a directory now"));
-    } else if (tab_open(app, project_index, resolved_path) != INVALID_INDEX) {
-        editing_end_composition(app);
-        app->focus = Focus::EditorArea;
+    } else {
+        is_opened = tab_open(app, project_index, resolved_path) != INVALID_INDEX;
     }
     arena_rewind(arena, used_size);
     app->is_draw_needed = true;
+    return is_opened;
 }
 
-// What a press or Return does to a row of the shown tree.
-static void panel_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
+// What a press or Return does to a row of the shown tree. True when a tab shows the file of the row.
+static bool panel_activate_row(App *app, uint32_t project_index, uint32_t row_index) {
     SidePanel *panel = &app->projects[project_index].side_panel;
     if (panel->shown_tree == SidePanelTreeKind::Changes) {
-        side_panel_changes_activate_row(app, project_index, row_index);
-        return;
+        return side_panel_changes_activate_row(app, project_index, row_index);
     }
     const Array<SidePanelRow> *rows = side_panel_tree_shown_rows(panel_files_tree(panel));
-    if (row_index >= rows->count || rows->items[row_index].kind != SidePanelRowKind::Item) return;
+    if (row_index >= rows->count || rows->items[row_index].kind != SidePanelRowKind::Item) return false;
     if (rows->items[row_index].is_directory) {
         files_toggle_row(app, project_index, row_index);
-    } else {
-        files_open_row(app, project_index, row_index);
+        return false;
     }
+    return files_open_row(app, project_index, row_index);
 }
 
-static void panel_take_focus(App *app) {
+static void panel_take_focus(App *app, bool is_from_press) {
+    app->is_side_panel_focus_from_press = is_from_press;
     if (app->focus == Focus::SidePanel) return;
     editing_end_composition(app);
     app->focus = Focus::SidePanel;
@@ -963,7 +981,7 @@ bool side_panel_handle_command(App *app, Command command) {
     SidePanel *panel = &app->projects[app->active_project_index].side_panel;
     panel->shown_tree = command == Command::ShowFiles ? SidePanelTreeKind::Files : SidePanelTreeKind::Changes;
     app->is_side_panel_visible = true;
-    panel_take_focus(app);
+    panel_take_focus(app, false);
     // The update of this frame selects the first row when the tree has none selected.
     panel->trees[(uint32_t)panel->shown_tree].should_show_selected_row = true;
     app->is_draw_needed = true;
@@ -1024,7 +1042,9 @@ bool side_panel_handle_key(App *app, const PlatformEvent *event) {
         }
         break;
     case Key::Return:
-        if (row != nullptr) panel_activate_row(app, project_index, (uint32_t)selected_row);
+        if (row != nullptr && panel_activate_row(app, project_index, (uint32_t)selected_row)) {
+            app->focus = Focus::EditorArea;
+        }
         break;
     default: return false;
     }
@@ -1215,7 +1235,7 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
 
     uint64_t list_id = ui_id(string_literal("side panel list"), (uint64_t)project_index * TREE_COUNT + (uint64_t)kind);
     UiItemState list_state = ui_item(ui, list_id, list, true);
-    if (list_state.was_pressed) panel_take_focus(app);
+    if (list_state.was_pressed) panel_take_focus(app, true);
     float delta_x = 0.0f;
     float delta_y = 0.0f;
     if (ui_item_scroll(ui, list_id, &delta_x, &delta_y) && delta_y != 0.0f) {
@@ -1315,8 +1335,14 @@ static void panel_draw_tree(App *app, uint32_t project_index, Rectangle list) {
         status_line_dismiss_problem(app);
         panel->should_show_active_file = false;
         tree_select_row(tree, kind, pressed_row);
-        panel_take_focus(app);
-        panel_activate_row(app, project_index, pressed_row);
+        panel_take_focus(app, true);
+        if (panel_activate_row(app, project_index, pressed_row) && kind == SidePanelTreeKind::Files) {
+            // The pressed row stays the selected one, whatever file its tab shows: a key goes on from it.
+            files_note_active_file(app, project_index);
+            panel->should_show_active_file = false;
+            tree->should_show_selected_row = true;
+            app->is_draw_needed = true;
+        }
     }
 }
 

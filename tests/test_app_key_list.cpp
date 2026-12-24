@@ -1025,12 +1025,30 @@ static void test_hints_of_the_side_panel() {
     CHECK(notes_row != INVALID_INDEX && notes_row > directory_row);
     for (uint32_t step = directory_row; step < notes_row; step += 1) press_key(Key::Down, 0);
     press_key(Key::Return, 0);
-    CHECK(active_file_is("notes.txt"));
+    CHECK(active_file_is("notes.txt") && app.focus == Focus::EditorArea);
     hint_done(KeyListGroup::SidePanel, "Return");
     CHECK(run("key Shift+Command+E\nwait") && app.focus == Focus::SidePanel);
     press_key(Key::Escape, 0);
     CHECK(app.focus == Focus::EditorArea && app.is_side_panel_visible);
     hint_done(KeyListGroup::SidePanel, "Escape");
+
+    // A press on the row of a file opens it and leaves the keys with the panel, until the pointer
+    // is over the panel no more.
+    uint32_t main_row = panel_row_of("main.cpp");
+    CHECK(main_row != INVALID_INDEX && main_row + 1 == notes_row);
+    press_row(main_row);
+    CHECK(active_file_is("main.cpp") && app.focus == Focus::SidePanel && shown_tree()->selected_row == main_row);
+    press_key(Key::Down, 0);
+    CHECK(shown_tree()->selected_row == notes_row && active_file_is("main.cpp") && selection_is(0, 0));
+    hint_done(KeyListGroup::Pointer, "press in the side panel");
+    Rectangle editor_area = app.layout.editor_area;
+    send_pointer(PlatformEventKind::PointerMove, editor_area.x + editor_area.width / 2.0f,
+                 editor_area.y + editor_area.height / 2.0f);
+    app_run_until_idle(&app);
+    CHECK(app.focus == Focus::EditorArea);
+    press_key(Key::Down, 0);
+    CHECK(shown_tree()->selected_row == notes_row && selection_is(line_start(1), line_start(1)));
+    hint_done(KeyListGroup::Pointer, "pointer out of the side panel");
 
     // The base picker.
     CHECK(run("key Shift+Command+B\nwait") && app.git_tables.base_picker.is_open);
