@@ -113,6 +113,9 @@ static const SweepKnownRefusal SWEEP_KNOWN_REFUSALS[] = {
      "the one hunk of a file that the base lacks is appended to hunks that were emptied just before, "
      "with room for at least one: no document makes this append fail, and without it the tab "
      "shows no added lines and says nothing"},
+    {"document_diff_follow",
+     "the same hunk, which follow puts anew after a change of the document and while it is missing: with every "
+     "allocation at that place refused the tab shows no added lines to the end of the scene and says nothing"},
     {"git_refs_list",
      "a ref whose object cannot be read is left out of the list like one that leads to no commit, which is the contract of "
      "git_refs_list: the base picker lists fewer refs and does not say that any is missing"},

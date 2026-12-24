@@ -98,7 +98,8 @@ struct DocumentDiff {
     uint64_t base_line_count;   // the lines of the base that a diff counts; 0 unless the kind is Present
     // False while there is nothing to show: the base kind is None, or it is Present and the hunks
     // are awaited from a compute job (the first ones, or new ones after they were lost to a change
-    // log that did not reach back, to a full hunks array or to DOCUMENT_DIFF_FOLLOW_WORK_LIMIT).
+    // log that did not reach back, to a full hunks array or to DOCUMENT_DIFF_FOLLOW_WORK_LIMIT),
+    // or it is Absent and its one hunk found no room.
     bool has_hunks;
     // The document changes up to here are reflected in `hunks`.
     uint64_t followed_change_sequence;
@@ -140,8 +141,10 @@ void document_diff_destroy(DocumentDiff *diff);
 // Starts over for a base that was just loaded or chosen. Present: `base_line_count` is the number
 // of lines of the base that a diff counts (DiffBase.hashes.count); no hunks until the first compute
 // result, needs_compute set. Absent: one hunk that adds every line of the document, none for a
-// document without a line, kept so by follow; nothing is ever refined or computed. None: no hunks.
-// `base_line_count` is read for Present only.
+// document without a line, kept so by follow; nothing is ever refined or computed. The hunk has
+// room in `hunks`, which is empty then; should it find none all the same, has_hunks stays false and
+// every follow, also one without a change, tries again. None: no hunks. `base_line_count` is read
+// for Present only.
 void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind, uint64_t base_line_count);
 
 // Applies the document changes since followed_change_sequence. O(changes * log hunks) plus the

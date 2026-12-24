@@ -79,11 +79,15 @@ static void document_diff_drop_hunks(DocumentDiff *diff, bool needs_compute) {
     diff->hunks_generation += 1;
 }
 
-// The one hunk of a document whose file is not at the base.
-static void document_diff_add_every_line(DocumentDiff *diff, const Document *document) {
+// The one hunk of a document whose file is not at the base. Returns false when it found no room.
+static bool document_diff_add_every_line(DocumentDiff *diff, const Document *document) {
     uint64_t line_count = document_diffed_line_count(document);
     array_clear(&diff->hunks);
-    if (line_count > 0) *array_append(&diff->hunks) = {0, 0, 0, line_count};
+    if (line_count == 0) return true;
+    DiffHunk *hunk = array_append(&diff->hunks);
+    if (hunk == nullptr) return false;
+    *hunk = {0, 0, 0, line_count};
+    return true;
 }
 
 void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBaseKind base_kind, uint64_t base_line_count) {
@@ -91,10 +95,7 @@ void document_diff_set_base(DocumentDiff *diff, const Document *document, DiffBa
     diff->base_kind = base_kind;
     diff->base_line_count = base_kind == DiffBaseKind::Present ? base_line_count : 0;
     diff->followed_change_sequence = document->change_sequence;
-    if (base_kind == DiffBaseKind::Absent) {
-        document_diff_add_every_line(diff, document);
-        diff->has_hunks = true;
-    }
+    if (base_kind == DiffBaseKind::Absent) diff->has_hunks = document_diff_add_every_line(diff, document);
 }
 
 // Takes the empty last lines of the two texts, which follow counts as lines that a change replaced,
@@ -305,9 +306,10 @@ static bool hunks_follow_changes(Array<DiffHunk> *hunks, const DocumentChange *c
 }
 
 void document_diff_follow(DocumentDiff *diff, const Document *document) {
-    if (diff->followed_change_sequence == document->change_sequence) return;
-    if (diff->base_kind == DiffBaseKind::Absent && diff->has_hunks) {
-        document_diff_add_every_line(diff, document);
+    bool is_hunk_missing = diff->base_kind == DiffBaseKind::Absent && !diff->has_hunks;
+    if (diff->followed_change_sequence == document->change_sequence && !is_hunk_missing) return;
+    if (diff->base_kind == DiffBaseKind::Absent) {
+        diff->has_hunks = document_diff_add_every_line(diff, document);
         diff->hunks_generation += 1;
     }
     if (diff->base_kind == DiffBaseKind::Present) {

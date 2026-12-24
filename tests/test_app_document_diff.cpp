@@ -314,6 +314,53 @@ static void test_set_base() {
     model_text_destroy(&text);
 }
 
+// The one hunk of an Absent base has room for any document. Where its append is refused all the
+// same (memory_test_start), there are no hunks, and the next follow puts the hunk.
+static void test_absent_base_refused_hunk() {
+    ModelText text = {};
+    model_text_create(&text);
+    uint64_t random_state = 5;
+    text_append_random_lines(&text.bytes, 20, 5, &random_state);
+    Document document;
+    CHECK(document_create(&document, model_text_string(&text), 100, nullptr));
+    DocumentDiff diff;
+    document_diff_create(&diff);
+    const void *containers[1] = {&diff.hunks};
+    MemoryTest refusal = {};
+    refusal.containers = containers;
+    refusal.container_count = 1;
+    refusal.own.refused_count = 1;
+
+    memory_test_start(&refusal);
+    document_diff_set_base(&diff, &document, DiffBaseKind::Absent, 0);
+    memory_test_stop();
+    CHECK(diff.base_kind == DiffBaseKind::Absent && !diff.has_hunks && diff.hunks.count == 0);
+    uint64_t generation = diff.hunks_generation;
+    document_diff_follow(&diff, &document);
+    CHECK(diff.has_hunks && diff.hunks.count == 1 && diff.hunks.items[0].document_line_count == 20);
+    CHECK(diff.hunks_generation > generation);
+
+    DocumentEdit edit = {0, 0, string_literal("first\n")};
+    CHECK(document_apply_edits(&document, &edit, 1, document.change_sequence));
+    memory_test_start(&refusal);
+    document_diff_follow(&diff, &document);
+    memory_test_stop();
+    CHECK(!diff.has_hunks && diff.hunks.count == 0 && diff.followed_change_sequence == document.change_sequence);
+    document_diff_follow(&diff, &document);
+    CHECK(diff.has_hunks && diff.hunks.count == 1);
+    CHECK(diff.hunks.items[0].base_line_count == 0 && diff.hunks.items[0].document_first_line == 0);
+    CHECK(diff.hunks.items[0].document_line_count == 21);
+
+    // A follow that has nothing to follow and nothing to put leaves the hunks alone.
+    generation = diff.hunks_generation;
+    document_diff_follow(&diff, &document);
+    CHECK(diff.hunks_generation == generation && diff.hunks.count == 1);
+
+    document_diff_destroy(&diff);
+    document_destroy(&document);
+    model_text_destroy(&text);
+}
+
 // Two random texts that share most of their lines.
 static void model_fill_related_texts(ModelText *base, ModelText *document, uint64_t line_limit, uint64_t *random_state) {
     array_clear(&base->bytes);
@@ -2498,6 +2545,7 @@ int32_t main() {
     test_base_create();
     test_create_and_destroy();
     test_set_base();
+    test_absent_base_refused_hunk();
     test_compute_and_set_hunks();
     test_typed_character_removed_again();
     test_return_at_line_end();
